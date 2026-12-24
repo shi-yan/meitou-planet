@@ -591,7 +591,7 @@ public sealed class ReplicationParts
             if (!_world.IsDownedNpc(c.Id.Slot)) continue;
 
             var owners = new List<int>();
-            _world.BuildingOwnersAt(c.Position, owners);
+            _world.BuildingOwnersAt(c.Position, owners, c.Face);
             if (owners.Count > 0) downed.Add((c, owners));
         }
 

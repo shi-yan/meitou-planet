@@ -82,17 +82,34 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
-    /// A saved remote squad follows planetary player proximity, independent of home-map zone activation.
+    /// A remote squad follows planetary player proximity, independent of home-map zone activation.
     /// </summary>
     static SurfacePosition? RemoteAnchor(World world, Platoon p)
     {
-        if (world.Planet is null || p.Saved is not { } saved) return null;
+        if (world.Planet is null) return null;
 
-        foreach (var member in saved.Members)
+        if (p.State == PlatoonState.Loaded && world.Squads.Find(p.SquadId) is { } squad)
         {
-            if (member.Gone) continue;
-            var point = world.Characters.TryResolveNext(member.Live, out int slot) ? world.Characters.Next[slot].Surface : member.Surface;
-            if (point is { Face: not PlanetFace.PositiveY }) return point;
+            var table = world.Characters;
+            foreach (var id in squad.Members)
+            {
+                if (!table.TryResolveNext(id, out int slot)) continue;
+                if (table.Next[slot].Surface is { Face: not PlanetFace.PositiveY } point) return point;
+            }
+        }
+        else if (p.Stored is { } stored)
+        {
+            foreach (var member in stored.Members)
+            {
+                if (member.Surface is { Face: not PlanetFace.PositiveY } point) return point;
+            }
+        }
+        else if (p.Saved is { } saved)
+        {
+            foreach (var member in saved.Members)
+            {
+                if (!member.Gone && member.Surface is { Face: not PlanetFace.PositiveY } point) return point;
+            }
         }
 
         return null;

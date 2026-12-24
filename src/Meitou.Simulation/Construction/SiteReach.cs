@@ -11,6 +11,12 @@ namespace Meitou.Simulation.Construction;
 /// </summary>
 public static class SiteReach
 {
+    /// <summary>
+    /// Select floors in the placement's chart. Travel to a work spot still uses the planetary movement system.
+    /// </summary>
+    internal static IWalkability Floors(World world, BuildSite site) =>
+        world.Floors(site.Face);
+
     #region Arrival
 
     /// <summary>

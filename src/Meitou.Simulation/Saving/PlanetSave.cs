@@ -16,12 +16,64 @@ internal static class PlanetSave
     const string Key = "meitou planet v1";
 
     /// <summary>
+    /// Optional chart of a placed building or its owning settlement.
+    /// </summary>
+    const string Chart = "meitou planet face";
+
+    /// <summary>
+    /// Flat saves omit the field.
+    /// </summary>
+    internal static void WriteFace(FcsRecord state, PlanetFace face)
+    {
+        if (face == PlanetFace.PositiveY) state.Ints.Remove(Chart);
+        else state.Ints[Chart] = (int)face;
+    }
+
+    /// <summary>
+    /// Reject corrupted face numbers instead of silently assigning an outpost to another continent.
+    /// </summary>
+    internal static PlanetFace SiteFace(FcsRecord state)
+    {
+        var face = (PlanetFace)state.Ints.GetValueOrDefault(Chart);
+        return Enum.IsDefined(face) ? face : throw new InvalidDataException("Invalid settlement chart.");
+    }
+
+    /// <summary>
+    /// Terrain under a placement when captured. External heightmaps can be replaced between sessions.
+    /// </summary>
+    const string Datum = "meitou planet ground";
+
+    /// <summary>
+    /// Sample in the object's own frame, including local terrain edits.
+    /// </summary>
+    internal static void WriteGround(World world, FcsRecord state, SurfacePosition at)
+    {
+        if (world.Planet is not { } planet) return;
+
+        state.Floats[Datum] = (float)planet.Terrain.RayHeight(at);
+    }
+
+    /// <summary>
+    /// Keep the original altitude on unchanged ground. On changed ground, move walkers to ground or water and retain a structure's foundation offset.
+    /// </summary>
+    internal static double Rebase(PlanetTerrain? terrain, FcsRecord state, SurfacePosition at, bool walker)
+    {
+        if (terrain is null || !state.Floats.TryGetValue(Datum, out float saved)) return at.Height;
+
+        double ground = terrain.RayHeight(at);
+        if ((float)ground == saved) return at.Height;
+
+        return walker ? Math.Max(ground, WorldWater.Height) : at.Height + (ground - saved);
+    }
+
+    /// <summary>
     /// Store double coordinates without losing precision to FCS floats.
     /// </summary>
-    internal static void WriteActor(FcsRecord state, SurfacePosition at, SurfacePosition? goal)
+    internal static void WriteActor(World world, FcsRecord state, SurfacePosition at, SurfacePosition? goal)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
+        WriteGround(world, state, at);
         Point(writer, at);
         if (goal is { } destination) Point(writer, destination);
 
@@ -61,7 +113,8 @@ internal static class PlanetSave
         if (world.Planet is not { } planet) throw new InvalidDataException("Planetary character requires a planet.");
 
         var (at, goal) = Decode(value);
-        if ((float)at.X == position.X && (float)at.Z == position.Z) return (at, goal);
+        if ((float)at.X == position.X && (float)at.Z == position.Z)
+            return (at with { Height = Rebase(planet.Terrain, state, at, true) }, goal);
 
         var moved = PlanetSurface.Resolve(at.Face, position.X, position.Z);
         return (moved with { Height = planet.Terrain.TravelHeight(moved) }, null);

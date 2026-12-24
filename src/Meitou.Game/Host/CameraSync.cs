@@ -47,10 +47,6 @@ sealed class CameraSync(GameHost host)
     /// </summary>
     float NpcRange => host.ActiveCharacters?.DrawDistance ?? (_npcRange ??= GameplaySettings.NpcRange(host.Install));
 
-    /// <summary>
-    /// Original object visibility restored on returning to the home chart.
-    /// </summary>
-    bool? _homeObjects;
 
     /// <summary>
     /// Foliage instances and their shadows come from the home level data.
@@ -69,9 +65,8 @@ sealed class CameraSync(GameHost host)
         if (host.Gpu?.Streamer is { } streamer)
         {
             streamer.ViewFace = local.ViewFace;
-            _homeObjects ??= host.Render.Objects;
             bool home = local.ViewFace == PlanetFace.PositiveY;
-            host.Render.Objects = home && _homeObjects.Value;
+            host.ActiveObjects?.ShowLevel(home);
             if (host.Gpu.Foliage is { } foliage)
             {
                 _homeFoliage ??= foliage.Enabled;

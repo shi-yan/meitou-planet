@@ -203,7 +203,7 @@ sealed class RootProxies
             return false;
         }
 
-        if (proxy is null && !RagdollSystem.ZoneLoaded(world, table.Next[slot].Position)) return true;
+        if (proxy is null && !RagdollSystem.ZoneLoaded(world, table.Next[slot].Surface)) return true;
         if (proxy is null && !Start(world, slot, cold, advanced)) return false;
 
         Launch(table.Cold(slot)!, id);
@@ -308,7 +308,7 @@ sealed class RootProxies
     /// Step 2 and 3 for every proxy: the root moves by the physics step when one is due (the same pacing as the articulated ragdolls: real time, steps
     /// of at most <see cref="RagdollPhysics.MaxStep"/>), settles or freezes, and the character's position and water state follow it.
     /// </summary>
-    public void Step(World world, IRagdollEnvironment env, float dt, float stepDt, MovingObstacles? obstacles)
+    public void Step(World world, RagdollCharts charts, float dt, float stepDt, MovingObstacles? obstacles)
     {
         Moving = 0;
         foreach (var id in _order)
@@ -322,7 +322,7 @@ sealed class RootProxies
         for (int k = _order.Count - 1; k >= 0; k--)
         {
             var id = _order[k];
-            if (world.Characters.TryResolveNext(id, out int slot)) Advance(world, _proxies[id], slot, env, dt, due ? step : 0, obstacles);
+            if (world.Characters.TryResolveNext(id, out int slot)) Advance(world, _proxies[id], slot, charts, dt, due ? step : 0, obstacles);
             else Remove(k, id);
         }
     }
@@ -349,25 +349,43 @@ sealed class RootProxies
     /// <summary>
     /// One proxy's tick: <paramref name="step"/> seconds of motion (0: none due), then what a frozen or settled one does.
     /// </summary>
-    void Advance(World world, Proxy proxy, int slot, IRagdollEnvironment env, float dt, float step, MovingObstacles? obstacles)
+    void Advance(World world, Proxy proxy, int slot, RagdollCharts charts, float dt, float step, MovingObstacles? obstacles)
     {
         ref var hot = ref world.Characters.Next[slot];
         var cold = world.Characters.Cold(slot)!;
+        var face = hot.Surface.Face;
+        if (face != PlanetFace.PositiveY) obstacles = null;
         if (proxy.Frozen)
         {
             WhileFrozen(world, proxy, ref hot, obstacles);
-            return;
+            if (!RagdollCharts.Outside(world, proxy.Root)) return;
+
+            if (proxy.Carrier != 0) proxy.Velocity = obstacles!.VelocityAt(proxy.Carrier, proxy.Root);
+            Wake(proxy, resetAge: true);
+            step = 0;
         }
 
         bool swims = cold.Race is { Swims: true };
         bool afloat = swims && proxy.Root.Y <= WorldWater.Height;
         proxy.Age += afloat ? dt * 0.5f : dt;
-        if (step > 0) Integrate(world, proxy, env, step, swims, obstacles);
+        if (step > 0)
+        {
+            bool indoors = RagdollSystem.IsIndoors(world, face, proxy.Root);
+            Integrate(proxy, charts.For(face), step, swims, obstacles, indoors);
+        }
 
-        if (!RagdollSystem.ZoneLoaded(world, proxy.Root)) Freeze(proxy, obstacles, unloaded: true);
+        if (RagdollCharts.Cross(world, ref hot, proxy.Root, out float turn))
+        {
+            proxy.Root = hot.Position;
+            proxy.Velocity = Vector3.Transform(proxy.Velocity, Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
+            proxy.Heading += turn;
+            proxy.Support = 0;
+        }
+
+        Follow(proxy, ref hot, cold, charts.For(hot.Surface.Face));
+
+        if (!RagdollSystem.ZoneLoaded(world, hot.Surface)) Freeze(proxy, obstacles, unloaded: true);
         else if (Settled(proxy, obstacles)) Freeze(proxy, obstacles, unloaded: false);
-
-        Follow(proxy, ref hot, cold, env);
     }
 
     /// <summary>
@@ -389,10 +407,9 @@ sealed class RootProxies
     /// Moves the root by <paramref name="dt"/> seconds: gravity, the water's lift when it floats, the walls, then the surface under it. The step is not
     /// taken while the collision under the root is still being read.
     /// </summary>
-    static void Integrate(World world, Proxy proxy, IRagdollEnvironment env, float dt, bool swims, MovingObstacles? obstacles)
+    static void Integrate(Proxy proxy, IRagdollEnvironment env, float dt, bool swims, MovingObstacles? obstacles, bool indoors)
     {
         var from = proxy.Root;
-        bool indoors = world.Sight.PlaceAt(from) >= 0;
         var velocity = Accelerate(proxy, dt, swims);
         var to = Walls(proxy, env, from, from + velocity * dt, ref velocity, indoors);
 
@@ -579,7 +596,7 @@ sealed class RootProxies
     {
         if (proxy.Unloaded)
         {
-            if (RagdollSystem.ZoneLoaded(world, proxy.Root)) Wake(proxy, resetAge: true);
+            if (RagdollSystem.ZoneLoaded(world, hot.Surface)) Wake(proxy, resetAge: true);
         }
         else if (proxy.Carrier != 0 && obstacles is not null) Ride(proxy, ref hot, obstacles);
         else if (obstacles is { Count: > 0 } && obstacles.Touches(proxy.Root, movingOnly: true)) Wake(proxy, resetAge: false);

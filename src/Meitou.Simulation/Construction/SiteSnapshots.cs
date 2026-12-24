@@ -74,7 +74,7 @@ internal sealed class SiteSnapshots
         bool kept = _kept.TryGetValue(site, out var last) && last.Shown == shown && SameMaterials(last.Snapshot.Materials, site.Materials);
         if (kept) return last.Snapshot;
 
-        var snapshot = Make(site.Id, shown, [.. site.Materials.Select(ViewOf)]);
+        var snapshot = Make(site.Id, shown, [.. site.Materials.Select(ViewOf)]) with { Face = site.Face };
         _kept[site] = (shown, snapshot);
 
         return snapshot;

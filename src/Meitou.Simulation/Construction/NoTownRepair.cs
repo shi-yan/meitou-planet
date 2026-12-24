@@ -62,7 +62,7 @@ sealed class NoTownRepair
         int town = ConstructionSystem.ExistingTown(world.Buildings, site, faction);
         if (town > 0 || construction.Data(site.Record) is not { LinksTogether: true }) return town;
 
-        int nearest = construction.NearestTown(world.Buildings, site.Position, ConstructionSystem.WallTownRange);
+        int nearest = construction.NearestTown(world.Buildings, site.Position, ConstructionSystem.WallTownRange, site.Face);
         return world.Buildings.FindTown(nearest) is { } outpost && outpost.Owner == faction ? nearest : 0;
     }
 

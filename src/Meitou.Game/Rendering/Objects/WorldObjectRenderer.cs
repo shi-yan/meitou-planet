@@ -404,7 +404,22 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// <summary>
     /// Draw nothing but the real objects (no distant meshes): the game with distant towns off.
     /// </summary>
-    public bool NoDistant { get; set; }
+    public bool NoDistant
+    {
+        get => field || _objects.RuntimeOnly;
+        set;
+    }
+
+    /// <summary>
+    /// Keep normal building rendering active on every chart while streaming the original settlements only on Kenshi.
+    /// </summary>
+    internal void ShowLevel(bool home)
+    {
+        if (_objects.RuntimeOnly == !home) return;
+
+        _objects.RuntimeOnly = !home;
+        _streamer.ChangeChart();
+    }
 
     /// <summary>
     /// The memory-pressure guard (<see cref="VramGuard"/>): its range scale shortens <see cref="ObjectDistance"/> and <see cref="DistantRange"/>

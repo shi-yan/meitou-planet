@@ -603,12 +603,13 @@ public static class StandardSystems
             {
                 // The lift takes the length of the shoulder lift left clip (1 s when the lengths are not known).
                 _carry = new Carrying.CarrySystem(_data.Bodies.Constants, _data.BodyOptions,
-                    _o.AnimationLengths?.Of(Carrying.CarrySystem.LiftClip) ?? 1, _o.Carry);
+                    _o.AnimationLengths?.Of(Carrying.CarrySystem.LiftClip) ?? 1, _o.Carry) { PlayerLiftsOnly = _o.Planetary };
                 if (Has(StandardParts.Aggro)) _carry.Relations = _data.Relations;
 
                 _carry.Assembly = new CharacterAssembly(_data);
                 _carry.Data = _data;
                 _systems.Add(StandardParts.Carry, _carry);
+                if (_o.Planetary) return;
 
                 // Raiders lifting the downed and carrying them to a cage of their faction: right after the carry system, whose lift and links it
                 // uses; it adds nothing to the hash until one runs.
@@ -651,7 +652,7 @@ public static class StandardSystems
                         Assembly = new CharacterAssembly(_data),
                         Construction = _construction,
                         Beds = _beds,
-                        Carry = _carry,
+                        Carry = _o.Planetary ? null : _carry,
                         Furniture = _o.Extensions?.Furniture
                     });
             }

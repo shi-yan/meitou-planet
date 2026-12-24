@@ -174,10 +174,25 @@ public static class PlanetSurface
     /// <summary>
     /// Local orthogonal frame, correcting the skew of the chart away from the face centre.
     /// </summary>
-    public static SurfaceFrame Frame(SurfacePosition point)
+    public static SurfaceFrame Frame(SurfacePosition point) => Frame(point.Face, Direction(point));
+
+    /// <summary>
+    /// Rotation taking local headings from the extended source chart into the destination frame at the same point.
+    /// </summary>
+    public static double ChartTurn(PlanetFace source, SurfacePosition destination)
     {
-        var up = Direction(point);
-        var z = Vector3d.Cross(Faces[(int)point.Face].X, up).Normalized();
+        var target = Frame(destination);
+        var forward = target.Local(Frame(source, target.Up).Z);
+
+        return StrictMath.Atan2(forward.X, forward.Z);
+    }
+
+    /// <summary>
+    /// Tangent axes for a chart at a unit radial vector.
+    /// </summary>
+    static SurfaceFrame Frame(PlanetFace face, Vector3d up)
+    {
+        var z = Vector3d.Cross(Faces[(int)face].X, up).Normalized();
 
         return new(Vector3d.Cross(up, z), up, z);
     }

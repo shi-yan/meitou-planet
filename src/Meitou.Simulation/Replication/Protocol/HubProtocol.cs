@@ -644,8 +644,9 @@ public static class HubProtocol
     /// Version 81 adds world map place population and occupation figures (<see cref="WorldSnapshot.MapPlacePopulations"/>).
     /// Version 82 adds the host's group speed setting for combat (<see cref="Meitou.Simulation.Session.WorldRules.KeepGroupSpeedInCombat"/>).
     /// Version 83 includes the surface face in character snapshots and movement destinations.
+    /// Version 84 includes the chart in building plans, sites and player towns.
     /// </summary>
-    public const int Version = 83;
+    public const int Version = 84;
 
     /// <summary>
     /// The longest round trip a ping reports (a minute), in milliseconds.

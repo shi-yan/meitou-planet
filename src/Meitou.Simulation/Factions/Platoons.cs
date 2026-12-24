@@ -434,7 +434,13 @@ public sealed class StoredSquad
 /// <summary>
 /// A character of a <see cref="StoredSquad"/>: its cold state, cleared of what only meant something in the world, and its place.
 /// </summary>
-public sealed record StoredMember(CharacterCold Cold, Vector3 Position, float Yaw, bool Leader);
+public sealed record StoredMember(CharacterCold Cold, Vector3 Position, float Yaw, bool Leader)
+{
+    /// <summary>
+    /// Exact address while the character has no live slot in a planetary world.
+    /// </summary>
+    internal Data.World.SurfacePosition? Surface { get; init; }
+}
 
 /// <summary>
 /// The roaming squads of a world, by id. Ids are never reused. Part of the state hash.
@@ -649,11 +655,20 @@ public sealed class PlatoonRegistry
             {
                 // Only for stored squads, so worlds without them hash as before.
                 h.Add(stored.Members.Count);
-                foreach (var m in stored.Members) h.Add(m.Position);
+                foreach (var m in stored.Members)
+                {
+                    if (m.Surface is { } point) CharacterTable.HashSurface(ref h, point);
+                    else h.Add(m.Position);
+                }
+
                 if (stored.Dead.Count > 0)
                 {
                     h.Add(0x44656164);
                     h.Add(stored.Dead.Count);
+                    foreach (var m in stored.Dead)
+                    {
+                        if (m.Surface is { } point) CharacterTable.HashSurface(ref h, point);
+                    }
                 }
                 h.Add(stored.Anchor);
                 h.Add(stored.Pinned);

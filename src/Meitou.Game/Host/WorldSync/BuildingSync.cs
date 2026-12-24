@@ -38,6 +38,16 @@ sealed class BuildingSync(GameHost host)
     long _buildingsRevision = -1;
 
     /// <summary>
+    /// Changing charts swaps the visible subset even if no building has changed since the last tick.
+    /// </summary>
+    PlanetFace _shownFace;
+
+    /// <summary>
+    /// The chart used for local placement queries.
+    /// </summary>
+    PlanetFace Chart => host.Session is WorldSession local ? local.ViewFace : default;
+
+    /// <summary>
     /// The camp buildings last shown. Each client sees its own zones, which can change without a new server revision.
     /// </summary>
     IReadOnlyList<BuildingSnapshot>? _nestBuildings;
@@ -109,8 +119,9 @@ sealed class BuildingSync(GameHost host)
         host.TownChanges.UpdateEmptiedHouses(snapshot);
         host.ShopSigns.Update(snapshot);
         UpdateFoliageTowns(snapshot);
-        if (snapshot.BuildingsRevision != _buildingsRevision || !ReferenceEquals(snapshot.NestBuildings, _nestBuildings))
+        if (_shownFace != Chart || snapshot.BuildingsRevision != _buildingsRevision || !ReferenceEquals(snapshot.NestBuildings, _nestBuildings))
         {
+            _shownFace = Chart;
             DiffBuildings(snapshot);
             _buildingsRevision = snapshot.BuildingsRevision;
             _nestBuildings = snapshot.NestBuildings;
@@ -419,7 +430,7 @@ sealed class BuildingSync(GameHost host)
     /// </summary>
     void AddToNavmesh(BuildingSnapshot site, BuildingPlacement placement, List<BuildingPlacement> navAdds)
     {
-        if (host.Nav is null || _navBuildings.Contains(site.Id) || !BuildData().TryGetValue(site.Record, out var data)) return;
+        if (site.Face != default || host.Nav is null || _navBuildings.Contains(site.Id) || !BuildData().TryGetValue(site.Record, out var data)) return;
         if (data.PathMode == 0 || site.LevelPlacement is null && !site.Complete && data.BuildThreshold != 0) return;
         _navBuildings.Add(site.Id);
         navAdds.Add(placement);
@@ -578,10 +589,10 @@ sealed class BuildingSync(GameHost host)
     /// </summary>
     IReadOnlyList<PlacementTown> PlacementTowns()
     {
-        var data = host.PopData;
+        var data = Chart == default ? host.PopData : null;
         var snapshot = host.Session.CurrentSnapshot;
         var outposts = snapshot.Outposts;
-        var sites = data is null ? snapshot.Sites : null;
+        var sites = data is null && Chart == default ? snapshot.Sites : null;
         bool same = ReferenceEquals(data, _placementTowns.Data)
             && ReferenceEquals(outposts, _placementTowns.Outposts)
             && ReferenceEquals(sites, _placementTowns.Sites);
@@ -709,16 +720,16 @@ sealed class BuildingSync(GameHost host)
             CollisionFile = footprints.File,
             Plot = footprints.Plot,
             PartBounds = footprints.PartBounds,
-            LinkedAround = (centre, radius) => footprints.LinkedAround(centre, radius, (x, z) => host.ActiveGround((float)x, (float)z)),
+            LinkedAround = (centre, radius) => Chart != default ? [] : footprints.LinkedAround(centre, radius, (x, z) => host.ActiveGround((float)x, (float)z)),
             PlacedAround = (centre, radius, record) =>
-                footprints.PlacedAround(centre, radius, record, (x, z) => host.ActiveGround((float)x, (float)z)),
+                Chart != default ? [] : footprints.PlacedAround(centre, radius, record, (x, z) => host.ActiveGround((float)x, (float)z)),
             NodeTypeOf = NodeTypeOf,
             SnapNodesOf = SnapNodesOf,
             SnapHostsAround = SnapHostsAround,
-            StaticAround = footprints.StaticAround,
-            StaticPlacementsAround = (centre, radius) => footprints.PlacementsAround(centre, radius).Where(b => Pickable(b.BuildingId)),
-            StaticPlacementsIn = zone => footprints.PlacementsIn(zone).Where(b => Pickable(b.BuildingId)),
-            StaticAlong = (origin, direction, length) => footprints.Along(origin, direction, length).Where(b => Pickable(b.Placement.BuildingId)),
+            StaticAround = (centre, radius) => Chart == default ? footprints.StaticAround(centre, radius) : [],
+            StaticPlacementsAround = (centre, radius) => Chart != default ? [] : footprints.PlacementsAround(centre, radius).Where(b => Pickable(b.BuildingId)),
+            StaticPlacementsIn = zone => Chart != default ? [] : footprints.PlacementsIn(zone).Where(b => Pickable(b.BuildingId)),
+            StaticAlong = (origin, direction, length) => Chart != default ? [] : footprints.Along(origin, direction, length).Where(b => Pickable(b.Placement.BuildingId)),
             FloorAlong = GhostFloorAlong,
             ParentFloor = ParentFloorFor,
             SnapNodeFloorAt = (building, at) => host.ObjectSpace?.InteriorFor(building, ruins: true)?.FloorAt(at),

@@ -314,6 +314,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         var reg = world.Buildings;
         if (order.Row == TaskType.JobBuilder) return EngineerEntryCheck(world, slot, cold);
         if (order.Site is not { } id) return OrderCheck.Gone;
+        if (!reg.OnWorkerFace(world, slot, id)) return OrderCheck.Blocked();
         switch (order.Row)
         {
             case TaskType.Repair:
@@ -439,6 +440,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     void PlaceAll(World world, PlaceBuildings place, int faction, PlayerSeat? seat)
     {
         var reg = world.Buildings;
+        if (place.Plans.Count == 0 || place.Plans.Any(p => p.Face != place.Plans[0].Face)) return;
+
         var placed = new List<BuildSite>(place.Plans.Count);
         foreach (var plan in place.Plans)
             if (Place(world, plan, faction, seat) is { } site) placed.Add(site);
@@ -1072,13 +1075,19 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     PlacementFailure Blocked(World world, BuildingBuildData data, PlannedBuilding plan, int faction)
     {
+        if (world.Planet is null && plan.Face != PlanetFace.PositiveY) return PlacementFailure.NotOwnedBuilding;
+        if (world.Planet is not null && (!Enum.IsDefined(plan.Face) || Math.Abs(plan.Position.X) > WorldLayout.HalfWorldSize
+            || Math.Abs(plan.Position.Z) > WorldLayout.HalfWorldSize)) return PlacementFailure.NotOwnedBuilding;
+        if (plan.Parent is { } parent && (world.Buildings.Find(parent)?.Face ?? PlanetFace.PositiveY) != plan.Face)
+            return PlacementFailure.NotOwnedBuilding;
+
         if (ForeignParent(world, plan.Parent, plan.Position, faction)) return PlacementFailure.NotOwnedBuilding;
 
         // A carrier's open floor may be the player's own wherever it stands (Meitou, Carriers.CarrierSpaces.OpenAt): no town's ground.
         if (world.CarrierSpaces.OpenAt(plan.Position) is not null) return PlacementFailure.None;
 
         var at = new Vector2(plan.Position.X, plan.Position.Z);
-        return PlacementRules.TownBlock(data, at, TownsWithOutposts(world, faction), PlacingFactionId(world, faction), plan.Parent is not null);
+        return PlacementRules.TownBlock(data, at, TownsWithOutposts(world, faction, plan.Face), PlacingFactionId(world, faction), plan.Parent is not null);
     }
 
     /// <summary>
@@ -1095,16 +1104,18 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// <summary>
     /// The level's towns and the world's outposts, an outpost of the placing <paramref name="faction"/> counting as the player's.
     /// </summary>
-    List<PlacementTown> TownsWithOutposts(World world, int faction)
+    List<PlacementTown> TownsWithOutposts(World world, int faction, PlanetFace face)
     {
         var towns = new List<PlacementTown>(_towns.Count + world.Buildings.Towns.Count);
         foreach (var town in world.Buildings.Towns)
         {
+            if (town.Face != face) continue;
+
             var at = new Vector2(town.Position.X, town.Position.Z);
             towns.Add(PlacementTown.Outpost(at, town.Radius, town.Owner == faction));
         }
 
-        towns.AddRange(_towns);
+        if (face == PlanetFace.PositiveY) towns.AddRange(_towns);
         return towns;
     }
 
@@ -1125,6 +1136,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
 
         var site = new BuildSite
         {
+            Face = plan.Face,
             Id = reg.NewId(WorldLayout.ZoneOf(plan.Position.X, plan.Position.Z), _levelIds),
             LevelTown = levelTown,
             Record = data.Id,
@@ -1227,10 +1239,11 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         if (data.LinksTogether || !data.CreatesPlayerTown) return 0;
         string name = OutpostNaming.DefaultName(world, faction, seat);
         var town = reg.AddTown(site.Position + boundsSize, faction, name);   // the ghost's position plus its bounds' size (FUN_1404d6d90)
+        town.Face = site.Face;
         foreach (var s in reg.All)
         {
-            if (s.Owner == faction && s.Carried is null && !s.TownBuilt && !reg.TownRoot(s).TownBuilt
-                && (s.ForeignTown is null || s.InNoTown) && NearestTown(reg, s.Position, AdoptRange) == town.Number)
+            if (s.Face == site.Face && s.Owner == faction && s.Carried is null && !s.TownBuilt && !reg.TownRoot(s).TownBuilt
+                && (s.ForeignTown is null || s.InNoTown) && NearestTown(reg, s.Position, AdoptRange, s.Face) == town.Number)
                 JoinTown(s, town.Number);
         }
 
@@ -1248,7 +1261,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         float best = float.MaxValue;
         foreach (var t in reg.Towns)
         {
-            if (t.Owner != faction) continue;
+            if (t.Face != site.Face || t.Owner != faction) continue;
             float d = DistanceXz(t.Position, site.Position);
             if (d < best) { best = d; nearest = t; }
         }
@@ -1259,7 +1272,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         best = float.MaxValue;
         foreach (var s in reg.All)
         {
-            if (s.Owner != faction || s == site || s.Carried is not null) continue;
+            if (s.Face != site.Face || s.Owner != faction || s == site || s.Carried is not null) continue;
             float d = Vector3.Distance(s.Position, site.Position);
             if (d < best) { best = d; near = s; }
         }
@@ -1284,7 +1297,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
 
             if (site.Parent is { } parent && KeepParentTown(world, site, parent)) continue;
 
-            int town = ProposedTownHolds(world, site, faction) ? site.Town : ClosestContainingTown(world, site.Position);
+            int town = ProposedTownHolds(world, site, faction) ? site.Town : ClosestContainingTown(world, site.Position, site.Face);
             if (town != 0) JoinTown(site, Math.Max(0, town));
             else LeaveForNoTown(site);
         }
@@ -1343,19 +1356,21 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// The closest non-nest town whose actual radius contains <paramref name="at"/> (horizontal distance), using <see cref="TownLookup.NearestKey"/>
     /// keys; 0 when none contains it. A level town keeps the existing unresolved-handle representation and nearest-town power fallback.
     /// </summary>
-    static int ClosestContainingTown(World world, Vector3 at)
+    static int ClosestContainingTown(World world, Vector3 at, PlanetFace face)
     {
         int closest = 0;
         float best = float.MaxValue;
         foreach (var town in world.Buildings.Towns)
         {
+            if (town.Face != face) continue;
+
             float distance = DistanceXz(town.Position, at);
             if (distance > town.Radius || distance >= best) continue;
 
             (closest, best) = (town.Number, distance);
         }
 
-        if (world.SystemOf<PopulationSystem>()?.Data.Sites is not { } sites) return closest;
+        if (face != PlanetFace.PositiveY || world.SystemOf<PopulationSystem>()?.Data.Sites is not { } sites) return closest;
 
         foreach (var town in sites)
         {
@@ -1440,8 +1455,14 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         if (town == 0)
         {
             var mean = sum / count;
-            town = NearestTown(world.Buildings, mean, WallTownRange);
-            if (town == 0) town = world.Buildings.AddTown(mean, faction, OutpostNaming.DefaultName(world, faction, seat)).Number;
+            var face = placed[0].Face;
+            town = NearestTown(world.Buildings, mean, WallTownRange, face);
+            if (town == 0)
+            {
+                var created = world.Buildings.AddTown(mean, faction, OutpostNaming.DefaultName(world, faction, seat));
+                created.Face = face;
+                town = created.Number;
+            }
             else if (town < 0) return;
         }
 
@@ -1453,19 +1474,23 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// The nearest town (X/Z) within <paramref name="radius"/> of any faction: a player town's number, -1 for a placed town of the level data, 0 for
     /// none.
     /// </summary>
-    internal int NearestTown(BuildingRegistry reg, Vector3 at, float radius)
+    internal int NearestTown(BuildingRegistry reg, Vector3 at, float radius, PlanetFace face = default)
     {
         int found = 0;
         float best = radius * radius;
         var p = new Vector2(at.X, at.Z);
         foreach (var t in _towns)
         {
+            if (face != PlanetFace.PositiveY) break;
+
             float d = Vector2.DistanceSquared(t.Position, p);
             if (d <= best) { best = d; found = -1; }
         }
 
         foreach (var t in reg.Towns)
         {
+            if (t.Face != face) continue;
+
             float d = Vector2.DistanceSquared(new Vector2(t.Position.X, t.Position.Z), p);
             if (d <= best) { best = d; found = t.Number; }
         }
@@ -1593,7 +1618,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             BuildSite? pick = null, fallback = null;
             foreach (var w in reg.All)
             {
-                if (w == child || w.Owner != child.Owner || data(w.Record) is not { LinksTogether: true } wd) continue;
+                if (w.Face != child.Face || w == child || w.Owner != child.Owner || data(w.Record) is not { LinksTogether: true } wd) continue;
                 var (w0, w1) = LinkEnds(wd, w);
                 if (!Joined(c0, w0, w1) && !Joined(c1, w0, w1) && !Joined(mid, w0, w1)) continue;
                 var root = Root(reg, w)!;
@@ -1723,6 +1748,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     bool OnSiteFloor(World world, int slot, in CharacterHot n, BuildSite site)
     {
+        if (n.Surface.Face != site.Face) return false;
         if (SiteReach.OutdoorGround(site) && world.Sight.Outdoors(slot)) return true;
         return SiteReach.AtHeight(n, site, FloorHeight(world, site), HasDoor(world, site));
     }
@@ -1753,7 +1779,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     Vector3 SiteSpot(World world, BuildSite site, float reach, Vector3 from)
     {
-        var walk = world.Walkability;
+        var walk = SiteReach.Floors(world, site);
         var at = site.Position;
         float limit = SiteReach.HeightLimit(HasDoor(world, site), SiteReach.InBuilding(site));
         bool InRoom(Vector3 spot) => world.Sight.InRoomOfSite(site, world.Sight.PlaceAt(spot));
@@ -1776,7 +1802,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         if (!SiteReach.InBuilding(site) && Data(site.Record) is not { CeilingPlacement: true }) return at.Y;
 
         float? roomFloor = world.Sight.FloorHeightUnder(site, at.Y + SiteReach.RoomFloorTolerance);
-        return SiteReach.FloorAt(world.Walkability, at, roomFloor);
+        return SiteReach.FloorAt(SiteReach.Floors(world, site), at, roomFloor);
     }
 
     /// <summary>
@@ -3119,6 +3145,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         for (int i = 0; i < owned.Count; i++)
         {
             var site = owned[i];
+            if (site.Face != world.Characters.Next[slot].Surface.Face) continue;
 
             if (site.NeedsWork && EngineerCandidate(world, cold, site))
             {
@@ -3129,6 +3156,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         }
 
         // The town houses the faction owns are its buildings too; one that is a site was weighed above.
+        if (!world.Characters.OnHome(slot)) return (best, bestScore);
+
         foreach (var house in world.Fixtures.OwnedPropertyKeys(owner))
         {
             if (reg.Find(house) is null) WeighDoors(world, slot, cold, house, ref best, ref bestScore);

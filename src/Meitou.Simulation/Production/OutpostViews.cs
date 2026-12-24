@@ -80,6 +80,7 @@ sealed class OutpostViews
         var (level, site, counts) = _levels.GetValueOrDefault(t.Number, NoLevel);
         return new(t.Number, t.Name, t.Position, t.Radius, t.Owner, t.Public, power.GetValueOrDefault(t.Number))
         {
+            Face = t.Face,
             Twin = t.Twin,
             Level = level,
             Site = site,

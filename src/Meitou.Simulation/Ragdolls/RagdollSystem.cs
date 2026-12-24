@@ -5,6 +5,7 @@ using BepuPhysics.Collidables;
 using BepuPhysics.Constraints;
 using Meitou.Data.Characters;
 using Meitou.Data.Physics;
+using Meitou.Data.World;
 using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Saving;
@@ -199,7 +200,11 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// <summary>
     /// Ground and buildings (null: the world's walkable ground, made on first use).
     /// </summary>
-    IRagdollEnvironment? _environment;
+    readonly IRagdollEnvironment? _environment;
+    /// <summary>
+    /// Local physics sources bound to this world at its first physics tick.
+    /// </summary>
+    RagdollCharts _charts = null!;
     /// <summary>
     /// The body options (null: a new ragdoll starts at rest).
     /// </summary>
@@ -302,7 +307,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// <summary>
     /// The physics scene's static tiles.
     /// </summary>
-    public int Tiles => _physics.Tiles.Count;
+    public int Tiles => _physics.TileCount;
 
     /// <summary>
     /// The boxes of other simulations the ragdolls meet (<see cref="MovingObstacles"/>).
@@ -319,6 +324,10 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     sealed class Ragdoll
     {
+        /// <summary>
+        /// Local frame of every pose and body in this rig.
+        /// </summary>
+        public PlanetFace Face;
         /// <summary>
         /// The character.
         /// </summary>
@@ -689,10 +698,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     {
         _animations ??= world.Systems.OfType<IAnimationSource>().FirstOrDefault();
         var table = world.Characters;
-        var env = _environment ??= new WalkabilityEnvironment(world.Walkability);
+        _charts ??= new RagdollCharts(_environment ?? new WalkabilityEnvironment(world.Walkability), world.Planet?.Terrain);
         if (world.Settings.Server is { RootProxy: true }) _proxies ??= new RootProxies(ProxyStartOf);
         float dt = world.TickSeconds, stepDt = RagdollPhysics.StepOf(dt, world.PhysicsSpeed);   // the timers run in game time, the physics in real time
         long tick = world.Tick;
+
+        // Carried bodies and moving actors may have changed charts before this phase. Pins and roots belong to the old local frame.
+        if (world.Planet is not null && Count > 0) DropCrossings(table);
 
         // Ragdolls of characters that are gone.
         foreach (var id in _order)
@@ -703,7 +715,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         int highWater = table.HighWater;
         if (_proxies is not null && _ragdolls.Count == 0 && highWater < InlineProxySlots)
         {
-            SetUpProxiesOnly(world, highWater, env, dt);
+            SetUpProxiesOnly(world, highWater, dt);
             world.Profile.Part("rag setup");
         }
         else
@@ -712,7 +724,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             world.Profile.Part("rag look");   // F12: the masks, the carried bodies' hangs and the pins' animated poses, in parallel
 
             int tilesLeft = TileBudget, startsLeft = StartBudget;
-            for (int i = 0; i < highWater; i++) SetUp(world, i, env, dt, tick, ref tilesLeft, ref startsLeft);
+            for (int i = 0; i < highWater; i++) SetUp(world, i, dt, tick, ref tilesLeft, ref startsLeft);
 
             world.Profile.Part("rag setup");   // F12: the builds, the pins and the ground tiles
         }
@@ -720,15 +732,28 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         // 2. The step.
         Step(world, dt, stepDt);
         world.Profile.Part("rag step");
-        _proxies?.Step(world, env, dt, stepDt, _obstacles);
+        _proxies?.Step(world, _charts, dt, stepDt, _obstacles);
         if (_proxies is not null) world.Profile.Part("rag proxy");
 
         // 3. Poses back, the whole body's position, freezing, publishing.
-        PosesBack(world, env, dt);
+        PosesBack(world, dt);
         _order.RemoveAll(id => !_ragdolls.ContainsKey(id));
         world.Profile.Part("rag back");
-        _physics.Tiles.Sweep(tick);
+        _physics.Sweep(tick);
         world.Profile.Part("rag sweep");
+    }
+
+    /// <summary>
+    /// Rebuild local physics at the new address before any previous pose can write its root back.
+    /// </summary>
+    void DropCrossings(CharacterTable table)
+    {
+        var next = table.Next;
+        var previous = table.Previous;
+        for (int i = 0; i < table.HighWater; i++)
+        {
+            if (next[i].Alive && previous[i].Surface.Face != next[i].Surface.Face) Drop(table.IdOf(i));
+        }
     }
 
     /// <summary>
@@ -736,7 +761,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// each slot's look (<see cref="Prepare"/>, no pins without a ragdoll) then its commit, without waking the worker pool. The same result as
     /// <see cref="PrepareAll"/> and <see cref="SetUp"/>: a commit changes only its own slot's character and proxy, which no other slot's look reads.
     /// </summary>
-    void SetUpProxiesOnly(World world, int count, IRagdollEnvironment env, float dt)
+    void SetUpProxiesOnly(World world, int count, float dt)
     {
         var table = world.Characters;
         var next = table.Next;
@@ -749,7 +774,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
 
             var cold = table.Cold(i)!;
             cold.CarryAttach = prepared.Attach;
-            NoRagdoll(ref next[i], cold, env, dt);
+            NoRagdoll(world, ref next[i], cold, _charts.For(next[i].Surface.Face), dt);
         }
     }
 
@@ -803,7 +828,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// Step 1 for one character, serial in slot order after its look (<see cref="Prepare"/>): the build of a new ragdoll (within the tick's
     /// budgets), its mask and its pins.
     /// </summary>
-    void SetUp(World world, int i, IRagdollEnvironment env, float dt, long tick, ref int tilesLeft, ref int startsLeft)
+    void SetUp(World world, int i, float dt, long tick, ref int tilesLeft, ref int startsLeft)
     {
         var prepared = _prepared[i];
         _prepared[i] = default;
@@ -823,20 +848,22 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         cold.CarryAttach = prepared.Attach;
         var id = table.IdOf(i);
         _ragdolls.TryGetValue(id, out var r);
+        var face = next[i].Surface.Face;
+        var env = _charts.For(face);
         var wanted = prepared.Wanted;
         if (r is null && wanted == RagdollPart.None)
         {
-            NoRagdoll(ref next[i], cold, env, dt);
+            NoRagdoll(world, ref next[i], cold, env, dt);
             return;
         }
 
         float scale = ScaleOf(cold);
         bool thaw = r is { Frozen: true, Unloaded: true } && (wanted & RagdollPart.Whole) != 0 && (wanted & RagdollPart.CarryMode) == 0;
-        if (!Budgeted(world, next[i].Position, cold, r, wanted, thaw, scale, env, tick, ref tilesLeft, ref startsLeft))
+        if (!Budgeted(world, next[i].Surface, cold, r, wanted, thaw, scale, env, tick, ref tilesLeft, ref startsLeft))
         {
             // A carried or limb ragdoll transitioning to whole-body in an unloaded zone cannot start falling yet; drop it instead of leaving it
             // stepping unpinned every tick until the zone loads.
-            if (r is not null && (r.Mask & RagdollPart.Whole) == 0 && !ZoneLoaded(world, next[i].Position))
+            if (r is not null && (r.Mask & RagdollPart.Whole) == 0 && !ZoneLoaded(world, next[i].Surface))
             {
                 Destroy(r);
                 _order.Remove(id);
@@ -854,6 +881,8 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         r ??= NewRagdoll(id, cold, scale);
         if (r is null) return;
 
+        r.Face = face;
+
         // Struck by a moving obstacle: its bodies start inside it, and pass through it a moment so that they keep their throw.
         if (blow.Strike is { Obstacle.IsNone: false } struck) (r.PassObstacle, r.PassUntil) = (_obstacles?.HandleOf(struck.Obstacle) ?? 0, tick + PassTicks);
 
@@ -864,7 +893,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         if (r.Mask == RagdollPart.None) return;
 
         if (thaw && r.Frozen && r.Unloaded)
-            Rebuild(r, r.Mask, (RigidTransform[])r.Pose.Clone(), default, advanced, world.Seed, IsIndoors(world, r.Definition.RootAt(r.Pose)));
+            Rebuild(r, r.Mask, (RigidTransform[])r.Pose.Clone(), default, advanced, world.Seed, IsIndoors(world, r.Face, r.Definition.RootAt(r.Pose)));
 
         Settle(world, r, cold, placement, animated, advanced, env, dt, tick, ref tilesLeft);
     }
@@ -878,13 +907,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// Step 1 for a character without a ragdoll this tick: its saved ragdoll and blow are dropped, a pending strike becomes its launch, and it
     /// slides (<see cref="Slide"/>).
     /// </summary>
-    static void NoRagdoll(ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
+    static void NoRagdoll(World world, ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
     {
         if (cold.Save is not null) cold.Save.Ragdoll = null;
         cold.Blow = null;
         if (cold.Strike is { } strike) cold.Launch ??= strike.Hit(hot.Position + new Vector3(0, StruckHeight, 0), Vector3.Zero, 0);
         cold.Strike = null;
-        Slide(ref hot, cold, env, dt);
+        Slide(world, ref hot, cold, env, dt);
     }
 
     /// <summary>
@@ -915,7 +944,10 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
 
         if (!r.Frozen && ToneOf(cold, r.Mask, advanced) is var tone && tone != r.Tone) SetTone(r, tone);
         if (!r.Frozen && r.Dynamic.Any(d => !d)) Pin(r, animated ?? Animated(r, cold, placement));
-        if (!r.Frozen) _physics.Tiles.Cover(r.Definition.RootAt(r.Pose), TileReach * r.Scale, env, tick, ref tilesLeft);
+        if (r.Frozen) return;
+
+        var root = r.Definition.RootAt(r.Pose);
+        _physics.TilesFor(r.Face).Cover(root, TileReach * r.Scale, env, tick, ref tilesLeft);
     }
 
     /// <summary>
@@ -953,32 +985,39 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// <summary>
     /// Whether <paramref name="at"/> lies in a loaded zone (always true when the world has no active-zone filter).
     /// </summary>
-    internal static bool ZoneLoaded(World world, Vector3 at) =>
-        world.ActiveZones is not { } loaded || loaded.Contains(Data.World.WorldLayout.ZoneOf(at.X, at.Z));
+    internal static bool ZoneLoaded(World world, SurfacePosition at)
+    {
+        if (world.Planet is { } planet) return planet.LoadedZones?.Contains(at.Zone) ?? true;
+
+        return world.ActiveZones is not { } loaded || loaded.Contains(WorldLayout.ZoneOf((float)at.X, (float)at.Z));
+    }
 
     /// <summary>
     /// Whether a ragdoll may start or change now: a whole body about to fall takes one of the tick's builds and the ground under it, and waits
     /// while its zone is not loaded (<see cref="World.ActiveZones"/>); false holds it to a later tick.
     /// </summary>
-    bool Budgeted(World world, Vector3 at, CharacterCold cold, Ragdoll? r, RagdollPart wanted, bool thaw, float scale, IRagdollEnvironment env,
+    bool Budgeted(World world, SurfacePosition surface, CharacterCold cold, Ragdoll? r, RagdollPart wanted, bool thaw, float scale, IRagdollEnvironment env,
         long tick, ref int tilesLeft, ref int startsLeft)
     {
+        var at = new Vector3((float)surface.X, (float)surface.Height, (float)surface.Z);
+
         // A whole body about to fall needs its zone loaded, the ground under it and one of the tick's builds (TileBudget, StartBudget: past them it
         // starts next tick, its blow and saved pose kept); a settled frozen saved one needs none, and a get-up, a limb's dangle or a lift never waits.
         bool falls = (wanted & RagdollPart.Whole) != 0 && (wanted & RagdollPart.CarryMode) == 0;
         bool fell = r is not null && (r.Mask & RagdollPart.Whole) != 0 && (r.Mask & RagdollPart.CarryMode) == 0;
         bool settledSave = cold.Save?.Ragdoll is { Frozen: true, Age: >= FreezeEarliest } saved
-            && Rests(env, saved.Pose, null, buildings: false, IsIndoors(world, at));
+            && Rests(env, saved.Pose, null, buildings: false, IsIndoors(world, surface.Face, at));
         bool starts = falls && (!fell && !settledSave || thaw);
         if (starts)
         {
-            if (!ZoneLoaded(world, at)) return false;
+            if (!ZoneLoaded(world, surface)) return false;
             if (startsLeft <= 0) return false;
-            if (!_physics.Tiles.Covered(at, TileReach * scale))
+            var tiles = _physics.TilesFor(surface.Face);
+            if (!tiles.Covered(at, TileReach * scale))
             {
                 if (tilesLeft <= 0) return false;
-                _physics.Tiles.Cover(at, TileReach * scale, env, tick, ref tilesLeft);
-                if (!_physics.Tiles.Covered(at, TileReach * scale)) return false;
+                tiles.Cover(at, TileReach * scale, env, tick, ref tilesLeft);
+                if (!tiles.Covered(at, TileReach * scale)) return false;
             }
 
             startsLeft--;
@@ -1054,7 +1093,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         if (cold.Remote is { StartAtRoot: true } remote && (wanted & RagdollPart.Whole) != 0 && !r.InScene) animated = AtRoot(r, animated, remote.Position);
         bool restored = restore is not null && Fits(r.Definition, restore, hot.Position);
         var initialPose = restored ? restore!.Pose : animated;
-        bool indoors = IsIndoors(world, r.Definition.RootAt(initialPose));
+        bool indoors = IsIndoors(world, r.Face, r.Definition.RootAt(initialPose));
         if (!r.InScene) r.Insert = InsertOf(placement);
         Rebuild(r, wanted, initialPose, restored ? default : blow, advanced, world.Seed, indoors);
         if (restored)
@@ -1169,7 +1208,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// <summary>
     /// Step 3: the poses back, the whole body's position, freezing and publishing.
     /// </summary>
-    void PosesBack(World world, IRagdollEnvironment env, float dt)
+    void PosesBack(World world, float dt)
     {
         var table = world.Characters;
         foreach (var id in _order)
@@ -1182,38 +1221,14 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             if (cold.Remote is { } remote) Tether(r, remote, cold);
             if (r.Mask != RagdollPart.None && !r.Frozen)
             {
-                bool indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, r.Definition.RootAt(r.Pose));
-                Surface(r, env, indoors);
+                bool indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, r.Face, r.Definition.RootAt(r.Pose));
+                Surface(r, _charts.For(r.Face), indoors);
                 ReadBack(r);
                 ReadTouches(r);
 
                 // In water the freeze timer runs at half speed (with the buoyancy, Buoy).
                 r.Age += Afloat(world, r) ? dt * 0.5f : dt;
-                if ((r.Mask & RagdollPart.Whole) != 0)
-                {
-                    var root = r.Definition.RootAt(r.Pose);
-                    indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, root);
-                    float ground = env.GroundHeight(root.X, root.Z, root.Y);
-
-                    // A root far under the ground is lifted back onto it (FUN_1407d4470: more than 200 below), and frozen, unless inside a
-                    // building or cut room.
-                    if (!indoors && root.Y < ground - 200 && !env.IsInsideCutInterior(root))
-                    {
-                        Shift(r, new Vector3(0, ground + 2 - root.Y, 0));
-                        Freeze(r);
-                    }
-                    // At once when the terrain tile under it is not loaded (FUN_1405b8180 -> FUN_1407d1f70): a zone outside the active set, or off
-                    // the grid; marked so it thaws and finishes settling once that zone loads again.
-                    else if (!ZoneLoaded(world, root))
-                    {
-                        Freeze(r);
-                        r.Unloaded = true;
-                    }
-                    else if (Settles(r, env, root, indoors)) Freeze(r);
-                    hot.Position = r.Definition.RootAt(r.Pose);
-                    hot.Velocity = Vector3.Zero;
-                    if (cold.CarriedBy.IsNone) StandOn(cold, ground);
-                }
+                if ((r.Mask & RagdollPart.Whole) != 0) FollowRoot(world, r, ref hot, cold);
             }
 
             if (r.BlendLeft > 0) r.BlendLeft = MathF.Max(0, r.BlendLeft - dt);
@@ -1221,6 +1236,73 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             var placement = cold.Remote is { } shown ? RemotePlacement(r, cold, shown) : Placement(r, cold, hot);
             if (!r.Frozen || r.BlendLeft > 0 || r.Published is null || placement != r.PublishedIn)
                 (r.Published, r.PublishedIn) = (Build(r, placement), placement);
+        }
+    }
+
+    /// <summary>
+    /// Follow the whole body's root in the chart where the step ended.
+    /// </summary>
+    void FollowRoot(World world, Ragdoll r, ref CharacterHot hot, CharacterCold cold)
+    {
+        var root = r.Definition.RootAt(r.Pose);
+        if (RagdollCharts.Cross(world, ref hot, root, out float turn))
+        {
+            Reframe(r, root, hot.Position, hot.Surface.Face, turn);
+            root = hot.Position;
+        }
+
+        var env = _charts.For(r.Face);
+        bool indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, r.Face, root);
+        float ground = env.GroundHeight(root.X, root.Z, root.Y);
+        hot.Position = root;
+
+        // FUN_1407d4470 lifts a root more than 200 below ground unless inside a building or cut room.
+        if (!indoors && root.Y < ground - 200 && !env.IsInsideCutInterior(root))
+        {
+            Shift(r, new Vector3(0, ground + 2 - root.Y, 0));
+            Freeze(r);
+            hot.Position = r.Definition.RootAt(r.Pose);
+        }
+        // FUN_1405b8180 -> FUN_1407d1f70 freezes outside loaded terrain until the zone loads again.
+        else if (!ZoneLoaded(world, hot.Surface))
+        {
+            Freeze(r);
+            r.Unloaded = true;
+        }
+        else if (Settles(r, env, root, indoors)) Freeze(r);
+
+        hot.Velocity = Vector3.Zero;
+        if (cold.CarriedBy.IsNone) StandOn(cold, ground);
+    }
+
+    /// <summary>
+    /// Move the jointed assembly as a unit. Subtract the old origin before turning to keep small bone offsets.
+    /// </summary>
+    void Reframe(Ragdoll r, Vector3 from, Vector3 to, PlanetFace face, float turn)
+    {
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn);
+        r.Face = face;
+        r.Support = 0;
+        r.Grounded = false;
+        r.Insert = Move(r.Insert);
+        if (r.Anchor is { } anchor) MoveBody(anchor, r.Insert);
+        for (int i = 0; i < r.Pose.Length; i++)
+        {
+            r.Pose[i] = Move(r.Pose[i]);
+            if (r.Bodies[i] is { } handle) MoveBody(handle, r.Pose[i]);
+        }
+
+        RigidTransform Move(RigidTransform pose) =>
+            new(to + Vector3.Transform(pose.Position - from, rotation), Quaternion.Normalize(rotation * pose.Rotation));
+
+        void MoveBody(BodyHandle handle, RigidTransform pose)
+        {
+            var body = _physics.Simulation.Bodies.GetBodyReference(handle);
+            body.Awake = true;
+            body.Pose = new RigidPose(pose.Position, pose.Rotation);
+            body.Velocity.Linear = Vector3.Transform(body.Velocity.Linear, rotation);
+            body.Velocity.Angular = Vector3.Transform(body.Velocity.Angular, rotation);
+            _physics.Tag(handle).Face = face;
         }
     }
 
@@ -1462,7 +1544,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         // A whole body that starts in the ground (a foot on a slope: the animated pose is not clipped to the terrain) is lifted out of it as one, as
         // the game snaps a new ragdoll up to the terrain: the ground is a one-sided mesh, and a body that starts behind it has nothing to land on.
         // Indoor bodies (group 4) ignore terrain and land on their building's floor instead.
-        float lift = !indoors && (mask & RagdollPart.Whole) != 0 && !had.Contains(true) ? OutOfGround(_environment, animated, dynamic) : 0;
+        float lift = !indoors && (mask & RagdollPart.Whole) != 0 && !had.Contains(true) ? OutOfGround(_charts.For(r.Face), animated, dynamic) : 0;
         if (lift > 0) r.Insert = r.Insert with { Position = r.Insert.Position + new Vector3(0, lift, 0) };
         r.Tag = _nextTag++;
         r.Bodies = new BodyHandle?[bodies.Length];
@@ -1484,7 +1566,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
                 ? BodyDescription.CreateDynamic(rigid, velocity, kinds[b].Inertia, collidable, activity)
                 : BodyDescription.CreateKinematic(rigid, collidable, activity);
             bool bodyIndoors = indoors && (mask & RagdollPart.CarryMode) == 0;
-            var tag = new BodyTag { Ragdoll = r.Tag, Index = b, Joined = r.Definition.Joined[b], Indoors = bodyIndoors };
+            var tag = new BodyTag { Face = r.Face, Ragdoll = r.Tag, Index = b, Joined = r.Definition.Joined[b], Indoors = bodyIndoors };
             r.Bodies[b] = _physics.AddBody(description, tag);
         }
 
@@ -1520,7 +1602,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
 
         var pose = new RigidPose(r.Insert.Position, r.Insert.Rotation);
         var description = BodyDescription.CreateKinematic(pose, default(CollidableDescription), new BodyActivityDescription(0.01f));
-        r.Anchor = _physics.AddBody(description, new BodyTag { Ragdoll = r.Tag, Index = -1 });
+        r.Anchor = _physics.AddBody(description, new BodyTag { Face = r.Face, Ragdoll = r.Tag, Index = -1 });
         return r.Anchor.Value;
     }
 
@@ -1858,6 +1940,12 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void Pin(Ragdoll r, RigidTransform[] animated)
     {
+        // A carried rig can omit its animated trunk from the solver. Its root still centres the collision tiles.
+        for (int b = 0; b < r.Bodies.Length; b++)
+        {
+            if (r.Bodies[b] is null) r.Pose[b] = animated[b];
+        }
+
         if ((r.Mask & RagdollPart.CarryMode) != 0 && r.Setup.Animal)
         {
             r.PinTarget = animated;
@@ -2080,7 +2168,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// A downed character without a ragdoll (no ragdoll file for its look): takes a pending <see cref="CharacterCold.Launch"/> as a slide, and moves
     /// along it, dragging to a stop, kept on the ground. Not in a bed, a cage or carried.
     /// </summary>
-    static void Slide(ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
+    static void Slide(World world, ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
     {
         if (cold.Launch is { } launch)
         {
@@ -2091,8 +2179,19 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
 
         var v = cold.Slide;
         if (v == default) return;
-        var at = hot.Position + v * dt;
-        hot.Position = new Vector3(at.X, env.GroundHeight(at.X, at.Z, hot.Position.Y), at.Z);
+
+        if (world.Planet is { } planet)
+        {
+            float speed = v.Length();
+            double yaw = planet.Advance(ref hot, StrictMath.Atan2(v.X, v.Z), speed * dt, MovementSystem.Footprint(cold));
+            v = new Vector3((float)StrictMath.Sin(yaw), 0, (float)StrictMath.Cos(yaw)) * speed;
+        }
+        else
+        {
+            var at = hot.Position + v * dt;
+            hot.Position = new Vector3(at.X, env.GroundHeight(at.X, at.Z, hot.Position.Y), at.Z);
+        }
+
         hot.Velocity = Vector3.Zero;
         v *= StrictMathF.Exp(-SlideDrag * dt);
         cold.Slide = v.Length() < SlideStop ? default : v;
@@ -2104,7 +2203,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void Launch(World world, Ragdoll r, Vector3 push, bool soft, ulong seed)
     {
-        if (r.Frozen) Rebuild(r, r.Mask, (RigidTransform[])r.Pose.Clone(), default, soft, seed, IsIndoors(world, r.Definition.RootAt(r.Pose)));
+        if (r.Frozen) Rebuild(r, r.Mask, (RigidTransform[])r.Pose.Clone(), default, soft, seed, IsIndoors(world, r.Face, r.Definition.RootAt(r.Pose)));
         var blow = new RagdollBlow(push, push, null);
         for (int b = 0; b < r.Bodies.Length; b++)
         {
@@ -2265,7 +2364,8 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// Whether <paramref name="at"/> is inside an intact building room (original Kenshi PhysX collision group 4: collides with buildings and
     /// characters, not terrain or exterior map features).
     /// </summary>
-    static bool IsIndoors(World world, Vector3 at) => world.Sight.PlaceAt(at) >= 0;
+    internal static bool IsIndoors(World world, PlanetFace face, Vector3 at) =>
+        face == PlanetFace.PositiveY && world.Sight.PlaceAt(at) >= 0;
 
     /// <summary>
     /// Before a step: the touches of the simulated ragdolls' bodies cleared, their indoor collision flag (<see cref="BodyTag.Indoors"/>) refreshed,
@@ -2279,7 +2379,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             if (_ragdolls[id] is not { Frozen: false } r) continue;
 
             int passes = tick <= r.PassUntil ? r.PassObstacle : 0;
-            bool indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, r.Definition.RootAt(r.Pose));
+            bool indoors = (r.Mask & RagdollPart.CarryMode) == 0 && IsIndoors(world, r.Face, r.Definition.RootAt(r.Pose));
             foreach (var handle in r.Bodies)
             {
                 if (handle is not { } h) continue;
@@ -2335,11 +2435,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void FrozenByObstacles(World world, Ragdoll r, ref CharacterHot hot)
     {
+        if (r.Face != PlanetFace.PositiveY) return;
         if (r is not { Frozen: true, Unloaded: false } || (r.Mask & RagdollPart.Whole) == 0 || _obstacles is null) return;
 
         if (r.Carrier != 0)
         {
             Ride(world, r, ref hot);
+            if (r.Frozen && RagdollCharts.Outside(world, hot.Position)) Wake(world, r, _obstacles.VelocityAt(r.Carrier, hot.Position));
             return;
         }
 
@@ -2392,7 +2494,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void Wake(World world, Ragdoll r, Vector3 velocity)
     {
-        bool indoors = IsIndoors(world, r.Definition.RootAt(r.Pose));
+        bool indoors = IsIndoors(world, r.Face, r.Definition.RootAt(r.Pose));
         Rebuild(r, r.Mask, (RigidTransform[])r.Pose.Clone(), default, _options is { AdvancedRagdolls: true }, world.Seed, indoors);
         for (int b = 0; b < r.Bodies.Length; b++)
         {
@@ -2447,6 +2549,14 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     internal static void StandUp(World world, Vector3 root, ref CharacterHot hot)
     {
+        if (world.Planet is { } planet)
+        {
+            var at = PlanetSurface.Resolve(hot.Surface.Face, root.X, root.Z);
+            var floor = at with { Height = planet.Terrain.TravelHeight(at) };
+            hot.Surface = planet.Navigation.Destination(hot.Surface, floor);
+            return;
+        }
+
         var walk = world.Walkability;
         if (walk.IsWalkable(root.X, root.Z, root.Y) || !world.CarrierSpaces.Over(root))
             hot.Position = new Vector3(root.X, walk.GroundHeight(root.X, root.Z, root.Y), root.Z);

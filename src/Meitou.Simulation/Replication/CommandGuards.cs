@@ -185,7 +185,7 @@ internal static class CommandGuards
     /// <summary>
     /// Whether a planned building has a numeric position, rotation and size.
     /// </summary>
-    static bool SoundPlan(PlannedBuilding plan) => Sound(plan.Position) && Sound(plan.Rotation) && Sound(plan.BoundsSize);
+    static bool SoundPlan(PlannedBuilding plan) => Enum.IsDefined(plan.Face) && Sound(plan.Position) && Sound(plan.Rotation) && Sound(plan.BoundsSize);
 
     /// <summary>
     /// Whether the point is made of numbers within <see cref="Limit"/>.

@@ -2,6 +2,7 @@ using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
 using BepuUtilities.Memory;
+using Meitou.Data.World;
 using Meitou.Simulation.Ragdolls;
 
 namespace Meitou.Simulation.Physics;
@@ -14,11 +15,20 @@ namespace Meitou.Simulation.Physics;
 public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool pool)
 {
     /// <summary>
-    /// Creates a tile set that shares <paramref name="buildingStatics"/> with its scene's contact filter so indoor bodies (group 4) can tell
-    /// building statics from terrain and exterior map features.
+    /// Chart for a ragdoll scene's statics. Standalone scenes need no contact lookup.
     /// </summary>
-    internal StaticTiles(BepuPhysics.Simulation simulation, BufferPool pool, HashSet<int> buildingStatics) : this(simulation, pool) =>
-        _buildingStatics = buildingStatics;
+    readonly PlanetFace _face;
+    /// <summary>
+    /// Shared with the contact filter for all charts in this scene.
+    /// </summary>
+    readonly Dictionary<int, PlanetFace>? _faces;
+
+    /// <summary>
+    /// Share the static handles with the ragdoll scene's contact filter.
+    /// </summary>
+    internal StaticTiles(BepuPhysics.Simulation simulation, BufferPool pool, HashSet<int> buildings, Dictionary<int, PlanetFace> faces, PlanetFace face)
+        : this(simulation, pool) => (_buildingStatics, _faces, _face) = (buildings, faces, face);
+
     /// <summary>
     /// Tile edge and ground cell spacing in world units. A tile's ground is a mesh of <see cref="Cell"/>-unit cells (the heightmap's samples are 18
     /// units apart: finer cells only tessellate the same bilinear patches). Engine choice: the Bepu mesh build is nearly all of a tile's cost,
@@ -210,6 +220,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
         var tile = new Tile { Generation = environment.Generation, GroundGeneration = environment.GroundGeneration };
         tile.GroundShape = simulation.Shapes.Add(new Mesh(GroundTriangles(origin, nearY, environment), Vector3.One, pool));
         tile.Ground = simulation.Statics.Add(new StaticDescription(origin, Quaternion.Identity, tile.GroundShape));
+        _faces?.Add(tile.Ground.Value, _face);
 
         // Its buildings when the budget allows, else on a later cover (the tile asks again while BuildingsPending).
         tile.BuildingsPending = true;
@@ -275,6 +286,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
             if (tile.HasBuildings) RemoveBuildings(tile);
             tile.BuildingShape = simulation.Shapes.Add(new Mesh(DoubleSided(_gathered, origin), Vector3.One, pool));
             tile.Buildings = simulation.Statics.Add(new StaticDescription(origin, Quaternion.Identity, tile.BuildingShape));
+            _faces?.Add(tile.Buildings.Value, _face);
             _buildingStatics.Add(tile.Buildings.Value);
             tile.HasBuildings = true;
             changed = true;
@@ -293,6 +305,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
             if (tile.HasFeatures) RemoveFeatures(tile);
             tile.FeatureShape = simulation.Shapes.Add(new Mesh(DoubleSided(_gatheredFeatures, origin), Vector3.One, pool));
             tile.Features = simulation.Statics.Add(new StaticDescription(origin, Quaternion.Identity, tile.FeatureShape));
+            _faces?.Add(tile.Features.Value, _face);
             tile.HasFeatures = true;
             changed = true;
         }
@@ -324,6 +337,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
     void RemoveBuildings(Tile tile)
     {
         _buildingStatics.Remove(tile.Buildings.Value);
+        _faces?.Remove(tile.Buildings.Value);
         simulation.Statics.Remove(tile.Buildings);
         simulation.Shapes.RemoveAndDispose(tile.BuildingShape, pool);
         tile.HasBuildings = false;
@@ -334,6 +348,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
     /// </summary>
     void RemoveFeatures(Tile tile)
     {
+        _faces?.Remove(tile.Features.Value);
         simulation.Statics.Remove(tile.Features);
         simulation.Shapes.RemoveAndDispose(tile.FeatureShape, pool);
         tile.HasFeatures = false;
@@ -344,6 +359,7 @@ public sealed class StaticTiles(BepuPhysics.Simulation simulation, BufferPool po
     /// </summary>
     void RemoveTile(Tile tile)
     {
+        _faces?.Remove(tile.Ground.Value);
         simulation.Statics.Remove(tile.Ground);
         simulation.Shapes.RemoveAndDispose(tile.GroundShape, pool);
         if (tile.HasBuildings) RemoveBuildings(tile);

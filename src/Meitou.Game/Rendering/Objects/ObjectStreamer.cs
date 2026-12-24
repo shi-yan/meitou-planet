@@ -466,6 +466,15 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     }
 
     /// <summary>
+    /// Forget all resident or pending layouts before switching between level data and player placements alone.
+    /// </summary>
+    internal void ChangeChart()
+    {
+        var zones = _zones.Keys.Concat(_jobs.Keys).Concat(_runtimeJobs.Select(job => job.Zone)).Distinct().ToArray();
+        Reload(zones);
+    }
+
+    /// <summary>
     /// Reloads every zone in <paramref name="coordinates"/> (the placements of a replaced world are gone).
     /// </summary>
     public void Reload(IEnumerable<ZoneCoordinate> coordinates)

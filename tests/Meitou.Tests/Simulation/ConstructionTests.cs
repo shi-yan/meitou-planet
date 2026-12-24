@@ -15,6 +15,9 @@ using Meitou.Simulation.Player;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Production;
 using Meitou.Simulation.Saving;
+using Meitou.Simulation.Replication;
+using Meitou.Tests.Replication;
+using Meitou.Tests.World;
 using static Meitou.Tests.Bodies.BodyFixtures;
 using SimWorld = Meitou.Simulation.World;
 
@@ -131,13 +134,13 @@ public class ConstructionTests
         public List<CharacterId> Ids { get; } = [];
 
         public Rig(int threads = 1, bool snapshots = false, ulong seed = 6, bool production = false,
-            PopulationData? population = null)
+            PopulationData? population = null, PlanetTerrain? terrain = null)
         {
             var db = Db = Database();
             Items = new ItemFactory(db, Constants);
             var walk = new OpenGroundWalkability(SyntheticTown.Ground);
             var construction = new ConstructionSystem(db, Constants, BodyOptions.Default, Items, [], "", new ConstructionSettings());
-            var systems = new List<ITickSystem> { new PlayerSystem(), new MovementSystem(new PathService(walk, true)), construction };
+            var systems = new List<ITickSystem> { new PlayerSystem(), new MovementSystem(new PathService(walk, true)) { SurfaceOrders = terrain is not null }, construction };
             if (production)
             {
                 systems.Add(new ProductionSystem(db, Constants, BodyOptions.Default, Items, null)
@@ -147,7 +150,7 @@ public class ConstructionTests
             }
             if (population is not null) systems.Add(new PopulationSystem(population));
             World = new SimWorld(new WorldSettings { Seed = seed, Threads = threads, PublishSnapshots = snapshots, MinPartitionSize = 1 }, walk,
-                    systems);
+                    systems, null, terrain);
             World.Player.Faction = PlayerFaction;
             World.Research.Set(db, [Research]);
         }
@@ -173,6 +176,66 @@ public class ConstructionTests
         public void Say(SimCommand c) => World.Commands.Enqueue(c);
         public int Carried(CharacterId id, string item) => Cold(id).Inventory!.All().Where(i => i.Record == item).Sum(i => i.Quantity);
         public void Dispose() => World.Dispose();
+    }
+
+    /// <summary>
+    /// Identical local plots must remain separate for town founding, work orders, snapshot selection, wire transmission and saving.
+    /// </summary>
+    [Fact]
+    public void Outposts_on_overlapping_charts_stay_independent()
+    {
+        using var rig = new Rig(snapshots: true, production: true, terrain: new PlanetTerrain(_ => null));
+        var world = rig.World;
+        var worker = rig.Add(HutAt.X, HutAt.Z, Unit);
+        var plan = new PlannedBuilding(Outpost, HutAt, Quaternion.Identity);
+        rig.Say(new PlaceBuildings([plan]) { Tick = 0 });
+        rig.Say(new PlaceBuildings([plan with { Face = PlanetFace.PositiveX }]) { Tick = 1 });
+        world.RunTicks(4);
+
+        var home = Assert.Single(world.Snapshot.OnChart(PlanetFace.PositiveY).Buildings);
+        var mars = Assert.Single(world.Snapshot.OnChart(PlanetFace.PositiveX).Buildings);
+        Assert.NotEqual(home.Id, mars.Id);
+        Assert.Equal(2, world.Buildings.Towns.Count);
+        Assert.NotEqual(world.Buildings.Find(home.Id)!.Town, world.Buildings.Find(mars.Id)!.Town);
+        Assert.True(world.Buildings.OnWorkerFace(world, worker.Slot, home.Id));
+        Assert.False(world.Buildings.OnWorkerFace(world, worker.Slot, mars.Id));
+
+        var decoder = new StreamDecoder();
+        decoder.Global(ReplicationSend.Encode(world, null).GlobalKeyframe());
+        var member = WorldMembers.All.Single(m => m.Name == nameof(WorldSnapshot.Buildings));
+        var sites = Assert.IsAssignableFrom<IReadOnlyList<BuildingSnapshot>>(decoder.Values[member.Index]);
+        Assert.Contains(sites, s => s.Id == mars.Id && s.Face == PlanetFace.PositiveX);
+
+        var state = Rec("test", FcsRecordType.GamestateBuilding, "test");
+        BuildingSave.WriteSiteKeys(state, world.Buildings.Find(mars.Id)!, "player", Hand.Null, Hand.Null, world);
+        var restored = BuildingSave.SiteFrom(mars.Id, rig.Db.Find(Outpost)!, mars.Position, mars.Rotation, state, Rig.PlayerFaction, default);
+        Assert.Equal(mars.Face, restored.Face);
+        Assert.Equal(0f, SiteReach.Floors(world, restored).GroundHeight(HutAt.X, HutAt.Z));
+        Assert.Equal(300f, SiteReach.Floors(world, world.Buildings.Find(home.Id)!).GroundHeight(HutAt.X, HutAt.Z));
+    }
+
+    /// <summary>
+    /// Replacing a continent changes the terrain datum without moving the actor to another chart or erasing its orders.
+    /// </summary>
+    [Fact]
+    public void Replaced_relief_regrounds_actors_and_offsets_foundations()
+    {
+        using var low = TerrainHeightmap.Open(new MemoryStream(TerrainTests.Tiff(3, 3, (_, _) => 10000)));
+        using var high = TerrainHeightmap.Open(new MemoryStream(TerrainTests.Tiff(3, 3, (_, _) => 30000)));
+        using var first = new Rig(terrain: new PlanetTerrain(_ => low));
+        using var second = new Rig(terrain: new PlanetTerrain(_ => high));
+        var terrain = second.World.Planet!.Terrain;
+        var point = new SurfacePosition(PlanetFace.PositiveX, 0, 0);
+        double ground = first.World.Planet!.Terrain.Ground(point);
+        var at = point with { Height = ground + 10 };
+        var state = Rec("test", FcsRecordType.GamestateCharacter, "test");
+        PlanetSave.WriteActor(first.World, state, at, point);
+
+        var restored = PlanetSave.ReadActor(second.World, state, Vector3.Zero)!.Value;
+        Assert.NotEqual(at.Height, restored.At.Height);
+        Assert.Equal(point with { Height = terrain.TravelHeight(point) }, restored.At);
+        Assert.Equal(point, restored.Goal);
+        Assert.Equal(terrain.Ground(point) + 10, PlanetSave.Rebase(terrain, state, at, false), 2);
     }
 
     internal static string SiteId(int n, Vector3 at) => BuildingRegistry.IdOf(n, WorldLayout.ZoneOf(at.X, at.Z));

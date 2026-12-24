@@ -68,7 +68,12 @@ static class TownRefit
             return true;
         }
 
-        if (Snap(world.Walkability, sum / weight) is { } spot)
+        if (world.Planet is { } planet && town.Face != default)
+        {
+            var centre = sum / weight;
+            town.Position = centre with { Y = (float)planet.Terrain.Ground(new(town.Face, centre.X, centre.Z)) };
+        }
+        else if (Snap(world.Walkability, sum / weight) is { } spot)
             town.Position = new Vector3(spot.X, world.Walkability.GroundHeight(spot.X, spot.Y), spot.Y);
 
         town.Override = Math.Clamp(RadiusOf(town, members, kinds), ConstructionSystem.TownRadiusMin, ConstructionSystem.TownRadiusMax);
@@ -128,7 +133,7 @@ static class TownRefit
     static void Merge(World world, PlayerTown town, ConstructionSystem? kinds)
     {
         var other = Refittable(world)
-            .FirstOrDefault(t => t != town && (t.Owner == town.Owner || !world.Players.IsPlayed(town.Owner)) &&
+            .FirstOrDefault(t => t != town && t.Face == town.Face && (t.Owner == town.Owner || !world.Players.IsPlayed(town.Owner)) &&
                 ConstructionSystem.DistanceXzSquared(t.Position, town.Position) < (t.Radius + town.Radius) * (t.Radius + town.Radius));
         if (other is null) return;
 

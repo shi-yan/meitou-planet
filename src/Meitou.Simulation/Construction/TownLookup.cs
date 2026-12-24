@@ -20,18 +20,25 @@ public static class TownLookup
     /// The nearest town to <paramref name="at"/> by horizontal distance: a player town's number, a town of the level data <c>-(index + 1)</c> (nests
     /// excluded), 0 when the world has none. A tie goes to the player town, then to the lower index.
     /// </summary>
-    public static int NearestKey(World world, Vector3 at)
+    public static int NearestKey(World world, Vector3 at) => NearestKey(world, at, default);
+
+    /// <summary>
+    /// Only settlements on the site's chart participate in local infrastructure.
+    /// </summary>
+    internal static int NearestKey(World world, Vector3 at, Data.World.PlanetFace face)
     {
         int found = 0;
         float best = float.MaxValue;
         var here = new Vector2(at.X, at.Z);
         foreach (var t in world.Buildings.Towns)
         {
+            if (t.Face != face) continue;
+
             float d = Vector2.DistanceSquared(new Vector2(t.Position.X, t.Position.Z), here);
             if (d < best) (found, best) = (t.Number, d);
         }
 
-        if (world.SystemOf<PopulationSystem>()?.Data.Sites is not { } sites) return found;
+        if (face != default || world.SystemOf<PopulationSystem>()?.Data.Sites is not { } sites) return found;
 
         foreach (var t in sites)
         {
@@ -54,7 +61,7 @@ public static class TownLookup
     {
         if (site.Town != 0 && world.Buildings.FindTown(site.Town) is not null) return site.Town;
 
-        return site.LevelPlacement is not null || site.ForeignTown is not null ? LevelOwned : NearestKey(world, site.Position);
+        return site.LevelPlacement is not null || site.ForeignTown is not null ? LevelOwned : NearestKey(world, site.Position, site.Face);
     }
 
     /// <summary>

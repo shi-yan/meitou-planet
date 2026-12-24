@@ -1129,7 +1129,7 @@ public sealed partial class World
         s.HostileToPlayer = cold is not null
             && CharacterFacts.HostileToPlayer(this, faction.Index, f.Talk?.Memory, relations, f.Aggro?.SensesOf(i), i, cold, s.FightsPlayer);
         s.InPlayerBuilding = IsDownedNpc(i) && cold!.Faction != faction.Index
-            && _production?.InPublishedBuilding(state[i].Position, faction.Index) == true;
+            && _production?.InPublishedBuilding(state[i].Position, faction.Index, state[i].Surface.Face) == true;
 
         s.OwnAppearance = cold is { OwnAppearance: not null } && HideSlotsFor(s, faction, i)
             ? cold.DrawnOwnAppearance(ModFaults)
@@ -1534,7 +1534,7 @@ public sealed partial class World
     /// Adds to <paramref name="owners"/> the owner of every complete building with doors round <paramref name="at"/>
     /// (<see cref="Production.ProductionSystem.BuildingOwnersAt"/>).
     /// </summary>
-    internal void BuildingOwnersAt(Vector3 at, List<int> owners) => _production?.BuildingOwnersAt(this, at, owners);
+    internal void BuildingOwnersAt(Vector3 at, List<int> owners, Data.World.PlanetFace face) => _production?.OwnersOnChart(this, at, owners, face);
 
     #endregion
 

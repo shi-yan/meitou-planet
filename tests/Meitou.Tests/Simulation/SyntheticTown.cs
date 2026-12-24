@@ -34,9 +34,10 @@ static class SyntheticTown
     /// </summary>
     public static GameDatabase Database(int residentSquads = 3, bool overrideFlag = false, bool roaming = false, bool anatomy = false,
         bool items = false, IReadOnlyList<FcsRecord>? extra = null, Action<FcsRecord>? changePatrol = null, Action<FcsRecord>? changeFolk = null,
-        Action<FcsRecord>? changeTown = null)
+        Action<FcsRecord>? changeTown = null, bool carriable = false)
     {
         var race = Rec("1-t", FcsRecordType.Race, "Testers");
+        if (carriable) race.Bools["carriable"] = true;
         var parts = new List<FcsRecord>();
         if (anatomy) AddAnatomy(race, parts);
         race.Ints["speed min skill"] = 70;

@@ -4960,9 +4960,13 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// nearest roof or walkway floor within reach, else the turret's own position (keeping its height so a roof turret never falls back to the
     /// ground below it).
     /// </summary>
-    internal static Vector3 TurretSpot(World world, in TurretPost turret)
+    internal static Vector3 TurretSpot(World world, in TurretPost turret) => TurretSpotOn(world.Walkability, turret);
+
+    /// <summary>
+    /// Sample the post's chart, including a player installation outside Kenshi.
+    /// </summary>
+    internal static Vector3 TurretSpotOn(IWalkability walk, in TurretPost turret)
     {
-        var walk = world.Walkability;
         var atNode = turret.UseNode is { } node ? NodeStand(walk, turret, node) : null;
 
         return atNode ?? TurretStand(walk, turret) ?? TurretFloor(walk, turret) ?? turret.Position;

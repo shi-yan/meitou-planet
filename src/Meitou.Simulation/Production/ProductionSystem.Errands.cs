@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Data;
+using Meitou.Data.World;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Carrying;
@@ -49,7 +50,7 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// A complete building with doors indexed for <see cref="BuildingOwnersAt"/>.
     /// </summary>
-    readonly record struct DoorBuilding(Vector3 Position, float Radius, int Owner);
+    readonly record struct DoorBuilding(Vector3 Position, float Radius, int Owner, PlanetFace Face);
 
     /// <summary>
     /// Complete buildings with doors cached for <see cref="BuildingOwnersAt"/>.
@@ -1040,21 +1041,26 @@ public sealed partial class ProductionSystem
     /// Adds to <paramref name="owners"/> the owner of every complete building with doors whose footprint holds <paramref name="at"/>, once per such
     /// building: the factions <see cref="InPlayerBuilding(World, Vector3, int)"/> is true for at that point, found via the cached spatial grid.
     /// </summary>
-    public void BuildingOwnersAt(World world, Vector3 at, List<int> owners)
+    public void BuildingOwnersAt(World world, Vector3 at, List<int> owners) => OwnersOnChart(world, at, owners, PlanetFace.PositiveY);
+
+    /// <summary>
+    /// Query the footprint index on the actor's chart.
+    /// </summary>
+    internal void OwnersOnChart(World world, Vector3 at, List<int> owners, PlanetFace face)
     {
         EnsureDoorBuildings(world);
-        QueryDoors(at, owners, default);
+        QueryDoors(at, owners, default, face);
     }
 
     /// <summary>
     /// Read-only on publish workers after the publishing thread has called <see cref="EnsureDoorBuildings"/>.
     /// </summary>
-    internal bool InPublishedBuilding(Vector3 at, int faction) => QueryDoors(at, null, faction);
+    internal bool InPublishedBuilding(Vector3 at, int faction, PlanetFace face) => QueryDoors(at, null, faction, face);
 
     /// <summary>
     /// Collect every matching owner, or stop on the first building belonging to the viewer when no list is requested.
     /// </summary>
-    bool QueryDoors(Vector3 at, List<int>? owners, int viewer)
+    bool QueryDoors(Vector3 at, List<int>? owners, int viewer, PlanetFace face)
     {
         if (_doorBuildings.Count == 0) return false;
 
@@ -1064,7 +1070,7 @@ public sealed partial class ProductionSystem
         for (int i = 0; i < bucket.Count; i++)
         {
             var b = _doorBuildings[bucket[i]];
-            if (Gap(b.Position, at) > b.Radius) continue;
+            if (b.Face != face || Gap(b.Position, at) > b.Radius) continue;
             if (owners is null && b.Owner == viewer) return true;
 
             owners?.Add(b.Owner);
@@ -1096,7 +1102,7 @@ public sealed partial class ProductionSystem
             if (radius <= 0 || !HasDoor(world, site)) continue;
 
             int index = _doorBuildings.Count;
-            _doorBuildings.Add(new DoorBuilding(site.Position, radius, site.Owner));
+            _doorBuildings.Add(new DoorBuilding(site.Position, radius, site.Owner, site.Face));
 
             int minX = (int)MathF.Floor((site.Position.X - radius) / DoorBuildingCell);
             int maxX = (int)MathF.Floor((site.Position.X + radius) / DoorBuildingCell);

@@ -113,13 +113,15 @@ public sealed class WorldTerrain
         for (int s = 0; s < table.HighWater; s++)
         {
             ref var n = ref table.Next[s];
-            if (!n.Alive || !Under(changed, n.Position)) continue;
+            if (!n.Alive || table.Planetary && n.Surface.Face != PlanetFace.PositiveY) continue;
+            if (!Under(changed, n.Position)) continue;
 
             var at = n.Position;
             float was = ground(at.X, at.Z, before);
             if (MathF.Abs(at.Y - was) > StandSlack) continue;
 
-            n.Position = at with { Y = at.Y + ground(at.X, at.Z, Patches) - was };
+            float height = at.Y + ground(at.X, at.Z, Patches) - was;
+            n.Surface = n.Surface with { Height = height };
         }
     }
 

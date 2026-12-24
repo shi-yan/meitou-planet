@@ -134,14 +134,15 @@ public sealed partial class ProductionSystem
     /// </summary>
     static float SpotHeight(World world, BuildSite site, Vector3 at)
     {
-        if (SiteReach.OutdoorGround(site)) return world.Walkability.GroundHeight(at.X, at.Z, at.Y);
+        var floors = SiteReach.Floors(world, site);
+        if (SiteReach.OutdoorGround(site)) return floors.GroundHeight(at.X, at.Z, at.Y);
         if (SiteReach.InBuilding(site))
         {
             float? roomFloor = world.Sight.FloorHeightUnder(site, site.Position.Y + SiteReach.RoomFloorTolerance);
-            return SiteReach.FloorAt(world.Walkability, new Vector3(at.X, site.Position.Y, at.Z), roomFloor);
+            return SiteReach.FloorAt(floors, new Vector3(at.X, site.Position.Y, at.Z), roomFloor);
         }
 
-        return SiteReach.FloorAt(world.Walkability, at);
+        return SiteReach.FloorAt(floors, at);
     }
 
     /// <summary>
@@ -151,6 +152,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     static bool AtWork(World world, int slot, in CharacterHot n, CharacterCold cold, BuildSite site, Machine m, in WorkSpot spot)
     {
+        if (n.Surface.Face != site.Face) return false;
         if (site.Stowed)
         {
             return IsSeat(m) && SiteReach.Within(n, Gap(n.Position, spot.At), m.Data.UseRange)
@@ -179,9 +181,10 @@ public sealed partial class ProductionSystem
     /// </summary>
     static bool InWorkRoom(World world, BuildSite site, Vector3 worker, Vector3 spot)
     {
-        string? spotInterior = world.Walkability.InteriorNear(spot, RoomFaceReach);
+        var floors = SiteReach.Floors(world, site);
+        string? spotInterior = floors.InteriorNear(spot, RoomFaceReach);
         if (spotInterior is not null)
-            return string.Equals(world.Walkability.InteriorNear(worker, RoomFaceReach), spotInterior, StringComparison.Ordinal);
+            return string.Equals(floors.InteriorNear(worker, RoomFaceReach), spotInterior, StringComparison.Ordinal);
 
         return world.Sight.InRoomOfSite(site, world.Sight.PlaceAt(worker));
     }

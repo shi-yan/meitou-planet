@@ -666,14 +666,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         var target = Site(world, order.Site) ?? TownMachineSite(world, order.Site);
         if (target is not { Complete: true } site || TurretPostOf(site) is not { } post || Ensure(world, site) is not { } m) return;
-        var spot = AiSystem.TurretSpot(world, post);
+        var spot = AiSystem.TurretSpotOn(SiteReach.Floors(world, site), post);
         var table = world.Characters;
         int best = -1;
         float bestGap = float.MaxValue;
         foreach (var id in world.Ordered(order, order.Characters))
         {
             if (table.TryResolveNext(id, out int slot) && table.Cold(slot) is { } cold && AbleToMan(cold)
-                && TaskStart.Eligible(world, cold, TaskType.UseTurret) && Gap(table.Next[slot].Position, spot) is var gap && gap < bestGap)
+                && table.Next[slot].Surface.Face == site.Face && TaskStart.Eligible(world, cold, TaskType.UseTurret)
+                && Gap(table.Next[slot].Position, spot) is var gap && gap < bestGap)
                 (best, bestGap) = (slot, gap);
         }
 
@@ -699,12 +700,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     OrderCheck IOrderOwner.CanRun(World world, int slot, OrderEntry order)
     {
-        if (!world.Characters.OnHome(slot)) return OrderCheck.Blocked();
 
         var cold = world.Characters.Cold(slot)!;
         if (order.Row == TaskType.Prospecting) return Able(cold) && cold.WaterState != 3 ? OrderCheck.Run : OrderCheck.Blocked();
         if (order.Site is not { } rawId) return OrderCheck.Gone;
         string id = CanonicalSiteId(world, rawId);
+        if (!world.Buildings.OnWorkerFace(world, slot, id)) return OrderCheck.Blocked();
         if (Site(world, id) is not { Complete: true } site || world.Machines.Find(id) is not { } m
             || order.Row == TaskType.UseTurret && TurretPostOf(site) is null) return OrderCheck.Gone;
         if (order.Row == TaskType.OperateStorage)
@@ -811,8 +812,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         if (m.Data.Function == Meitou.Data.World.ObjectRanges.TurretFunction && TurretPostOf(site) is { } post)
         {
-            var spot = AiSystem.TurretSpot(world, post);
-            _turretSpots[site.Id] = (spot, post, world.Walkability.AwaitsMesh(post.Position.X, post.Position.Z));
+            var spot = AiSystem.TurretSpotOn(SiteReach.Floors(world, site), post);
+            _turretSpots[site.Id] = (spot, post, SiteReach.Floors(world, site).AwaitsMesh(post.Position.X, post.Position.Z));
             return spot;
         }
 
@@ -822,7 +823,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (UseNodeMarker(world, site, from, limit) is { } node) return node;
 
         bool InRoom(Vector3 at) => world.Sight.InRoomOfSite(site, world.Sight.PlaceAt(at));
-        return SiteReach.WorkSpot(world.Walkability, Settings.EdgeGap, site, site.Position.Y, limit, m.Data.UseRange, from, InRoom);
+        return SiteReach.WorkSpot(SiteReach.Floors(world, site), Settings.EdgeGap, site, site.Position.Y, limit, m.Data.UseRange, from, InRoom);
     }
 
     /// <summary>
@@ -853,7 +854,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             if (best < 0) return null;
 
             var at = site.Position + Vector3.Transform(nodes[best].At, site.Rotation);
-            if (SiteReach.OnFloor(world.Walkability, at.X, at.Z, site.Position.Y, heightLimit, out float y))
+            if (SiteReach.OnFloor(SiteReach.Floors(world, site), at.X, at.Z, site.Position.Y, heightLimit, out float y))
                 return new Vector3(at.X, y, at.Z);
             refused[best] = true;
         }
@@ -1054,6 +1055,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     bool AtSite(World world, in CharacterHot n, BuildSite site, Machine m)
     {
+        if (n.Surface.Face != site.Face) return false;
+
         // Stowed in a carrier's closed space (Meitou, docs/modding.md "Carriers"): only a turret and a seat are used, from within their use
         // range of where they stand now and on the deck's floor (a floor's height limit: with the open ground's, a gunner standing on the
         // ground under the deck manned it); the other machines wait for the deck to open.
@@ -1090,7 +1093,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (UseNodeMarker(world, site, n.Position, SiteReach.HeightLimit(door, inside)) is { } marker)
         {
             return SiteReach.Within(n, Gap(n.Position, marker), m.Data.UseRange) && SiteReach.AtHeight(n, site, door)
-                && (!inside || SameRoom(world.Walkability, n.Position, marker));
+                && (!inside || SameRoom(SiteReach.Floors(world, site), n.Position, marker));
         }
 
         // The footprint hull only from the site's room (Perception.SightMap.InRoomOfSite, #2038).
@@ -1145,7 +1148,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     static bool OffFloor(World world, in CharacterHot n, BuildSite site) =>
         (n.Flags & (ushort)MoveFlags.AnyPath) == 0
-        && world.Walkability.FloorNear(site.Position.X, site.Position.Z, site.Position.Y, MovementSystem.FloorSlack) is null;
+        && SiteReach.Floors(world, site).FloorNear(site.Position.X, site.Position.Z, site.Position.Y, MovementSystem.FloorSlack) is null;
 
     /// <summary>
     /// The X/Z gap from <paramref name="from"/> to a site (<see cref="SiteReach.Gap"/>). A rock's BUILDING footprint is not scaled like the rock, so
@@ -1712,7 +1715,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         var cold = world.Characters.Cold(i)!;
         if (cold.OperateSite is not { } id || Site(world, id) is not { Complete: true } site
-            || WorkFrozen(world, site) || world.Machines.Find(id) is not { } m || !Able(cold))
+            || site.Face != world.Characters.Next[i].Surface.Face || WorkFrozen(world, site) || world.Machines.Find(id) is not { } m || !Able(cold))
         {
             End(world, i);
             return;

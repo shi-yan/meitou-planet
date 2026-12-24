@@ -12,7 +12,8 @@ using Meitou.Simulation.Items;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Population;
 using SquadMemoryData = Meitou.Simulation.Dialogue.SquadMemoryData;
-using FreshMember = (Meitou.Simulation.CharacterCold Cold, System.Numerics.Vector3 Position, float Yaw, Meitou.Simulation.CharacterId Id, bool Leader);
+using FreshMember = (Meitou.Simulation.CharacterCold Cold, System.Numerics.Vector3 Position, float Yaw, Meitou.Simulation.CharacterId Id,
+    bool Leader, Meitou.Data.World.SurfacePosition? Stored);
 
 namespace Meitou.Simulation.Saving;
 
@@ -1177,7 +1178,7 @@ public static partial class SaveCapture
         // Where and which way.
         sc.Position = hot.Position;
         if (world.Planet is not null && !id.IsNone && sc.GameState is { } state)
-            PlanetSave.WriteActor(state, world.Characters.Previous[id.Slot].Surface, cold.SurfaceGoal);
+            PlanetSave.WriteActor(world, state, world.Characters.Previous[id.Slot].Surface, cold.SurfaceGoal);
 
         var link = cold.Save;
         sc.Rotation = link is not null && MathF.Abs(SaveRotation.Difference(hot.Yaw, link.Yaw)) < 1e-4f ? link.Rotation : SaveRotation.OfYaw(hot.Yaw);
@@ -1744,7 +1745,7 @@ public static partial class SaveCapture
             }
 
             if (m.Live.IsNone && m.Surface is { } point && sc.GameState is { } state)
-                PlanetSave.WriteActor(state, point, m.Cold?.SurfaceGoal);
+                PlanetSave.WriteActor(world, state, point, m.Cold?.SurfaceGoal);
 
             if (!m.Live.IsNone && table.IsAlive(m.Live))
             {
@@ -2033,7 +2034,7 @@ public static partial class SaveCapture
                 }
 
                 var members = every
-                    .Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))
+                    .Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader, (SurfacePosition?)null))
                     .ToList();
                 var sp = WriteWorldSquad(squad, roamer, members, into, declared);
                 NoteSlaves(sp.Record, squad.Id);
@@ -2129,7 +2130,9 @@ public static partial class SaveCapture
                     continue;
                 }
 
-                var members = stored.Members.Concat(stored.Dead).Select(m => (m.Cold, m.Position, m.Yaw, CharacterId.None, m.Leader)).ToList();
+                var members = stored.Members.Concat(stored.Dead)
+                    .Select(m => (m.Cold, m.Position, m.Yaw, CharacterId.None, m.Leader, m.Surface))
+                    .ToList();
                 _written[p.Id] = WritePlatoon(
                     p.Origin, p.Faction, p.TemplateId, p.Money, !stored.Pinned, stored.HomeBuilding, p.Package ?? stored.Package, members, stored.Shop,
                     Ground(_world, p.Position), ai: stored.Ai, memory: stored.Memory, imprisoned: p.Imprisoned, dead: p.Dead, intact: p.IntactFlag,
@@ -2321,9 +2324,11 @@ public static partial class SaveCapture
             {
                 int f = m.Cold.Faction;
                 string owner = f >= 0 && f < _data.Factions.Count ? _data.FactionRecord(f).Id : faction.Id;
-                WriteCharacter(
+                var character = WriteCharacter(
                     _builder, _world, _data, _options, _clock, _buildings, _races, platoon, null, m.Cold, m.Position, m.Yaw, m.Id, owner,
                     ReferenceEquals(m.Cold, lead), orders: false);
+
+                if (m.Stored is { } point && character.GameState is { } state) PlanetSave.WriteActor(_world, state, point, null);
             }
         }
     }

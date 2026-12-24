@@ -85,13 +85,14 @@ internal sealed class SpatialLists
         {
             int zone = spatial.ZoneOf(parts, element);
 
-            // Existing building, fixture and machine records are local to the original map.
-            if (parts.Planetary)
+            // Machine zones already carry the placing site's chart. Level records are always on Kenshi.
+            if (parts.Planetary && element is not Production.MachineSnapshot)
             {
                 var local = ZoneKeys.ZoneOf(zone);
                 if (!local.IsInsideGrid) continue;
 
-                zone = ZoneKeys.SurfaceKey(new(Meitou.Data.World.PlanetFace.PositiveY, local));
+                var face = element is ProjectileSnapshot shot ? shot.Face : Data.World.PlanetFace.PositiveY;
+                zone = ZoneKeys.SurfaceKey(new(face, local));
             }
 
             if (!groups.TryGetValue(zone, out var group)) groups[zone] = group = [];

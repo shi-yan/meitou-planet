@@ -1534,6 +1534,28 @@ public sealed record WorldSnapshot(
     /// </summary>
     [SnapshotBucket(SnapshotBucket.Public)]
     public IReadOnlyList<Construction.BuildingSnapshot> Buildings { get; init; } = [];
+
+    /// <summary>
+    /// Select sites and associated machine views from the same immutable tick. Original level objects only exist on the home chart.
+    /// </summary>
+    public WorldSnapshot OnChart(Data.World.PlanetFace face)
+    {
+        bool home = face == Data.World.PlanetFace.PositiveY;
+        var charts = Buildings.ToDictionary(b => b.Id, b => b.Face, StringComparer.Ordinal);
+        bool Visible(string id) => charts.GetValueOrDefault(id) == face;
+
+        return this with
+        {
+            Buildings = Buildings.Where(b => b.Face == face).ToArray(),
+            Outposts = Outposts.Where(t => t.Face == face).ToArray(),
+            OwnedTowns = OwnedTowns.Where(t => t.Face == face).ToArray(),
+            Machines = Machines.Where(m => Visible(m.Site)).ToArray(),
+            WorkSites = WorkSites.Where(w => Visible(w.Id)).ToArray(),
+            NestBuildings = home ? NestBuildings : [],
+            GroundItems = home ? GroundItems : [],
+            Towns = home ? Towns : [],
+        };
+    }
     /// <summary>
     /// The floors of the mods' carriers as last published (<see cref="Carriers.CarrierSpaces"/>; Meitou's): build mode places on the open ones.
     /// </summary>

@@ -969,7 +969,8 @@ internal static class SavedCharacters
             bool corpse = p.Medical is { Dead: true };
             var at = m.Position ?? p.Source.Position;
 
-            if (moved) at = WalkableSpots.Moved(walk, at, delta, platoon.Position);
+            if (moved && m.Surface is not { Face: not Data.World.PlanetFace.PositiveY })
+                at = WalkableSpots.Moved(walk, at, delta, platoon.Position);
 
             float yaw = m.Position is null ? SaveRotation.YawOf(p.Source.Rotation) : m.Yaw;
             bool wasLeader = m.Cold is not null ? m.Leader : p.Source.IsLeader;
@@ -1108,7 +1109,7 @@ internal static class SavedCharacters
                 : CharacterAssembly.StandInMaxSpeed,
             WalkSpeed = cold.Race?.WalkSpeed ?? 15,
         };
-        if (surface is { } at) hot.Surface = at with { X = position.X, Z = position.Z, Height = position.Y };
+        if (surface is { } at && (float)at.X == position.X && (float)at.Z == position.Z) hot.Surface = at;
 
         return world.Characters.Spawn(hot, cold, world.Tick);
     }

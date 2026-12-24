@@ -26,6 +26,11 @@ public sealed class PlanetSpace
     readonly HashSet<PlanetZone> _active = [];
 
     /// <summary>
+    /// Terrain-only floor samplers for local work spots on charts without original level geometry.
+    /// </summary>
+    internal IReadOnlyDictionary<PlanetFace, OpenGroundWalkability> WorkFloors { get; }
+
+    /// <summary>
     /// Reachable pairs checked at the serial movement barrier for parallel strikes and defences.
     /// </summary>
     readonly HashSet<(int, int)> _clear = [];
@@ -54,6 +59,8 @@ public sealed class PlanetSpace
     {
         Terrain = terrain;
         Navigation = new(terrain);
+        WorkFloors = Enum.GetValues<PlanetFace>().ToDictionary(face => face,
+            face => new OpenGroundWalkability((x, z) => (float)terrain.RayHeight(PlanetSurface.Resolve(face, x, z))));
     }
 
     /// <summary>
@@ -134,6 +141,8 @@ public sealed class PlanetSpace
             if (!next[i].Alive || table.Previous[i].Dormant || !world.Steps(i)) continue;
 
             var cold = table.Cold(i)!;
+            if (!cold.CarriedBy.IsNone) continue;
+
             if (next[i].Task == (byte)CharacterTask.Attack && combat is not null)
             {
                 if (CharacterFacts.Conscious(cold)) combat.Approach(world, i);
@@ -218,11 +227,20 @@ public sealed class PlanetSpace
     internal void RootMotion(ref CharacterHot actor, Vector2 root, double radius)
     {
         double angle = StrictMath.Atan2(root.X, root.Y);
-        var motion = new SurfaceMotion(actor.Surface, actor.Yaw + angle).Advance(root.Length());
-        if (Navigation.Sweep(actor.Surface, motion.Position, radius, out double height) != PlanetNavigation.Passage.Clear) return;
+        Advance(ref actor, actor.Yaw + angle, root.Length(), radius);
+    }
+
+    /// <summary>
+    /// Sweep an offset, carrying the actor's facing and returning the travel heading in the destination frame.
+    /// </summary>
+    internal double Advance(ref CharacterHot actor, double heading, double distance, double radius)
+    {
+        var motion = new SurfaceMotion(actor.Surface, heading).Advance(distance);
+        if (Navigation.Sweep(actor.Surface, motion.Position, radius, out double height) != PlanetNavigation.Passage.Clear) return heading;
 
         actor.Surface = motion.Position with { Height = height };
-        actor.Yaw = (float)(motion.Yaw - angle);
+        actor.Yaw = (float)(motion.Yaw - (heading - actor.Yaw));
+        return motion.Yaw;
     }
 
     /// <summary>

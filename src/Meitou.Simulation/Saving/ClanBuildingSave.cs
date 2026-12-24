@@ -132,7 +132,7 @@ static class ClanBuildingSave
     /// </summary>
     static void WriteSiteState(World world, PopulationData data, BuildSite site, string clanId, FcsRecord state)
     {
-        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, Hand.Null);
+        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, Hand.Null, world);
         BuildingSave.WriteDoors(state, site, world.Fixtures, data.Db);
 
         if (site.Parent is { } parent) state.Strings[BuildingSave.MeitouParent] = parent;
@@ -299,7 +299,7 @@ static class ClanBuildingSave
             string? parent = state.Strings.GetValueOrDefault(BuildingSave.MeitouParent) is { Length: > 0 } own ? own : null;
             int town = state.Strings.TryGetValue(TownKey, out var instance) ? townOf.GetValueOrDefault(instance) : 0;
             var links = new BuildingSave.SiteLinks(parent, null, town, null, false);
-            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links);
+            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, terrain: world.Planet?.Terrain);
             world.Buildings.Add(site);
             if (production is not null) RestoreMachine(world, production, data, site, state, saved.Items);
         }

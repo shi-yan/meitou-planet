@@ -174,7 +174,15 @@ public sealed class ReplicaRagdolls : IDisposable
         {
             var c = characters[i];
             bool wants = c.RagdollInfo is { Parts: not RagdollPart.None } && c.Appearance is not null;
-            if (!_shadows.TryGetValue(c.Id, out var shadow))
+            if (_shadows.TryGetValue(c.Id, out var shadow) && _world.Characters.Previous[shadow.Id.Slot].Surface.Face != c.Face)
+            {
+                _ragdolls.Drop(shadow.Id);
+                _world.Characters.Remove(shadow.Id);
+                _shadows.Remove(c.Id);
+                shadow = null;
+            }
+
+            if (shadow is null)
             {
                 if (!wants) continue;
 
@@ -197,14 +205,15 @@ public sealed class ReplicaRagdolls : IDisposable
     /// </summary>
     Shadow Add(CharacterSnapshot c, CharacterSnapshot? was)
     {
-        bool fresh = was is not null && (was.RagdollInfo?.Parts ?? RagdollPart.None) == RagdollPart.None;
+        bool fresh = was is not null && was.Face == c.Face && (was.RagdollInfo?.Parts ?? RagdollPart.None) == RagdollPart.None;
         var remote = new RagdollRemote { StartAtRoot = !fresh };
         var cold = new CharacterCold { Appearance = c.Appearance, Remote = remote };
         if (fresh && c.RagdollInfo is { } view && view.KnockSerial > (was!.RagdollInfo?.KnockSerial ?? 0))
             cold.Blow = new RagdollBlow(view.Velocity, view.Push, view.Bone);
 
         var at = fresh ? was!.Position : c.Position;
-        var id = _world.Characters.Spawn(new CharacterHot { Position = at, Yaw = DrawnYaw(c) }, cold, _world.Tick);
+        var hot = new CharacterHot { Surface = new(c.Face, at.X, at.Z, at.Y), Yaw = DrawnYaw(c) };
+        var id = _world.Characters.Spawn(hot, cold, _world.Tick);
         var shadow = new Shadow { Id = id, Remote = remote, Cold = cold };
         _shadows[c.Id] = shadow;
 

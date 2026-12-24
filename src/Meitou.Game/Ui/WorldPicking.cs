@@ -183,7 +183,8 @@ sealed class WorldPicking(PlayerInterface player)
     /// (<see cref="LevelHits"/>) and the player's sites (<see cref="SiteHits"/>).
     /// </summary>
     IEnumerable<StaticHit> StaticHits(BuildServices host, Vector3 origin, Vector3 direction, float limit) =>
-        OffHome ? [] : LevelHits(host, origin, direction, limit).Concat(SiteHits(host, origin, direction, limit));
+        OffHome ? SiteHits(host, origin, direction, limit)
+            : LevelHits(host, origin, direction, limit).Concat(SiteHits(host, origin, direction, limit));
 
     /// <summary>
     /// The first hit of the ray within <paramref name="limit"/> on the collision of each level building without rooms it meets.

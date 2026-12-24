@@ -250,7 +250,8 @@ public sealed partial class ProductionSystem
                 return DecisionCheck.Blocked("blocked", default);
 
             if (PermaJobs.Follows(type)) return FollowCheck(world, slot, cold, k, runs);
-            if (!table.OnHome(slot)) return DecisionCheck.No("job site on another continent");
+            if (cold.Jobs[k].Site is { } site && !world.Buildings.OnWorkerFace(world, slot, site))
+                return DecisionCheck.No("job site on another continent");
             if (!owner.Runnable(world, slot, cold, k, out var stuck)) return DecisionCheck.Blocked("blocked", stuck);
 
             return runs ? DecisionCheck.Runs : DecisionCheck.Run;

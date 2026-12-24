@@ -780,6 +780,12 @@ public readonly record struct TownPower(float Generated, float Demand, float Cha
 public sealed record OutpostSnapshot(int Number, string Name, System.Numerics.Vector3 Position, float Radius, int Owner, bool Public, TownPower Power)
 {
     /// <summary>
+    /// Surface chart of the local placement. Ordinary worlds use the home chart.
+    /// </summary>
+    public Meitou.Data.World.PlanetFace Face { get; init; }
+
+
+    /// <summary>
     /// Whether it is a placed town's twin (<see cref="Construction.PlayerTown.Twin"/>), which the world map shows as that town, not as an outpost.
     /// </summary>
     public bool Twin { get; init; }

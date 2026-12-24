@@ -6,8 +6,9 @@
 `Mars-*.tif` (16,385²) or set `MEITOU_PLANET_MARS` to its absolute path. The script runs the Release
 client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG data directory under
 `Meitou-Planet`) and initially empty mod list. Rebuild after source changes. This is a local playtest.
-The client runs population, player orders, AI packages, production, bodies, animation, surface movement
-and combat. Kenshi settlements, their jobs and mounted emplacements belong to +Y.
+The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
+construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
+loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
 The original biome and weather lookups still use local X/Z. The camera draws one chart at a time and switches at a crossing.
 
 **Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
@@ -21,9 +22,8 @@ On Mars use `tp -79884 57024` and `camera set --pos -79884 57024` to inspect lan
 For the return use `tp -147446 0` and `order move -147482 0`. The two coast crossings are swimming.
 
 **Observed** with the 88° MOLA crop centred near 266.50° E, 16.41° S, sea +2,856 m, gain 0.50.
-On +X, use `tp -17656 -28500`, `spawn-at -18324 -28682 Drifter` and
-`camera set --pos -18324 -28682 --zoom 78 --pitch 17 --yaw 36` for the western rim.
-The Drifter is a session spawn. To inspect the dry branch, use `tp -22464 -33750` then
+On +X, use `tp -17656 -28500` and `camera set --pos -18324 -28682 --zoom 78 --pitch 17 --yaw 36`
+for the western rim. To inspect the dry branch, use `tp -22464 -33750` then
 `camera set --pos -22464 -35100 --zoom 1600 --pitch 28 --yaw 95`.
 
 ## Jobs, combat and saves
@@ -31,6 +31,24 @@ The Drifter is a session spawn. To inspect the dry branch, use `tp -22464 -33750
 **Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
 A permanent follow job takes a squad member across the +Y/+X seam. Crossbows and carried turrets can
 hit a target across it while ignoring a nearer chart coordinate on −Y. Bolts keep their launch frame.
+On ocean charts a player walks into reach and lifts a squad mate across the seam. The pair crosses
+together, reloads with the carry link intact and puts the passenger down three units away across the edge.
+
+**Observed** in the simulation. Stored squads keep each member's surface address, including corpses.
+Unstuck checks towns and building ownership on the actor's chart and moves a passenger with its carrier.
+A chart change before physics discards the old pose or proxy. During physics a free root crossing
+an edge moves the rig into the new frame, rotating body offsets, orientations and velocities together.
+Collision tiles are local to each chart. Bodies contact only bodies and statics on their chart.
+Original level geometry and moving obstacles belong to +Y. Terrain samples extend across tile edges.
+
+**Verified** by [PlanetRagdollTests](../tests/Meitou.Tests/Simulation/PlanetRagdollTests.cs) with installed rigs,
+both articulated and server root proxies. A +Z throw on +X continues along −X on +Z while a second
+actor at the same local point on −X stays behind. A downed passenger released across the +X/+Y seam
+falls on +Y. Two bodies at matching X/Z on Kenshi and Mars settle at their own terrain heights.
+
+**Observed** on Vulkan. A knocked-out Wanderer settled on the Mars slope near X −79884, Z 57024.
+After recovery the Wanderer picked up an unconscious squad member on +X and released them across
+the western edge. Following the carrier onto +Y showed the passenger floating near X 147453.
 
 **Observed** in the Vulkan client. Loading a two-member squad on +X restored both at the canyon.
 After returning to the Hub, residents ran GoTo and Rest tasks. A move order took the player back to +X.
@@ -38,8 +56,25 @@ After returning to the Hub, residents ran GoTo and Rest tasks. A move order took
 **Verified** by the disk round trip in PlanetGameplayTests. Character records carry the face, double
 coordinates and active walk. Queued moves retain their destination face. A nearby standalone NPC
 on +X activates from its saved members even without a squad template. `meitou-planet.dat` stores
-the six terrain-presence flags and per-face edits. Keep the same source maps when reloading.
+the six terrain-presence flags and per-face edits. Keep the land/ocean layout when replacing terrain.
 In-flight bolts are transient.
+
+**Verified** by [ConstructionTests](../tests/Meitou.Tests/Simulation/ConstructionTests.cs) and PlanetGameplayTests.
+At the same X/Z, player sites on separate charts found separate outposts. Building plans, snapshots
+and save records carry the chart. A mounted turret accepts a worker on its own chart. A new save
+samples ground height at each actor and building. Changed ground on reload moves walkers to the
+new surface or sea level and shifts structures by the difference at each foundation.
+
+**Observed** in the Vulkan client. A player placed a torch post on +X, reloaded the unfinished
+site, crossed to +Y and back, delivered a building material and completed the post.
+
+## Coordinate audit
+
+**Observed** with [planet-audit.py](../tools/planet-audit.py). Run
+`python3 tools/planet-audit.py > /tmp/planet-refs.txt`. An isolated build marks local position
+accessors, flat grid queries, zone lookup and selected walkability calls with compiler diagnostics.
+Search for `Position.set`, `Position.init` and `SpatialGrid.Query` first. Confirm the caller's chart
+before changing local calculations. This covers compiled references to the marked symbols only.
 
 ## Single-world simulation
 
@@ -56,7 +91,8 @@ installed-terrain case with Kenshi on +Y, Mars on +X and four oceans.
 **Verified** by `PlanetWorldTests`. Planetary replication packs the face, row and column as
 `(face * 64 + row) * 64 + column`. Every one of the 24,576 zones has reciprocal neighbours,
 including eight tiles counting the centre at a cube corner and nine elsewhere. Six characters at
-the same X/Z decode in six distinct streams with their original faces.
+the same X/Z decode in six distinct streams with their original faces. Two faction replicas receiving
+their own zone subscriptions see each other when brought onto the same chart and lose sight on separation.
 
 **Verified** by [PlanetCombatTests](../tests/Meitou.Tests/Simulation/PlanetCombatTests.cs).
 Idle NPCs search by arc distance for an enemy with a clear direct approach. Pursuit, melee hit boxes,

@@ -18,6 +18,18 @@ public sealed class PlanetTerrain
     }
 
     /// <summary>
+    /// Original level on +Y, second continent on +X and four ocean charts.
+    /// </summary>
+    public PlanetTerrain(TerrainHeightmap home, TerrainHeightmap mars) : this(face => face switch
+    {
+        PlanetFace.PositiveY => home,
+        PlanetFace.PositiveX => mars,
+        _ => null
+    })
+    {
+    }
+
+    /// <summary>
     /// Resolve each chart once before loading any tiles.
     /// </summary>
     public PlanetTerrain(Func<PlanetFace, TerrainHeightmap?> select)
@@ -94,6 +106,11 @@ public sealed class PlanetTerrain
     public TerrainPatches Patches(PlanetFace face) => _patches.GetValueOrDefault(face, TerrainPatches.Empty);
 
     /// <summary>
+    /// Revision for collision meshes whose samples may extend into neighbouring charts.
+    /// </summary>
+    public int GroundGeneration { get; private set; }
+
+    /// <summary>
     /// Replace the edits for one continent.
     /// </summary>
     public void SetPatches(PlanetFace face, TerrainPatches patches)
@@ -102,6 +119,7 @@ public sealed class PlanetTerrain
         if (ReferenceEquals(Patches(face), patches)) return;
 
         _patches[face] = patches;
+        GroundGeneration++;
         foreach (var zone in _occupied.Keys.Where(z => z.Face == face).ToArray()) _occupied.Remove(zone);
 
         var node = _tiles.First;

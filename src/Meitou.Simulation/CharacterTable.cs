@@ -2896,7 +2896,7 @@ public sealed class CharacterTable
     /// <summary>
     /// Include chart and sub-float movement in deterministic state comparisons.
     /// </summary>
-    static void HashSurface(ref StateHasher hasher, SurfacePosition point)
+    internal static void HashSurface(ref StateHasher hasher, SurfacePosition point)
     {
         hasher.Add((int)point.Face);
         hasher.Add(point.X);

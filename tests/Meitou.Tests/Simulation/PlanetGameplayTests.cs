@@ -8,6 +8,7 @@ using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Carriers;
+using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Population;
@@ -71,22 +72,114 @@ public class PlanetGameplayTests
     }
 
     /// <summary>
+    /// A player-built gun on Mars accepts the local gunner even with another character at matching Kenshi coordinates.
+    /// </summary>
+    [Fact]
+    public void Mounted_gun_only_accepts_a_local_operator()
+    {
+        var combat = new CombatSystem(KatanaTechniques(), Constants, BaseGame, BodyOptions.Default, DuelFixture.Lengths, new CombatOptions())
+        {
+            TurretGuns = new TurretCatalog(TurretTests.Turret()),
+        };
+        using var world = Make([combat], new OpenGroundWalkability((_, _) => 150));
+        world.Buildings.Add(new Meitou.Simulation.Construction.BuildSite
+        {
+            Id = "post", Record = "2-t", Face = PlanetFace.PositiveX, Position = new(0, 150, 0),
+            Rotation = Quaternion.Identity, Complete = true, Materials = [],
+        });
+
+        CharacterCold Operator(PlanetFace face)
+        {
+            var cold = new Combatant().MakeCold();
+            cold.IsPlayer = true;
+            cold.Operating = true;
+            cold.OperateSite = "post";
+            var state = new CharacterHot { Surface = new(face, 0, 0, 150), Health = 100, Task = (byte)CharacterTask.Operate };
+            world.Characters.Spawn(state, cold, 0);
+            return cold;
+        }
+
+        var distant = Operator(PlanetFace.PositiveY);
+        var local = Operator(PlanetFace.PositiveX);
+        world.RunTick();
+        Assert.Null(distant.Gunning);
+        Assert.Equal("post", local.Gunning);
+    }
+
+    /// <summary>
     /// Normal settlement AI, player jobs and the same movement owner the client uses.
     /// </summary>
     static SimWorld Session(out PopulationData data, bool start)
     {
-        var db = SyntheticTown.Database(anatomy: true);
+        var db = SyntheticTown.Database(anatomy: true, carriable: true);
         data = SyntheticTown.Data(db);
         var walk = new OpenGroundWalkability(SyntheticTown.Ground);
         var built = StandardSystems.Build(data, walk, new StandardSystemOptions
         {
             Planetary = true,
-            Parts = StandardParts.Population | StandardParts.Player | StandardParts.Movement | StandardParts.Ai | StandardParts.Production,
+            Parts = StandardParts.Population | StandardParts.Player | StandardParts.Movement | StandardParts.Ai | StandardParts.Production
+                | StandardParts.Carry,
             Population = new PopulationSettings { CheckEveryTicks = 1 }
         });
         var world = Make(built.Systems, walk);
         if (start) built.Population!.StartPlayer(world, NewGameStart.From(db.Find("40-t")!));
         return world;
+    }
+
+    /// <summary>
+    /// Approach and lift across the seam, cross with the passenger, reload and set them down across the edge.
+    /// </summary>
+    [Fact]
+    public void Carry_across_seam_survives_reload()
+    {
+        using var world = Session(out var data, true);
+        var squad = world.Squads.Find(world.Player.Squad)!;
+        var carrier = squad.Members[0];
+        var mate = squad.Members[1];
+        var table = world.Characters;
+        Place(world, carrier, new(PlanetFace.PositiveY, Edge - 80, 0, 100));
+        Place(world, mate, new(PlanetFace.PositiveX, -Edge + 6, 0, 100));
+        Assert.True(CarrySystem.CanCarry(world, table.Cold(carrier.Slot)!));
+        Assert.True(CarrySystem.CanBeLifted(world, table.Cold(mate.Slot)!, table.Cold(carrier.Slot)!));
+        world.Commands.Enqueue(new PickUpOrder([carrier], mate) { Tick = 0 });
+        world.RunTicks(240);
+
+        Assert.Equal(carrier, table.Cold(mate.Slot)!.CarriedBy);
+        Assert.Equal(PlanetFace.PositiveY, table.Previous[carrier.Slot].Surface.Face);
+        Assert.True(table.Previous[carrier.Slot].Surface.X > Edge - 80);
+        Assert.Equal(table.Previous[carrier.Slot].Surface, table.Previous[mate.Slot].Surface);
+        world.Commands.Enqueue(new MoveOrder([carrier], new(-Edge + 1, 100, 0)) { Tick = world.Tick, TargetFace = PlanetFace.PositiveX });
+        world.RunTicks(180);
+        var at = table.Previous[carrier.Slot].Surface;
+        Assert.Equal(PlanetFace.PositiveX, at.Face);
+        Assert.Equal(at, table.Previous[mate.Slot].Surface);
+
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var folder = Path.Combine(root.FullName, QuickSave.Name);
+            SaveCapture.Capture(world, data, new SaveClock(1, 12, 0)).Write(folder);
+            using var loaded = Session(out var fresh, false);
+            SaveLoader.Load(loaded, SaveGame.Load(folder), fresh);
+            loaded.RunTicks(24);
+
+            var members = loaded.Squads.Find(loaded.Player.Squad)!.Members;
+            var restored = loaded.Characters;
+            Assert.Equal(members[0], restored.Cold(members[1].Slot)!.CarriedBy);
+            restored.Place(members[0].Slot, restored.Previous[members[0].Slot].Position, MathF.PI);
+            loaded.Commands.Enqueue(new PutDownOrder([members[0]]) { Tick = loaded.Tick });
+            loaded.RunTicks(90);
+
+            Assert.True(restored.Cold(members[1].Slot)!.CarriedBy.IsNone);
+            var landing = restored.Previous[members[1].Slot].Surface;
+            Assert.Equal(PlanetFace.PositiveY, landing.Face);
+            Assert.Equal(100, landing.Height);
+            Assert.Equal(3, PlanetSurface.Distance(at, landing), 4);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     /// <summary>

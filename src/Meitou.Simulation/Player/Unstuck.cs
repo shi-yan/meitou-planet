@@ -361,7 +361,7 @@ public sealed class CharacterUnstuck
     {
         var table = world.Characters;
         var from = table.Next[slot].Position;
-        if (FindSafeSpot(world, data, cold, from) is not { } spot)
+        if (FindSafeSpot(world, data, cold, from, table.Next[slot].Surface.Face) is not { } spot)
         {
             to = from;
             return false;
@@ -394,7 +394,7 @@ public sealed class CharacterUnstuck
 
         if (!cold.Carrying.IsNone && table.TryResolveNext(cold.Carrying, out int carriedSlot))
         {
-            table.Next[carriedSlot].Position = spot;
+            table.Next[carriedSlot].Surface = table.Next[slot].Surface;
             table.Next[carriedSlot].Velocity = Vector3.Zero;
         }
     }
@@ -402,7 +402,7 @@ public sealed class CharacterUnstuck
     /// <summary>
     /// Context shared across candidate checks during one safe-spot search.
     /// </summary>
-    sealed class SearchContext(World world, PopulationData? data, int faction, Vector3 from, IWalkability walk, NavmeshWalkability? nav,
+    sealed class SearchContext(World world, PopulationData? data, int faction, Vector3 from, PlanetFace face, IWalkability walk, NavmeshWalkability? nav,
         IGateRegions? regions, int startCode, string? startBuilding, List<PlayerTown> foreignTowns, HashSet<int> foreignCodes)
     {
         /// <summary>
@@ -424,6 +424,11 @@ public sealed class CharacterUnstuck
         /// The character's starting position.
         /// </summary>
         public Vector3 From { get; } = from;
+
+        /// <summary>
+        /// The chart of the local floor search.
+        /// </summary>
+        public PlanetFace Face { get; } = face;
 
         /// <summary>
         /// World walkability service.
@@ -496,17 +501,18 @@ public sealed class CharacterUnstuck
     /// Finds the nearest safe walkable spot for <paramref name="cold"/> starting at <paramref name="from"/>, avoiding water, closed doors,
     /// locked buildings, foreign player buildings and foreign player towns.
     /// </summary>
-    static Vector3? FindSafeSpot(World world, PopulationData? data, CharacterCold cold, Vector3 from)
+    static Vector3? FindSafeSpot(World world, PopulationData? data, CharacterCold cold, Vector3 from, PlanetFace face)
     {
-        var walk = world.Walkability;
+        var walk = world.Floors(face);
         var nav = NavmeshWalkability.Of(walk);
-        var regions = world.SystemOf<LockSystem>()?.Regions;
+        var regions = face == PlanetFace.PositiveY ? world.SystemOf<LockSystem>()?.Regions : null;
         int startCode = regions is not null ? AssaultGoals.CodeOrNear(regions, from) : -1;
         string? startBuilding = nav?.InteriorNear(from, 8f);
 
-        var foreignTowns = ForeignTownsNear(world, data, cold.Faction, from);
+        var foreignTowns = ForeignTownsNear(world, data, cold.Faction, from, face);
         var foreignCodes = ForeignTownGateCodes(world, data, regions, foreignTowns);
-        var ctx = new SearchContext(world, data, cold.Faction, from, walk, nav, regions, startCode, startBuilding, foreignTowns, foreignCodes);
+        var ctx = new SearchContext(world, data, cold.Faction, from, face, walk, nav, regions, startCode, startBuilding,
+            foreignTowns, foreignCodes);
 
         var trappedTown = ForeignTownAt(foreignTowns, from) ?? ForeignTownByCode(world, data, regions, foreignTowns, startCode);
         if (trappedTown is not null) return FindOutsideForeignTown(ctx, trappedTown);
@@ -546,7 +552,7 @@ public sealed class CharacterUnstuck
         var outward = offset.LengthSquared() > 1e-4f ? Vector2.Normalize(offset) : Vector2.UnitX;
 
         var candidates = new List<Vector2>(10) { centre + outward * exitDist };
-        if (ctx.Data is not null)
+        if (ctx.Face == PlanetFace.PositiveY && ctx.Data is not null)
         {
             var gateExit = TownExit.Of(ctx.World, ctx.Data.Db, ctx.Regions, town, new Dictionary<string, GameRecord?>(StringComparer.Ordinal));
             if (Vector2.Distance(gateExit, centre) > town.Radius + TownBuffer) candidates.Add(gateExit);
@@ -743,6 +749,9 @@ public sealed class CharacterUnstuck
     /// </summary>
     static bool IsSpotAllowed(SearchContext ctx, Vector3 landing, string? building, bool mustBeOpenWorld, bool preferOpenCode)
     {
+        if (ctx.World.Planet is not null && (Math.Abs(landing.X) > WorldLayout.HalfWorldSize || Math.Abs(landing.Z) > WorldLayout.HalfWorldSize))
+            return false;
+
         if (ForeignTownAt(ctx.ForeignTowns, landing) is not null) return false;
         if (building is null && InForeignPlayerBuilding(ctx, landing)) return false;
         if (ctx.Regions is null) return true;
@@ -791,12 +800,12 @@ public sealed class CharacterUnstuck
     /// Non-twin player outposts owned by a foreign non-allied human faction near <paramref name="from"/>, but those the character's faction holds a
     /// building in (<see cref="TownLookup.HoldsIn"/>).
     /// </summary>
-    static List<PlayerTown> ForeignTownsNear(World world, PopulationData? data, int myFaction, Vector3 from)
+    static List<PlayerTown> ForeignTownsNear(World world, PopulationData? data, int myFaction, Vector3 from, PlanetFace face)
     {
         var towns = new List<PlayerTown>();
         foreach (var town in world.Buildings.Towns)
         {
-            if (town.Twin || !IsForeignHuman(world, data, myFaction, town.Owner)) continue;
+            if (town.Face != face || town.Twin || !IsForeignHuman(world, data, myFaction, town.Owner)) continue;
             if (TownLookup.HoldsIn(world, town, myFaction)) continue;
 
             float reach = town.Radius + TownBuffer + 1000f;
@@ -890,7 +899,7 @@ public sealed class CharacterUnstuck
     static bool InForeignPlayerBuilding(SearchContext ctx, Vector3 at)
     {
         ctx.OwnerScratch.Clear();
-        ctx.World.BuildingOwnersAt(at, ctx.OwnerScratch);
+        ctx.World.BuildingOwnersAt(at, ctx.OwnerScratch, ctx.Face);
         foreach (int owner in ctx.OwnerScratch)
         {
             if (IsForeignHuman(ctx.World, ctx.Data, ctx.Faction, owner)) return true;

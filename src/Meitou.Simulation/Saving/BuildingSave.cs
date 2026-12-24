@@ -113,7 +113,7 @@ public static class BuildingSave
     {
         var states = HeldSave.BuildingStates(save);
         var handles = save.BuildHandles();
-        int made = ReadSitesAndTowns(save, world.Buildings, db, playerFactionId, playerIndex, population, states, handles);
+        int made = ReadSitesAndTowns(save, world.Buildings, db, playerFactionId, playerIndex, population, states, handles, world.Planet?.Terrain);
 
         AttachWalls(world, db);
 
@@ -129,7 +129,7 @@ public static class BuildingSave
     /// (shared by <see cref="Read"/> and <see cref="SaveNavSeed"/>).
     /// </summary>
     internal static int ReadSitesAndTowns(SaveGame save, BuildingRegistry reg, GameDatabase db, string playerFactionId, int playerIndex,
-        PopulationData? population, Dictionary<string, FcsRecord> states, SaveHandles handles)
+        PopulationData? population, Dictionary<string, FcsRecord> states, SaveHandles handles, Data.World.PlanetTerrain? terrain = null)
     {
         ReserveIds(save, reg);
         var idOf = ParentIds(save, states, playerFactionId);
@@ -175,7 +175,7 @@ public static class BuildingSave
                     links = new SiteLinks(parent, mount, town, live ? townHand : null, live && foreign[(townHand.C, townHand.Cs)]);
                 }
 
-                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown);
+                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown, terrain);
                 if (townBuilt) site.TownSiteIndex = townSiteIndex;
 
                 reg.Add(site);
@@ -242,7 +242,7 @@ public static class BuildingSave
     /// <paramref name="rotation"/> (its Y is the state's <c>world Y pos</c> when it has one) for <paramref name="owner"/>.
     /// </summary>
     internal static BuildSite SiteFrom(string id, GameRecord record, Vector3 position, Quaternion rotation, FcsRecord state, int owner,
-        SiteLinks links, TownData? levelTown = null)
+        SiteLinks links, TownData? levelTown = null, Data.World.PlanetTerrain? terrain = null)
     {
         var data = BuildingBuildData.From(record);
         var materials = new MaterialSlot[data.Materials.Count];
@@ -256,9 +256,12 @@ public static class BuildingSave
         bool complete = state.Bools.GetValueOrDefault("is complete", true);   // absent means complete
         bool townBuilt = state.Bools.GetValueOrDefault(TownBuiltKey);
         float y = state.Floats.TryGetValue("world Y pos", out float absolute) ? absolute : position.Y;
+        var face = PlanetSave.SiteFace(state);
+        y = (float)PlanetSave.Rebase(terrain, state, new(face, position.X, position.Z, y), false);
         return new BuildSite
         {
             Id = id,
+            Face = face,
             LevelTown = levelTown,
             Record = data.Id,
             Name = data.Name,
@@ -525,6 +528,7 @@ public static class BuildingSave
         foreach (var (state, player, templatePublic) in states)
         {
             // A state's `name` always names it; an older Meitou state's record label only while no state has.
+            town.Face = PlanetSave.SiteFace(state);
             string name = TownName(state);
             if (name.Length > 0 && (state.Strings.GetValueOrDefault("name", "").Length > 0 || !named))
             {
@@ -790,7 +794,7 @@ public static class BuildingSave
 
         var hand = WriteSlot(records.Zone.File, records.Zone, state, site, seed);
         string ownerId = OwnerFactionId(world, site, playerFactionId);
-        WriteSiteKeys(state, site, ownerId, hand, town);
+        WriteSiteKeys(state, site, ownerId, hand, town, world);
         WriteTownSiteKey(world, site, state);
         WriteDoors(state, site, world.Fixtures, db);
     }
@@ -939,8 +943,10 @@ public static class BuildingSave
     /// <summary>
     /// Writes a site's keys into its state record.
     /// </summary>
-    internal static void WriteSiteKeys(FcsRecord state, BuildSite site, string playerFactionId, Hand hand, Hand town)
+    internal static void WriteSiteKeys(FcsRecord state, BuildSite site, string playerFactionId, Hand hand, Hand town, World? world = null)
     {
+        if (world is not null) PlanetSave.WriteGround(world, state, new(site.Face, site.Position.X, site.Position.Z));
+        PlanetSave.WriteFace(state, site.Face);
         state.Floats["world Y pos"] = site.Position.Y;
         state.Floats["construction progress"] = site.Progress;
         for (int i = 0; i < site.Materials.Length; i++)
@@ -1073,6 +1079,7 @@ public static class BuildingSave
     /// </summary>
     internal static void WriteTownState(World world, PlayerTown town, string instanceId, FcsRecord state, Hand hand, string playerFactionId)
     {
+        PlanetSave.WriteFace(state, town.Face);
         state.Name = TownStatePrefix + town.Name;
         state.Strings["name"] = town.Name;
         state.Bools["public"] = town.Public;   // Town +0x380, the panel's Open to public

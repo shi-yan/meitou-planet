@@ -392,10 +392,17 @@ sealed class WorldObjects : IDisposable
     internal bool IsFixed(ZoneCoordinate zone, string key) => _buildingsByZone.GetValueOrDefault(zone)?.Any(b => b.Key == key) == true;
 
     /// <summary>
+    /// Only player placements are available outside the chart containing the original level files.
+    /// </summary>
+    internal volatile bool RuntimeOnly;
+
+    /// <summary>
     /// The level-data buildings of a zone that are not cleared.
     /// </summary>
     IEnumerable<BuildingPlacement> FixedIn(ZoneCoordinate zone)
     {
+        if (RuntimeOnly) return [];
+
         var list = _buildingsByZone.GetValueOrDefault(zone);
         if (list is null) return [];
         var gone = _cleared;
@@ -592,6 +599,8 @@ sealed class WorldObjects : IDisposable
     /// </summary>
     public ZoneObjects BuildZone(ZoneCoordinate zone)
     {
+        if (RuntimeOnly) return Lay(zone, RuntimeIn(zone), withFeatures: false);
+
         if (_staged is not null) return _staged.GetValueOrDefault(zone) ?? new() { Zone = zone };
         return Lay(zone, BuildingPlacements.Overlay(FixedIn(zone), RuntimeIn(zone)), withFeatures: true);
     }

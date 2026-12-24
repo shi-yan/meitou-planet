@@ -195,11 +195,10 @@ sealed class TurretManning
     {
         if (TurretGuns is null) return null;
         if (cold.CarriedTurret is { } carried) return CarriedPost(carried, cold);
-        if (!world.Characters.OnHome(i)) return null;
         if (TurretGuns is not { } catalog || !MayHavePost(world, i, cold) || !CanMan(cold)) return null;
         if (cold.IsPlayer) return PlayerPost(world, catalog, i, cold) ?? GuardPost(world, catalog, i, cold);
 
-        return NpcPost(world, catalog, i, cold);
+        return world.Characters.OnHome(i) ? NpcPost(world, catalog, i, cold) : null;
     }
 
     /// <summary>
@@ -238,6 +237,7 @@ sealed class TurretManning
     Post? PlayerPost(World world, TurretCatalog catalog, int i, CharacterCold cold)
     {
         if (world.Characters.Next[i].Task != (byte)CharacterTask.Operate || !cold.Operating || cold.OperateSite is not { } id) return null;
+        if (!world.Buildings.OnWorkerFace(world, i, id)) return null;
         if (Production.ProductionSystem.IsTownWork(id))
         {
             var town = FindTownTurret(id[Production.ProductionSystem.TownWorkPrefix.Length..]);
@@ -275,6 +275,8 @@ sealed class TurretManning
         var n = world.Characters.Next[i];
         if (cold.Ai is not { Guard: { } guard } mind || !Ai.AiSystem.GuardsTurret(mind)) return null;
         if (n.Task != (byte)CharacterTask.Idle || !Ai.AiSystem.Holds(n, cold) || !InReach(world, n, guard.Post)) return null;
+
+        if (!world.Buildings.OnWorkerFace(world, i, guard.Key)) return null;
 
         return guard.Building is { } building ? TownPost(world, guard.Site, building, guard.Post) : OwnPost(world, catalog, guard.Key);
     }

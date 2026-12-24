@@ -58,7 +58,16 @@ internal sealed class FactionPartCache
         for (int i = 0; i < all.Count; i++)
         {
             var m = all[i];
-            zones[m.Site] = ZoneKeys.KeyAt(m.Position.X, m.Position.Z);
+            int key = ZoneKeys.KeyAt(m.Position.X, m.Position.Z);
+            if (world.Planet is not null)
+            {
+                var local = ZoneKeys.ZoneOf(key);
+                if (!local.IsInsideGrid) continue;
+
+                key = ZoneKeys.SurfaceKey(new(world.Buildings.Find(m.Site)?.Face ?? default, local));
+            }
+
+            zones[m.Site] = key;
         }
 
         _machineZones = (mRev, bRev, zones);

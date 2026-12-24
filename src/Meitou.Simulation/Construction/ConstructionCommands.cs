@@ -11,6 +11,12 @@ public sealed record PlannedBuilding(string Record, Vector3 Position, Quaternion
     Vector3 BoundsSize = default, bool Outside = false)
 {
     /// <summary>
+    /// Surface chart of the local placement. Ordinary worlds use the home chart.
+    /// </summary>
+    public Meitou.Data.World.PlanetFace Face { get; init; }
+
+
+    /// <summary>
     /// Spawns the building as a destroyed ruin when placed through the level editor (<see cref="DebugPlacePlayerBuildings"/>).
     /// </summary>
     public bool Destroyed { get; init; }

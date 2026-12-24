@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.World;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Bodies;
@@ -42,6 +43,11 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     : ITickSystem, ITaskOwner, ITaskHandler, IOrderOwner, IDecisionOwner, IGoalSource, IStateHashed, IDutyGoalOwner
 {
     #region State
+
+    /// <summary>
+    /// Register only player lifts and releases when the other jobs and targets still require planar navigation.
+    /// </summary>
+    internal bool PlayerLiftsOnly { get; init; }
 
     /// <summary>
     /// The bone of the carrier the body hangs from (the original's <c>Bip01 L UpperArm</c> for the left side, <b>Verified</b>).
@@ -491,10 +497,12 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         : Friendly(world.Characters.Cold(carrier)!, world.Characters.Cold(body)!);
 
     /// <summary>
-    /// The distance between two characters on the X/Z plane.
+    /// Horizontal separation in the active world geometry.
     /// </summary>
-    static float Gap(in CharacterHot a, in CharacterHot b)
+    static float Gap(CharacterTable table, in CharacterHot a, in CharacterHot b)
     {
+        if (table.Planetary) return (float)PlanetSurface.Distance(a.Surface, b.Surface);
+
         float dx = a.Position.X - b.Position.X, dz = a.Position.Z - b.Position.Z;
         return MathF.Sqrt(dx * dx + dz * dz);
     }
@@ -506,7 +514,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// off the ground: the floor under it counts too (<see cref="FloorUnder"/>).
     /// </summary>
     static bool InReach(World world, in CharacterHot a, in CharacterHot b, float reach) =>
-        Gap(a, b) <= reach && (Level(a.Position.Y, b.Position.Y) || Level(a.Position.Y, FloorUnder(world, b.Position)));
+        Gap(world.Characters, a, b) <= reach
+        && (Level(a.Position.Y, b.Position.Y) || Level(a.Position.Y, FloorUnder(world, b)));
 
     /// <summary>
     /// Whether two heights lie within <see cref="MovementSystem.FloorSlack"/> of each other: the same floor.
@@ -518,7 +527,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// (<see cref="IWalkability.GroundHeight(float, float, float)"/>), so a storey above stays apart. <b>Observed</b> (Gigachad save, a downed
     /// Cleanser Unit, Big-Bones, frozen on a slope): its root is 67 over the terrain under it, and a looter standing there never reached it.
     /// </summary>
-    static float FloorUnder(World world, Vector3 body) => world.Walkability.GroundHeight(body.X, body.Z, body.Y);
+    static float FloorUnder(World world, in CharacterHot body) =>
+        world.Floors(body.Surface.Face).GroundHeight(body.Position.X, body.Position.Z, body.Position.Y);
 
     #endregion
 
@@ -537,9 +547,11 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
-        CarryOffers.Step(world);
+        if (!PlayerLiftsOnly) CarryOffers.Step(world);
         foreach (var command in commands)
         {
+            if (PlayerLiftsOnly && command is not (PickUpOrder { Kidnap: false } or PutDownOrder)) continue;
+
             switch (command)
             {
                 case PickUpOrder order:
@@ -738,6 +750,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     {
         var table = world.Characters;
         var cold = table.Cold(slot)!;
+        if (PlayerLiftsOnly && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject)) return OrderCheck.Gone;
+
         if (order.Detail == RescueButton)
         {
             if (cold.Fleeing || !CanCarry(world, cold, TaskType.FindAndRescueIfTheresBeds, ordered: true) || !Rescuing(cold))
@@ -977,7 +991,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         foreach (var id in ids)
         {
             if (!table.TryResolveNext(id, out int s) || !accept(s)) continue;
-            float d = Gap(table.Next[s], table.Next[target]);
+            float d = Gap(table, table.Next[s], table.Next[target]);
             if (d < bestD)
             {
                 best = s;
@@ -1024,6 +1038,9 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         // the put-down's end handler always releases the body (FUN_1403509f0)
         if (task == CharacterTask.PutDown && world.Characters.TryResolveNext(cold.Carrying, out int body))
             Unlink(world, slot, body, drop: false);
+        cold.SurfaceGoal = null;
+        cold.SurfaceRoute = null;
+
         if (task == CharacterTask.Loot) CloseHeldWindow(world, slot, cold);
         cold.CarryTarget = CharacterId.None;
         cold.LiftTime = -1;
@@ -1092,7 +1109,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     public void Schedule(World world)
     {
-        ScheduleKnockOuts(world);
+        if (!PlayerLiftsOnly) ScheduleKnockOuts(world);
         var table = world.Characters;
         var next = table.Next;
         float dt = world.TickSeconds;
@@ -1117,6 +1134,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
                 if ((n.Flags & path) != 0)
                 {
                     n.Flags = (ushort)(n.Flags & ~path);
+                    cold.SurfaceGoal = null;
+                    cold.SurfaceRoute = null;
                     n.PathCursor = 0;
                     cold.PathRequest = 0;
                 }
@@ -1130,12 +1149,14 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             if (asking || n.TaskTime > 0) continue;
 
             // The body's floor: one downstairs is walked to down the stairs, not to the floor above it; one on furniture from the floor beside it.
-            var spot = MovementSystem.FloorApproach(world, next[t].Position);
+            var spot = world.Planet is null ? MovementSystem.FloorApproach(world, next[t].Position) : next[t].Position;
             var goal = new Vector2(spot.X, spot.Z);
             bool stale = (n.Flags & (ushort)MoveFlags.HasPath) == 0
+                || world.Planet is not null && cold.SurfaceGoal?.Face != next[t].Surface.Face
                 || Vector2.DistanceSquared(goal, n.Goal) > PursuitSystem.RepathDistance * PursuitSystem.RepathDistance;
             if (!stale) continue;
 
+            if (world.Planet is not null) cold.SurfaceGoal = next[t].Surface;
             n.Goal = goal;
             (cold.GoalHeight, cold.GoalHeightAt) = (spot.Y, goal);
             n.Mode = ApproachMode(cold, lifting);
@@ -1183,8 +1204,10 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             }
         }
         if (world.Beat(RestoreEveryTicks, TickPhases.CarryRestore)) RestoreLinks(world);
-        LootWindow(world);
+        if (!PlayerLiftsOnly) LootWindow(world);
         KeepLinks(world);
+        if (PlayerLiftsOnly) return;
+
         _lootGoals.Step(world, this);
         _rescueGoals.Step(world, this);
         if (Settings.AutoEveryTicks > 0)
@@ -1358,7 +1381,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
 
         // In deep water (water state 3) the lift plays no clip and reads its position as 1.0: it links and finishes at once (FUN_14034f990,
         // FUN_140354ff0).
-        cold.LiftTime = MovementSystem.WaterStateAt(world.Walkability, table.Next[i].Position, cold) == 3 ? LiftSeconds : cold.LiftTime + dt;
+        var floors = world.Floors(table.Next[i].Surface.Face);
+        cold.LiftTime = MovementSystem.WaterStateAt(floors, table.Next[i].Position, cold) == 3 ? LiftSeconds : cold.LiftTime + dt;
         bool attached = !cold.Carrying.IsNone && cold.Carrying == cold.CarryTarget;
         if (!attached && cold.LiftTime > CarrySettings.AttachAt * LiftSeconds)
         {
@@ -1455,10 +1479,11 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         var b = table.Cold(body)!;
         c.Carrying = table.IdOf(body);
         b.CarriedBy = table.IdOf(carrier);
+        if (table.Planetary) b.Slide = default;
         TaskStart.Stand(table, body);
         ref var n = ref table.Next[body];
         n.Velocity = Vector3.Zero;
-        n.Position = table.Next[carrier].Position;
+        n.Surface = table.Next[carrier].Surface;
         n.Yaw = table.Next[carrier].Yaw;
         if (b.Animation is { } anim) anim.Action = -1;   // no falling or getting up while held
         PlayerOrders.Wipe(b);   // the carry-mode change wipes the body's orders, plan and goal (FUN_1405ce9c0 -> FUN_1405074a0), not its jobs
@@ -1485,16 +1510,32 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         ref var bn = ref table.Next[body];
         ref readonly var cn = ref table.Next[carrier];
         bn.Velocity = Vector3.Zero;
-        bn.Position = cn.Position;
+        bn.Surface = cn.Surface;
         if (!drop)
         {
             // Beside the carrier, on its left (engine choice), when that ground is walkable.
-            var side = new Vector2(StrictMathF.Cos(cn.Yaw), -StrictMathF.Sin(cn.Yaw)) * Settings.PutDownSide;
-            float x = cn.Position.X + side.X, z = cn.Position.Z + side.Y;
-            if (world.Walkability.IsWalkable(x, z, cn.Position.Y))
-                bn.Position = new Vector3(x, world.Walkability.GroundHeight(x, z, cn.Position.Y), z);
+            SetBeside(world, cn, ref bn, b);
+
             if (!consented && !RegardsBody(world, carrier, body) && !(released && FirstAid.FirstAidSystem.OwnedChained(c, b))) KnockOutHeld(c, b);
         }
+    }
+
+    /// <summary>
+    /// Sweep the local offset like a clip step, retaining the carrier's address if the landing is blocked or unloaded.
+    /// </summary>
+    void SetBeside(World world, in CharacterHot carrier, ref CharacterHot body, CharacterCold cold)
+    {
+        if (world.Planet is { } planet)
+        {
+            body.Yaw = carrier.Yaw;
+            planet.RootMotion(ref body, new(Settings.PutDownSide, 0), MovementSystem.Footprint(cold));
+            return;
+        }
+
+        var side = new Vector2(StrictMathF.Cos(carrier.Yaw), -StrictMathF.Sin(carrier.Yaw)) * Settings.PutDownSide;
+        float x = carrier.Position.X + side.X, z = carrier.Position.Z + side.Y;
+        if (world.Walkability.IsWalkable(x, z, carrier.Position.Y))
+            body.Position = new Vector3(x, world.Walkability.GroundHeight(x, z, carrier.Position.Y), z);
     }
 
     /// <summary>
@@ -1559,7 +1600,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             else if (body.Medical is not null) body.CarriedAwake = true;
 
             ref var bn = ref next[b];
-            bn.Position = next[i].Position;
+            bn.Surface = next[i].Surface;
             bn.Yaw = next[i].Yaw;
             bn.Velocity = Vector3.Zero;
         }
@@ -2096,6 +2137,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     void IDecisionOwner.RegisterSources(DecisionSystem decisions)
     {
+        if (PlayerLiftsOnly) return;
+
         var jobs = new CarryJobs(this);
         decisions.RegisterJob(TaskType.FindAndRescueIfTheresBeds, jobs);
         decisions.RegisterJob(TaskType.LootAnimalsJob, jobs);
@@ -2306,6 +2349,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     void IDutyGoalOwner.RegisterGoals(DutyGoals goals)
     {
+        if (PlayerLiftsOnly) return;
+
         _lootGoals.Register(goals);
         _rescueGoals.Register(goals);
         new PutDownGoals(this).Register(goals);

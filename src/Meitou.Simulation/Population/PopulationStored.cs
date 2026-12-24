@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.World;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Factions;
 using Meitou.Simulation.Movement;
@@ -32,6 +33,7 @@ public sealed partial class PopulationSystem
             if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { } cold) continue;
 
             var hot = table.Previous[slot];
+            var surface = world.Planet is null ? (SurfacePosition?)null : hot.Surface;
             bool dead = cold.DiedTick >= 0 || cold.Medical is { Dead: true };
 
             // Its carry is let go and the link kept (FUN_1404ff410 writes it, then FUN_1404feed0's destroy unlinks).
@@ -40,7 +42,7 @@ public sealed partial class PopulationSystem
             {
                 Detach(world, slot, cold);
                 bool leads = id == squad.Leader;
-                stored.Members.Add(new StoredMember(cold, hot.Position, hot.Yaw, leads));
+                stored.Members.Add(new StoredMember(cold, hot.Position, hot.Yaw, leads) { Surface = surface });
                 if (leads || !placed) at = new Vector2(hot.Position.X, hot.Position.Z);
                 placed |= leads;
             }
@@ -48,7 +50,7 @@ public sealed partial class PopulationSystem
             {
                 // FUN_1404ff410 writes the whole list, the dead with it; FUN_1404feed0 then destroys every member.
                 Detach(world, slot, cold);
-                stored.Dead.Add(new StoredMember(cold, hot.Position, hot.Yaw, false));
+                stored.Dead.Add(new StoredMember(cold, hot.Position, hot.Yaw, false) { Surface = surface });
             }
 
             world.Uniques.Left(id);
@@ -157,16 +159,27 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
+    /// Offscreen stand-ins travel on the home map. A remote member stays at its own address.
+    /// </summary>
+    static SurfacePosition StoredPosition(World world, StoredMember member, Vector2 delta, bool moved, Vector2 position)
+    {
+        if (member.Surface is { } point && (!moved || point.Face != PlanetFace.PositiveY)) return point;
+
+        var at = moved ? WalkableSpots.Moved(world.Walkability, member.Position, delta, position) : member.Position;
+        return new(PlanetFace.PositiveY, at.X, at.Z, at.Y);
+    }
+
+    /// <summary>
     /// A stored dead member back in the world as a corpse of <paramref name="squad"/> where it lay (moved along with the squad's stand-in, as the
     /// living are), still counted on the squad's list.
     /// </summary>
     void SpawnCorpse(World world, Squad squad, StoredMember m, Vector2 delta, bool moved, Vector2 position)
     {
-        var at = moved ? WalkableSpots.Moved(world.Walkability, m.Position, delta, position) : m.Position;
+        var at = StoredPosition(world, m, delta, moved, position);
         m.Cold.SquadId = squad.Id;
         var hot = new CharacterHot
         {
-            Position = at,
+            Surface = at,
             Yaw = m.Yaw,
             Health = 100,
             Task = (byte)CharacterTask.Idle,
@@ -282,15 +295,14 @@ public sealed partial class PopulationSystem
     void SpawnKeptMember(World world, Squad squad, StoredSquad stored, StoredMember m, StoredMember? successor, Vector2 delta, bool moved,
         Vector2 position)
     {
-        var walk = world.Walkability;
         var cold = m.Cold;
         bool leads = m.Leader || ReferenceEquals(m, successor);
         cold.SquadId = squad.Id;
-        var at = moved ? WalkableSpots.Moved(walk, m.Position, delta, position) : m.Position;
+        var at = StoredPosition(world, m, delta, moved, position);
 
         var hot = new CharacterHot
         {
-            Position = at,
+            Surface = at,
             Yaw = m.Yaw,
             Health = 100,
             Task = (byte)(leads ? (stored.Pinned ? CharacterTask.Wander : CharacterTask.Idle) : CharacterTask.Follow),

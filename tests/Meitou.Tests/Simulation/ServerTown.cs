@@ -26,14 +26,14 @@ static class ServerTown
     /// synthetic database, <paramref name="parts"/> picks the systems (the population is always among them).
     /// </summary>
     public static (SimWorld World, PopulationSystem Population, PopulationData Data, Squad Squad) Started(ServerScaling? server, int threads = 1,
-        IReadOnlyList<FcsRecord>? extra = null, StandardParts parts = StandardParts.All, int checkEvery = 1)
+        IReadOnlyList<FcsRecord>? extra = null, StandardParts parts = StandardParts.All, int checkEvery = 1, Data.World.PlanetTerrain? planet = null)
     {
         var db = SyntheticTown.Database(anatomy: true, items: true, extra: extra);
         var data = SyntheticTown.Data(db);
         var walk = new OpenGroundWalkability(SyntheticTown.Ground);
         var population = new PopulationSettings { CheckEveryTicks = checkEvery, FastZoneHopping = false };
         var systems = SyntheticTown.Standard(data, walk, parts | StandardParts.Population, population);
-        var world = new SimWorld(new WorldSettings { Seed = 5, Threads = threads, Server = server }, walk, systems.Systems);
+        var world = new SimWorld(new WorldSettings { Seed = 5, Threads = threads, Server = server }, walk, systems.Systems, null, planet);
         var squad = systems.Population!.StartPlayer(world, NewGameStart.From(db.Find("40-t")!));
         world.RunTicks(2);
 

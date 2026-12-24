@@ -4,6 +4,7 @@ using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Replication;
+using Meitou.Simulation.Player;
 using SimWorld = Meitou.Simulation.World;
 
 namespace Meitou.Tests.Simulation;
@@ -126,6 +127,52 @@ public class PlanetWorldTests
     }
 
     /// <summary>
+    /// Two seated clans at the same map coordinates receive independent keyframes, then enter and leave each other's view by changing chart.
+    /// </summary>
+    [Fact]
+    public void Two_planetary_seats_see_only_their_neighbourhood()
+    {
+        var (world, _, _, _) = ServerTown.Started(ServerScaling.Default, parts: StandardParts.Population | StandardParts.Player,
+            planet: new PlanetTerrain(_ => null));
+        using var server = world;
+        var first = ServerTown.JoinClan(world);
+        ServerTown.Give(world, new SeatJoinCommand("second", "Second", "Test start") { Tick = world.Tick });
+        var second = world.Players.Seats[^1];
+        world.RunTicks(3);
+        var a = new FakeClient(first);
+        var b = new FakeClient(second);
+        var left = world.Squads.Find(first.Squad)!;
+        var right = world.Squads.Find(second.Squad)!;
+        Assert.NotEqual(first.Faction.Index, second.Faction.Index);
+        Assert.NotEmpty(left.Members);
+        Assert.NotEmpty(right.Members);
+
+        ReplicationSend? previous = null;
+        foreach (var face in new[] { PlanetFace.PositiveX, PlanetFace.PositiveY, PlanetFace.NegativeX })
+        {
+            foreach (var id in right.Members)
+            {
+                ref var hot = ref world.Characters.Next[id.Slot];
+                hot.Surface = new(face, 1000, 2000, 300);
+                world.Characters.Place(id.Slot, hot.Position, hot.Yaw);
+            }
+
+            world.RunTick();
+            var send = ReplicationSend.Encode(world, previous);
+            previous = send;
+            a.Receive(send, [.. send.OwnZones(first.Faction.Index)]);
+            b.Receive(send, [.. send.OwnZones(second.Faction.Index)]);
+            var local = a.Replica.Current!.Characters;
+            var remote = b.Replica.Current!.Characters;
+
+            Assert.Contains(local, c => c.Id == left.Leader);
+            Assert.Contains(remote, c => c.Id == right.Leader && c.Face == face);
+            Assert.Equal(face == PlanetFace.PositiveY, local.Any(c => c.Id == right.Leader));
+            Assert.Equal(face == PlanetFace.PositiveY, remote.Any(c => c.Id == left.Leader));
+        }
+    }
+
+    /// <summary>
     /// Six characters at identical local coordinates go to separate zone payloads, including after decoding.
     /// </summary>
     [Fact]
@@ -189,12 +236,7 @@ public class PlanetWorldTests
 
         using var kenshi = TerrainHeightmap.OpenBase(TerrainHeightmap.PathOf(install!));
         using var mars = TerrainHeightmap.OpenUnrepaired(path!);
-        var terrain = new PlanetTerrain(face => face switch
-        {
-            PlanetFace.PositiveY => kenshi,
-            PlanetFace.PositiveX => mars,
-            _ => null
-        });
+        var terrain = new PlanetTerrain(kenshi, mars);
         using var world = new SimWorld(new WorldSettings(), new OpenGroundWalkability((_, _) => 0), null, null, terrain);
         var faces = Enum.GetValues<PlanetFace>();
         foreach (var face in faces)

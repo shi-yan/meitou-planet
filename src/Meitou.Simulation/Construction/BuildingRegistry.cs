@@ -34,6 +34,12 @@ public sealed class MaterialSlot(string item, float required)
 public sealed class BuildSite
 {
     /// <summary>
+    /// Surface chart of the local placement. Ordinary worlds use the home chart.
+    /// </summary>
+    public Meitou.Data.World.PlanetFace Face { get; init; }
+
+
+    /// <summary>
     /// The site's instance id (<c>&lt;n&gt;-zone&lt;X&gt;.&lt;Y&gt;-INGAME</c> for a player-built one).
     /// </summary>
     public required string Id { get; init; }
@@ -315,6 +321,7 @@ public sealed class BuildSite
     /// </summary>
     internal void Hash(ref StateHasher h)
     {
+        if (Face != default) h.Add((int)Face);
         h.Add(Rng.StableHash(Id));
         if (LevelPlacement is not null) h.Add(0x4c657665);
         h.Add(Rng.StableHash(Record));
@@ -371,6 +378,12 @@ public sealed class BuildSite
 /// </summary>
 public sealed class PlayerTown
 {
+    /// <summary>
+    /// Surface chart of the local placement. Ordinary worlds use the home chart.
+    /// </summary>
+    public Meitou.Data.World.PlanetFace Face { get; internal set; }
+
+
     /// <summary>
     /// The TOWN record every outpost is made from (<b>Verified</b>, <c>FUN_140934e10</c>).
     /// </summary>
@@ -477,6 +490,7 @@ public sealed class PlayerTown
     internal void Hash(ref StateHasher h)
     {
         h.Add(Number);
+        if (Face != default) h.Add((int)Face);
         h.Add(Rng.StableHash(Name));
         h.Add(Position);
         h.Add(Owner);
@@ -526,6 +540,12 @@ public enum OutpostTradeVisibility : byte
 /// </summary>
 public sealed partial class BuildingRegistry
 {
+    /// <summary>
+    /// Level fixtures and town work live on Kenshi. Player sites use the chart recorded at placement.
+    /// </summary>
+    internal bool OnWorkerFace(World world, int slot, string id) =>
+        world.Planet is null || world.Characters.Next[slot].Surface.Face == (Find(id)?.Face ?? Data.World.PlanetFace.PositiveY);
+
     /// <summary>
     /// The sites in creation order.
     /// </summary>

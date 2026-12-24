@@ -127,10 +127,7 @@ public sealed class WorldSession : ClientSession
         if (_planet is null) return source;
         if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
 
-        var view = ViewFace == PlanetFace.PositiveY ? source : source with
-        {
-            Buildings = [], NestBuildings = [], GroundItems = [], WorkSites = [], Machines = [], Towns = [], OwnedTowns = [],
-        };
+        var view = source.OnChart(ViewFace);
         if (source.Projectiles.Count > 0)
             view = view with { Projectiles = source.Projectiles.Where(p => p.Face == ViewFace).ToArray() };
 
@@ -282,6 +279,9 @@ public sealed class WorldSession : ClientSession
                     Points = at.Face == ViewFace ? move.Points : null
                 };
             }
+
+            if (command is Meitou.Simulation.Construction.PlaceBuildings place)
+                command = place with { Plans = place.Plans.Select(plan => plan with { Face = ViewFace }).ToArray() };
 
             if (command is DebugSpawn spawn) command = spawn with { Face = ViewFace };
             if (command is FocusCommand focus) command = focus with { Face = ViewFace };

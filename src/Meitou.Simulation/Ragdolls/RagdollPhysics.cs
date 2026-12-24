@@ -18,6 +18,10 @@ namespace Meitou.Simulation.Ragdolls;
 internal struct BodyTag
 {
     /// <summary>
+    /// Chart of the local pose. Unqualified moving obstacles belong to home.
+    /// </summary>
+    public PlanetFace Face;
+    /// <summary>
     /// The body's ragdoll (0: none).
     /// </summary>
     public int Ragdoll;
@@ -71,6 +75,10 @@ internal struct ContactRules : INarrowPhaseCallbacks
     /// The static handles of building meshes (not ground or map-feature meshes), shared read-only during <see cref="RagdollPhysics.Step"/>.
     /// </summary>
     public HashSet<int>? BuildingStatics;
+    /// <summary>
+    /// Owning chart of each static handle, updated between steps.
+    /// </summary>
+    public Dictionary<int, PlanetFace>? Faces;
 
     /// <summary>
     /// Initializes the tags for the simulation.
@@ -89,10 +97,13 @@ internal struct ContactRules : INarrowPhaseCallbacks
         if (a.Mobility == CollidableMobility.Static || b.Mobility == CollidableMobility.Static)
         {
             var (body, stat) = a.Mobility == CollidableMobility.Dynamic ? (a, b) : (b, a);
+            if (Faces is not null && Tags[body.BodyHandle].Face != Faces.GetValueOrDefault(stat.StaticHandle.Value)) return false;
+
             return !Tags[body.BodyHandle].Indoors || BuildingStatics is null || BuildingStatics.Contains(stat.StaticHandle.Value);
         }
         ref var ta = ref Tags[a.BodyHandle];
         ref var tb = ref Tags[b.BodyHandle];
+        if (ta.Face != tb.Face) return false;
         if (ta.Obstacle != 0 && tb.Passes == ta.Obstacle || tb.Obstacle != 0 && ta.Passes == tb.Obstacle) return false;
         return ta.Ragdoll != tb.Ragdoll || ta.Ragdoll == 0 || tb.Index >= 64 || (ta.Joined & (1UL << tb.Index)) == 0;
     }
@@ -297,6 +308,18 @@ internal sealed class RagdollPhysics : IDisposable
     /// The static ground and building tiles round the moving bodies.
     /// </summary>
     public readonly StaticTiles Tiles;
+    /// <summary>
+    /// Independent local tile coordinates for each face in the same solver.
+    /// </summary>
+    readonly Dictionary<PlanetFace, StaticTiles> _charts = [];
+    /// <summary>
+    /// Static ownership for contact filtering.
+    /// </summary>
+    readonly Dictionary<int, PlanetFace> _faces = [];
+    /// <summary>
+    /// Indoor collision handles across all tile sets.
+    /// </summary>
+    readonly HashSet<int> _buildings = [];
 
     /// <summary>
     /// Makes the deterministic simulation with the contact rules and integration.
@@ -304,11 +327,35 @@ internal sealed class RagdollPhysics : IDisposable
     public RagdollPhysics()
     {
         _tags = new CollidableProperty<BodyTag>(Pool);
-        var buildingStatics = new HashSet<int>();
-        Simulation = BepuPhysics.Simulation.Create(Pool, new ContactRules { Tags = _tags, BuildingStatics = buildingStatics }, new Integration(),
+        var rules = new ContactRules { Tags = _tags, BuildingStatics = _buildings, Faces = _faces };
+        Simulation = BepuPhysics.Simulation.Create(Pool, rules, new Integration(),
             new SolveDescription(Iterations, Substeps, FallbackBatches));
         Simulation.Deterministic = true;
-        Tiles = new StaticTiles(Simulation, Pool, buildingStatics);
+        Tiles = TilesFor(PlanetFace.PositiveY);
+    }
+
+    /// <summary>
+    /// Allocate only charts that have bodies.
+    /// </summary>
+    public StaticTiles TilesFor(PlanetFace face)
+    {
+        if (!_charts.TryGetValue(face, out var tiles))
+            _charts.Add(face, tiles = new StaticTiles(Simulation, Pool, _buildings, _faces, face));
+
+        return tiles;
+    }
+
+    /// <summary>
+    /// Resident tiles across the world.
+    /// </summary>
+    public int TileCount => _charts.Values.Sum(tiles => tiles.Count);
+
+    /// <summary>
+    /// Retire unused collision even after the last body leaves a chart.
+    /// </summary>
+    public void Sweep(long tick)
+    {
+        foreach (var tiles in _charts.Values) tiles.Sweep(tick);
     }
 
     /// <summary>

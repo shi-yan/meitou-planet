@@ -27,6 +27,12 @@ public sealed record BuildingSnapshot(
     bool Paused)
 {
     /// <summary>
+    /// Surface chart of the local placement. Ordinary worlds use the home chart.
+    /// </summary>
+    public Meitou.Data.World.PlanetFace Face { get; init; }
+
+
+    /// <summary>
     /// The level-data placement the site repairs (null: player-built).
     /// </summary>
     public Meitou.Data.World.BuildingPlacement? LevelPlacement { get; init; }

@@ -514,6 +514,12 @@ public sealed partial class World : IDisposable
     /// The walkable ground.
     /// </summary>
     public IWalkability Walkability { get; }
+
+    /// <summary>
+    /// The home navmesh or the addressed chart's terrain for local floor and water queries.
+    /// </summary>
+    internal IWalkability Floors(Data.World.PlanetFace face) =>
+        Planet is not null && face != Data.World.PlanetFace.PositiveY ? Planet.WorkFloors[face] : Walkability;
     /// <summary>
     /// The characters.
     /// </summary>
