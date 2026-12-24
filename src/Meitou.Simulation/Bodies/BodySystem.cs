@@ -1010,7 +1010,8 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
     static void Flies(World world, int slot, CharacterCold cold)
     {
         var at = world.Characters.Next[slot].Position;
-        bool calm = cold.Race is { IsRobot: false } && world.Weather?.At(at.X, at.Z) is { Affect: Data.World.WeatherAffecting.None };
+        bool calm = cold.Race is { IsRobot: false }
+            && world.WeatherAt(world.Characters.Next[slot].Surface.Face, at) is { Affect: Data.World.WeatherAffecting.None };
         if (!calm) cold.HasFlies = false;
         else if (!cold.HasFlies && cold.DeadTicks(world.Tick) * world.TickSeconds > FliesHours * World.SecondsPerGameHour) cold.HasFlies = true;
     }

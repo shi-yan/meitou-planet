@@ -296,7 +296,8 @@ static partial class WorldFrame
     internal static void FeedWeatherEffects(IEffectGroups groups, WorldWeather weather, Vector3 eye,
         (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) inputs, ref WeatherAreas? areasSeen, ref int colourSeen)
     {
-        if (weather.World.ForcedWeather is not null) FollowArea(groups, weather.World.Areas, eye, ref areasSeen, ref colourSeen);
+        if (weather.World.CameraOnMap && weather.World.ForcedWeather is not null)
+            FollowArea(groups, weather.World.Areas, eye, ref areasSeen, ref colourSeen);
         groups.SetWeather(inputs.Camera);
         groups.SetRegionWeathers(inputs.Regions);
     }

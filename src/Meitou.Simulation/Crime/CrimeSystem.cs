@@ -163,7 +163,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         if (!table.TryResolveNext(victim, out int v) || table.Cold(v) is not { } vc) return false;
 
         var data = world.SystemOf<Population.PopulationSystem>()?.Data;
-        return Bodies.CharacterFacts.DiplomaticStatus(vc, table.Next[v].Position, data, true);
+        return Bodies.CharacterFacts.DiplomaticStatus(vc, table.Next[v].Position, data, true, table.Next[v].Surface.Face);
     }
 
     /// <summary>

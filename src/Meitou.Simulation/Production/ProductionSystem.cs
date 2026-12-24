@@ -100,11 +100,6 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     readonly ResourceField _resources;
 
     /// <summary>
-    /// The world's resource nodes (null: none).
-    /// </summary>
-    readonly IResourceNodes? _nodes;
-
-    /// <summary>
     /// The machine facts of each record, by record id (null: not a machine); derived from the data. Concurrent: the think phase's power checks fill
     /// it from every worker (<see cref="MachinePowered"/>).
     /// </summary>
@@ -138,7 +133,6 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         Settings = settings ?? new ProductionSettings();
         _xp = new XpService(constants, options);
         _resources = new ResourceField(db, biomes, nodes);
-        this._nodes = nodes;
         _smiths = new SmithViewCache(db);
         _seatBeds = new SeatBeds(db);
         UnloadedProduction = Settings.UnloadedProduction;
@@ -249,18 +243,19 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             Status = (byte)(data.IsProducer ? 2 : 0),
         };
         var p = site.Position;
+        var resources = _resources.ForFace(site.Face);
         if (data.Farm is { } farm)
         {
             // Every farm alike (FUN_1400e8420 -> FUN_1400e82a0 -> ProductionBuilding::setupResources FUN_14029c670): a non-player farm gets
             // ProductionBuilding's 0 -> 0.5 fallback before FertilityFactor (FUN_1400e4320), the fertility effect 0 of a hydroponic one makes the
             // ground matter only at or below the minimum, the biome's water usage applies, and the crop match is the biome's unless the farm stands
             // in or on a building (a hydroponic farm on an open roof is rained on and still matches fully).
-            float fertility = _resources.Value(MachineData.GroundResource, p.X, p.Y, p.Z);
+            float fertility = resources.Value(MachineData.GroundResource, p.X, p.Y, p.Z);
             if (fertility == 0 && !world.Players.IsPlayed(site.Owner)) fertility = 0.5f;
             m.Yield = farm.FertilityFactor(fertility);
             m.Indoors = IsIndoors(data, site);   // the power tick keeps it
-            m.CropMatch = _resources.CropMatch(farm, p.X, p.Z, InBuilding(data, site));
-            m.WaterRate = farm.ConsumptionRate / MachineData.DaySeconds * _resources.WaterUsage(p.X, p.Z);
+            m.CropMatch = resources.CropMatch(farm, p.X, p.Z, InBuilding(data, site));
+            m.WaterRate = farm.ConsumptionRate / MachineData.DaySeconds * resources.WaterUsage(p.X, p.Z);
             Replant(world, m);
         }
 
@@ -268,7 +263,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         // 0 becomes 0.5 for one not the player's (FUN_140546dd0), so only the player's own mines can stand on nothing.
         else if (data.Resource != 0)
         {
-            m.Yield = IsNatural(site.Id) ? _resources.NodeYield(data.Resource, p) : _resources.Yield(data.Resource, p);
+            m.Yield = IsNatural(site.Id) ? resources.NodeYield(data.Resource, p) : resources.Yield(data.Resource, p);
             if (!IsNatural(site.Id) && m.Yield == 0 && !world.Players.IsPlayed(site.Owner)) m.Yield = 0.5f;
         }
 
@@ -2216,7 +2211,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         var f = m.Farm!;
         var fd = m.Data.Farm!;
         float h = dt / (MachineData.DaySeconds / 24);
-        if (m.Inputs.Length > 0 && !m.Indoors && world.Weather?.At(m.Position.X, m.Position.Z) is { Wetness: > 0 } rain)
+        if (m.Inputs.Length > 0 && !m.Indoors
+            && world.WeatherAt(RegisteredSite(world, m)?.Face ?? default, m.Position) is { Wetness: > 0 } rain)
             m.Inputs[0].Level = MathF.Min(1, m.Inputs[0].Level + rain.Wetness * m.WaterRate * m.Inputs[0].Rate * dt * RainWaterFactor);
 
         bool watered = ignoreWater || m.Inputs.Length == 0 || DrawWater(world, m, dt * m.WaterRate);

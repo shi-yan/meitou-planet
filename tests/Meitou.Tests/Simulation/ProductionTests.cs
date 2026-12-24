@@ -18,6 +18,7 @@ using Meitou.Simulation.Population;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
 using Meitou.Simulation.Towns;
+using Meitou.Simulation.Weather;
 using Meitou.Tests.Combat;
 using static Meitou.Tests.Bodies.BodyFixtures;
 using SimWorld = Meitou.Simulation.World;
@@ -51,10 +52,13 @@ public class ProductionTests
     /// section consumes water until a craft rebinds it; the output holds 3); a generator (20 power, 0.01 x P fuel a second at full load), a battery
     /// (rate 10, store 30 s), lamps drawing 4 and 8 and the workshop drawing 5; a 2 x 2 tank storing only water, its stacks x 10.
     /// </summary>
-    static GameDatabase Database()
+    static GameDatabase Database(bool groundwater = false)
     {
+        var well = WellFunction();
+        if (groundwater) well.Ints["world resource mining"] = MachineData.WaterResource;
+
         var file = new FcsFile();
-        file.Records.AddRange([Item(Water, "Water"), Item(Crop, "Crop"), Item(Book, "Book"), WellFunction(), FarmFunction(), BenchFunction(),
+        file.Records.AddRange([Item(Water, "Water"), Item(Crop, "Crop"), Item(Book, "Book"), well, FarmFunction(), BenchFunction(),
             FarmData(), Building(Well, "Test Well", "80-t"), FarmBuilding(), BenchBuilding(), StudyResearch(), TinkeringResearch(), GadgetItem(), WorkshopFunction(),
             Building(Workshop, "Test Workshop", "84-t"), Item(Fuel, "Fuel"), GeneratorFunction(), Function("86-t", MachineData.BatteryFunction, 0),
             Function("87-t", 15, 0), Powered(Building(Generator, "Test Generator", "85-t"), 20),
@@ -267,11 +271,11 @@ public class ProductionTests
         /// </summary>
         public Rig(GameDatabase db, GameConstants constants, string[] records, int threads = 1, bool snapshots = false, int town = 1,
             PopulationData? population = null, float spacing = 30, ITickSystem[]? extra = null,
-            PlanetTerrain? terrain = null, PlanetFace[]? faces = null)
+            PlanetTerrain? terrain = null, PlanetFace[]? faces = null, BiomeMap? biomes = null, IResourceNodes? nodes = null)
         {
             Items = new ItemFactory(db, constants);
             var walk = new OpenGroundWalkability(SyntheticTown.Ground);
-            Production = new ProductionSystem(db, constants, BodyOptions.Default, Items, null);
+            Production = new ProductionSystem(db, constants, BodyOptions.Default, Items, biomes, nodes: nodes);
             var movement = new MovementSystem(new PathService(walk, true)) { SurfaceOrders = terrain is not null };
             List<ITickSystem> systems = [new PlayerSystem(), movement, Production];
             if (population is not null) systems.Add(new PopulationSystem(population));
@@ -557,10 +561,10 @@ public class ProductionTests
     #region Planetary supply
 
     /// <summary>
-    /// Identical flat relief on both charts so a mistaken height or distance check cannot separate them.
+    /// Flat relief, by default at the height of the test buildings.
     /// </summary>
-    static TerrainHeightmap FlatMap() =>
-        TerrainHeightmap.Open(new MemoryStream(World.TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(At.Y))));
+    static TerrainHeightmap FlatMap(float? height = null) =>
+        TerrainHeightmap.Open(new MemoryStream(World.TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(height ?? At.Y))));
 
     /// <summary>
     /// Machines without a town handle join the nearest outpost on their own chart. Only the Mars generator has fuel.
@@ -720,12 +724,106 @@ public class ProductionTests
     }
 
     /// <summary>
-    /// The same wind speed everywhere, no other weather.
+    /// A dust storm with wind and rain over the installed map.
     /// </summary>
-    sealed class Wind(float speed) : IWeatherSource
+    sealed class Storm : IWeatherSource
     {
-        public WeatherHere? At(float x, float z) => new WeatherHere(WeatherAffecting.None, 0, 0, 0, speed);
+        /// <inheritdoc/>
+        public WeatherHere? At(float x, float z) => new WeatherHere(WeatherAffecting.DustStorm, 1, 0, 0, 32, 1);
+
+        /// <inheritdoc/>
         public IReadOnlyList<WeatherAffectZone> Zones => [];
+    }
+
+    /// <summary>
+    /// One home biome with a known yield, green coverage and double water consumption.
+    /// </summary>
+    static BiomeMap OreMap(GameDatabase db)
+    {
+        var resources = Rec("91-t", FcsRecordType.EnvironmentResources, "Ore ground");
+        resources.Floats["iron mult"] = 0.6f;
+        resources.Floats["green"] = 0.75f;
+        resources.Floats["water min"] = 0.4f;
+        resources.Floats["farming min"] = 0.8f;
+        var group = Rec("90-t", FcsRecordType.BiomeGroup, "Ore lands");
+        group.Floats["farm water usage"] = 2;
+        group.References["resources"] = [new FcsReference("91-t", 0, 0, 0)];
+        var file = new FcsFile();
+        file.Records.AddRange([resources, group]);
+        db.Apply(file, "ore.mod");
+        var cells = new int[WeatherAreas.Cells * WeatherAreas.Cells];
+        return new BiomeMap(BiomeGroupData.LoadAll(db), cells);
+    }
+
+    /// <summary>
+    /// At identical local coordinates, the home farm and its operator alone sample the biome and storm.
+    /// </summary>
+    [Fact]
+    public void Planet_farm_water_and_character_weather_follow_their_own_chart()
+    {
+        var db = Database(groundwater: true);
+        using var map = FlatMap();
+        using var rig = new Rig(db, Constants, [Farm, Farm, Well, Well], town: 0, spacing: 0, terrain: new PlanetTerrain(map),
+            faces: [PlanetFace.PositiveY, PlanetFace.PositiveX, PlanetFace.PositiveY, PlanetFace.PositiveX],
+            biomes: OreMap(db), extra: [new WeatherSystem(Constants)]);
+        var home = rig.Add(0, StatsEnumerated.Farming, Unit);
+        var mars = rig.Add(1, StatsEnumerated.Farming, Unit);
+        var world = rig.World;
+        world.Weather = new Storm();
+        world.RunTicks(WeatherSystem.EveryTicks * 2);
+
+        Assert.Equal(WeatherAffecting.DustStorm, world.Characters.Cold(home.Slot)!.Weather);
+        Assert.Equal(WeatherAffecting.None, world.Characters.Cold(mars.Slot)!.Weather);
+
+        Assert.Equal(0.4f, rig.Machine(2).Yield);
+        Assert.Equal(0, rig.Machine(3).Yield);
+        Assert.Equal(24f / MachineData.DaySeconds, rig.Machine(1).WaterRate);
+        Assert.Equal(2 * rig.Machine(1).WaterRate, rig.Machine(0).WaterRate);
+        Assert.True(rig.Machine(0).Inputs[0].Level > 0);
+        Assert.Equal(0, rig.Machine(1).Inputs[0].Level);
+    }
+
+    /// <summary>
+    /// Prospecting samples the local relief. The ore node, field resources and weather at matching home coordinates stay on +Y.
+    /// </summary>
+    [Fact]
+    public void Planet_surveys_use_local_elevation_biome_rocks_and_wind()
+    {
+        var db = Database();
+        using var home = FlatMap();
+        using var mars = FlatMap(600);
+        var nodes = new Rocks(new ResourceNode(At, ResourceField.IronResource, 25));
+        using var rig = new Rig(db, Constants, [Tank, Tank], town: 0, spacing: 0, terrain: new PlanetTerrain(home, mars),
+            faces: [PlanetFace.PositiveY, PlanetFace.PositiveX], biomes: OreMap(db), nodes: nodes);
+        var world = rig.World;
+        world.Weather = new Storm();
+
+        ProspectReport Survey(int site)
+        {
+            var worker = rig.Add(site, StatsEnumerated.Science, 0);
+            world.Commands.Enqueue(new ProspectOrder(worker) { Tick = world.Tick });
+            world.RunTicks(60);
+            var report = Assert.IsType<ProspectReport>(world.Prospected);
+            Assert.Equal(site + 1, report.Serial);
+            return report;
+        }
+
+        var first = Survey(0);
+        Assert.Equal("Ore lands", first.Zone);
+        Assert.Equal(32, first.WindSpeed);
+        Assert.Equal(0.75f, Assert.Single(first.Environment).Value);
+        Assert.Equal(0.4f, first.Resources[0].Value);
+        Assert.Equal(0.8f, first.Resources[1].Value);
+        Assert.Equal(0.6f, Assert.Single(first.Map!.Rocks[3]).Value);
+
+        var second = Survey(1);
+        Assert.Empty(second.Zone);
+        Assert.Empty(second.Environment);
+        Assert.Equal(0, second.WindSpeed);
+        Assert.All(second.Resources, line => Assert.Equal(0, line.Value));
+        Assert.All(second.Map!.Rocks, rocks => Assert.Empty(rocks));
+        Assert.All(second.Map.Heights, height => Assert.InRange(height, 599.9f, 600.1f));
+        Assert.All(second.Map.Fields.OfType<float[]>(), field => Assert.All(field, value => Assert.Equal(0, value)));
     }
 
     /// <summary>
@@ -736,16 +834,8 @@ public class ProductionTests
     [Fact]
     public void An_ore_mine_yields_its_nearest_rock_with_distance_falloff()
     {
-        var resources = Rec("91-t", FcsRecordType.EnvironmentResources, "Ore ground");
-        resources.Floats["iron mult"] = 0.6f;
-        var group = Rec("90-t", FcsRecordType.BiomeGroup, "Ore lands");
-        group.References["resources"] = [new FcsReference("91-t", 0, 0, 0)];
-        var file = new FcsFile();
-        file.Records.AddRange([resources, group]);
         var db = new GameDatabase();
-        db.Apply(file, "ore.mod");
-        var cells = new int[WeatherAreas.Cells * WeatherAreas.Cells];
-        var map = new BiomeMap(BiomeGroupData.LoadAll(db), cells);
+        var map = OreMap(db);
         var rock = new Vector3(1000, 300, 2000);
         var field = new ResourceField(db, map, new Rocks(
             new ResourceNode(rock, ResourceField.IronResource, 25),

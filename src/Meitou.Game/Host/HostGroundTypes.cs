@@ -13,16 +13,23 @@ namespace Meitou.Game.Host;
 sealed class HostGroundTypes(GameHost host, GameDatabase db) : IGroundTypes
 {
     /// <summary>
+    /// The planar mod API always refers to Kenshi. A planetary camera can leave its chart independently of these simulation calls.
+    /// </summary>
+    readonly Lazy<Audio.GroundSurfaces> _ground = new(() => host.BootHost.Planetary
+        ? new Audio.GroundSurfaces(host.Install, db)
+        : host.Sound.GroundSurfacesOf(db));
+
+    /// <summary>
     /// The terrain's type, or null while its maps load (or with no install to read them from).
     /// </summary>
     public GroundType? Terrain(float x, float z) =>
-        host.Sound.GroundSurfacesOf(db).At(x, z) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
+        _ground.Value.At(x, z) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
 
     /// <summary>
     /// The terrain's type where it is <paramref name="steepness"/> steep (its slope layer where drawn), or null while its maps load.
     /// </summary>
     public GroundType? Terrain(float x, float z, float steepness) =>
-        host.Sound.GroundSurfacesOf(db).At(x, z, steepness) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
+        _ground.Value.At(x, z, steepness) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
 
     /// <summary>
     /// The building floor's material at the point, or null when no building's floor is known there yet.

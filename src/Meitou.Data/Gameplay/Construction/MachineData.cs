@@ -718,6 +718,11 @@ public sealed class ResourceField
     readonly IResourceNodes? _nodes;
 
     /// <summary>
+    /// Charts without an areas map or level rocks share the sandbox defaults.
+    /// </summary>
+    readonly ResourceField? _unmapped;
+
+    /// <summary>
     /// The ENVIRONMENT_RESOURCES record of each BIOME_GROUP index (null for none), cached.
     /// </summary>
     readonly Dictionary<int, GameRecord?> _resourcesOf = [];
@@ -740,6 +745,7 @@ public sealed class ResourceField
         this._db = db;
         this._map = map;
         this._nodes = nodes;
+        if (map is not null || nodes is not null) _unmapped = new ResourceField(db, null);
     }
 
     /// <summary>
@@ -751,6 +757,16 @@ public sealed class ResourceField
     /// Whether rocks are known (without them IRON, COPPER and CARBON are 0).
     /// </summary>
     public bool HasNodes => _nodes is not null;
+
+    /// <summary>
+    /// The installed areas map and natural nodes belong to Kenshi.
+    /// </summary>
+    public ResourceField ForFace(World.PlanetFace face) => face == World.PlanetFace.PositiveY ? this : _unmapped ?? this;
+
+    /// <summary>
+    /// Rocks available to a prospecting survey on this chart.
+    /// </summary>
+    public IResourceNodes? Nodes => _nodes;
 
     /// <summary>
     /// The field prefix of a MiningResource (<c>read_stone_n3</c>).

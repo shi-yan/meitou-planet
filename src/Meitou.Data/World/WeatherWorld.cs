@@ -139,6 +139,11 @@ public sealed class WeatherWorld
     public WeatherRegion? CameraRegion { get; private set; }
 
     /// <summary>
+    /// The scheduler keeps running for offscreen characters when the camera leaves the chart covered by the areas map.
+    /// </summary>
+    public bool CameraOnMap { get; set; } = true;
+
+    /// <summary>
     /// The weather being forced, or null when the scheduler decides.
     /// </summary>
     public WeatherDef? ForcedWeather => _forced;
@@ -225,6 +230,13 @@ public sealed class WeatherWorld
     {
         Time = time;
         foreach (var r in Regions) r.Update(time);
+
+        if (!CameraOnMap)
+        {
+            CameraRegion = null;
+            _hasCamera = false;
+            return Current = WeatherState.Clear;
+        }
 
         double minute = time.Minutes;
         var here = new Vector2(camera.X, camera.Z);

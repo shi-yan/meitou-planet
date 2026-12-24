@@ -80,7 +80,8 @@ sealed class WeatherFeed(GameHost host)
         TakeServerWeather();
         var zones = WeatherSource.ZoneList;
         zones.Clear();
-        if (host.ActiveEffects is not { } effects) return;
+        if (host.ActiveWeather is { } weather) weather.World.CameraOnMap = host.OnHomeChart;
+        if (!host.OnHomeChart || host.ActiveEffects is not { } effects) return;
         Collect(effects.Groups);
         Collect(effects.MapGroups);
 

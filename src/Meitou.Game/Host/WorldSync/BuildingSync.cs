@@ -642,7 +642,7 @@ sealed class BuildingSync(GameHost host)
         (string Record, Vector3 At, PlacementReadout? Readout)? lastReadout = null;
         PlacementReadout? Readout(string record, Vector3 at)
         {
-            if (host.PopData is not { } d) return null;
+            if (!host.OnHomeChart || host.PopData is not { } d) return null;
             if (field?.Data != d) (field, lastReadout) = ((d, new ResourceField(d.Db, d.Biomes, d.ResourceNodes)), null);
             if (lastReadout is { } last && last.Record == record && last.At == at) return last.Readout;
             if (!machines.TryGetValue(record, out var machine))
@@ -1233,7 +1233,7 @@ sealed class BuildingSync(GameHost host)
             if (!site.Complete) _unbuiltSites.Add(site.Id);
         objects.Rotors.Output ??= RotorOutputOf;
         objects.Rotors.Unbuilt ??= placed => _unbuiltSites.Contains(placed.PlacementId);
-        objects.Rotors.Wind ??= (x, z) => host.ActiveWeather?.World is { } weather ? weather.WindAt(x, z) : (0, Vector2.Zero);
+        objects.Rotors.Wind ??= (x, z) => host.ViewWeather?.World is { } weather ? weather.WindAt(x, z) : (0, Vector2.Zero);
         float real = _rotorClock.IsRunning ? (float)Math.Min(_rotorClock.Elapsed.TotalSeconds, 0.25) : 0;
         _rotorClock.Restart();
         var sim = host.Session.Simulation;

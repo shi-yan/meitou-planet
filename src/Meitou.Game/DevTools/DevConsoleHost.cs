@@ -471,7 +471,7 @@ sealed class DevConsoleHost(GameHost host)
         Add("world-events", "world-events [on|off|reset|stats]", "takes the session's world events (sounds, blood, sparks, floaters, hits) itself and prints how many it "
             + "took since it was turned on; turn it on only where nothing else plays them (--no-gpu); stats (a replica): the event bytes and counts by origin", (args, con) => host.AgentEvents.Run(args, con));
 
-        Add("weather-sim", "weather-sim <none|dust|acid|off>", "what the simulation reads as the weather everywhere (affect type only; the sky keeps "
+        Add("weather-sim", "weather-sim <none|dust|acid|off>", "what the simulation reads as the weather on Kenshi (affect type only; the sky keeps "
             + "its own weather); off = the schedule's", ConsoleWeatherSim);
 
         Add("flies", "flies", "every dead character: id, position, flies, the weather there; and the fly effects shown", ConsoleFlies);
@@ -1063,7 +1063,7 @@ sealed class DevConsoleHost(GameHost host)
     }
 
     /// <summary>
-    /// Sets what the simulation reads as the weather everywhere (<c>none</c>, <c>dust</c>, <c>acid</c>; <c>off</c>: the schedule's again), for the
+    /// Sets what the simulation reads as the weather on Kenshi (<c>none</c>, <c>dust</c>, <c>acid</c>; <c>off</c>: the schedule's again), for the
     /// console's <c>weather-sim</c> and RCON's; null when done, else why not.
     /// </summary>
     internal string? ForceSimWeather(string word)
@@ -1094,7 +1094,7 @@ sealed class DevConsoleHost(GameHost host)
         {
             if (c.Body is not { Dead: true }) continue;
 
-            var w = world?.Weather?.At(c.Position.X, c.Position.Z);
+            var w = world?.WeatherAt(c.Face, c.Position);
             var died = world?.Characters.Cold(c.Id.Slot)?.DiedTick ?? -2;
             con.Print($"{c.Id} at {c.Position.X:0},{c.Position.Z:0} died={died} now={host.Session.CommandTick} flies={c.HasFlies} "
                 + $"shown={host.CorpseFlies.IsShown(c.Id)} weather={(w is { } h ? $"{h.Affect}/{h.Strength:0.##}" : "none")}");

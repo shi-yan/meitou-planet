@@ -41,4 +41,10 @@ public sealed partial class World
     /// The weather (<see cref="WeatherSystem"/>); null (the default, every test): no weather acts on anyone.
     /// </summary>
     public IWeatherSource? Weather { get; set; }
+
+    /// <summary>
+    /// The installed regions and hazard zones cover the home chart only.
+    /// </summary>
+    internal WeatherHere? WeatherAt(PlanetFace face, System.Numerics.Vector3 at) =>
+        face == PlanetFace.PositiveY ? Weather?.At(at.X, at.Z) : null;
 }

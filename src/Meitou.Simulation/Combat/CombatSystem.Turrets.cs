@@ -806,10 +806,10 @@ public sealed partial class CombatSystem
     /// </summary>
     static bool SparedDiplomat(World world, PopulationData? towns, CharacterCold gunner, int target, CharacterCold tc)
     {
-        var at = world.Characters.Previous[target].Position;
+        ref readonly var actor = ref world.Characters.Previous[target];
         bool withPlayer = world.Players.WithHuman(world, gunner);
 
-        return CharacterFacts.DiplomaticStatus(tc, at, towns, !withPlayer) && Ai.TaskAggression.OfGoal(tc) <= 0;
+        return CharacterFacts.DiplomaticStatus(tc, actor.Position, towns, !withPlayer, actor.Surface.Face) && Ai.TaskAggression.OfGoal(tc) <= 0;
     }
 
     /// <summary>

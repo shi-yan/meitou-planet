@@ -129,7 +129,12 @@ sealed class BiomeBanner(PlayerInterface player)
         if (player.TitleOpen || player.CharacterEditor.EditorOpen || RegionAt is null) return;
 
         var pivot = player.Session.Camera.Current.Target;
-        if (RegionAt(pivot.X, pivot.Z) is not { } here) return;
+        if (RegionAt(pivot.X, pivot.Z) is not { } here)
+        {
+            BiomeShown = false;
+            return;
+        }
+
         if (_biomeWorld != player.Session.Epoch)
         {
             _biomeWorld = player.Session.Epoch;

@@ -1,6 +1,7 @@
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Gameplay.Construction;
+using Meitou.Data.World;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Player;
@@ -85,7 +86,7 @@ public sealed partial class ProductionSystem
 
             int seat = ProspectSeat(cold);
             TaskStart.End(world, i, TaskEnd.Done);
-            PublishProspect(world, cold, n.Position, seat);
+            PublishProspect(world, cold, n.Surface.Face, n.Position, seat);
         }
 
         _prospectors = found;
@@ -96,20 +97,21 @@ public sealed partial class ProductionSystem
     /// the ground at the prospector's feet; the wind is the spot's weather region's at this moment (<c>FUN_140785f50</c>, read once when the
     /// window fills).
     /// </summary>
-    void PublishProspect(World world, CharacterCold prospector, System.Numerics.Vector3 at, int seat)
+    void PublishProspect(World world, CharacterCold prospector, PlanetFace face, System.Numerics.Vector3 at, int seat)
     {
+        var resources = _resources.ForFace(face);
         float skill = prospector.Stats?[StatsEnumerated.Science] ?? 0;
         var environment = new List<ProspectLine>(3);
-        var (green, arid, swamp) = _resources.Coverage(at.X, at.Z);
+        var (green, arid, swamp) = resources.Coverage(at.X, at.Z);
         if (green > 0) environment.Add(new("Green", green));
         if (arid > 0) environment.Add(new("Arid", arid));
         if (swamp > 0) environment.Add(new("Swamp", swamp));
         var found = new ProspectLine[ProspectResources.Length];
-        for (int k = 0; k < found.Length; k++) found[k] = new(ProspectResources[k].Name, _resources.Yield(ProspectResources[k].Resource, at));
+        for (int k = 0; k < found.Length; k++) found[k] = new(ProspectResources[k].Name, resources.Yield(ProspectResources[k].Resource, at));
         var report = new ProspectReport((world.Prospected?.Serial ?? 0) + 1, at, world.ShownName(prospector, ShownPlace.Window), (int)skill,
-            _resources.ZoneName(at.X, at.Z) ?? "", (int)at.Y,
-            (int)((skill * 0.01f * 6000 + 2000) * 0.2f), environment, found, SampleProspectMap(world, at, skill * 0.01f),
-            world.Weather?.At(at.X, at.Z)?.WindSpeed ?? 0) { Faction = world.Players.OfOrFirst(prospector).Index, Seat = seat };
+            resources.ZoneName(at.X, at.Z) ?? "", (int)at.Y,
+            (int)((skill * 0.01f * 6000 + 2000) * 0.2f), environment, found, SampleProspectMap(world, face, resources, at, skill * 0.01f),
+            world.WeatherAt(face, at)?.WindSpeed ?? 0) { Faction = world.Players.OfOrFirst(prospector).Index, Seat = seat };
         world.RecordProspect(seat, report);
     }
 
@@ -124,11 +126,11 @@ public sealed partial class ProductionSystem
     /// 2000</c> round the spot, s = science / 100. The field resources are read at every cell's centre by the spot's resources record
     /// (<c>uses_resources</c>), the rock ones list the rocks in range (<c>FUN_14049cd60</c>).
     /// </summary>
-    ProspectMap SampleProspectMap(World world, System.Numerics.Vector3 at, float s)
+    static ProspectMap SampleProspectMap(World world, PlanetFace face, ResourceField resources, System.Numerics.Vector3 at, float s)
     {
         int size = Math.Max(1, (int)(s * 246 + 6));
         float half = s * 6000 + 2000, extent = 2 * half, x0 = at.X - half, z0 = at.Z - half, cell = extent / size;
-        var walk = world.Walkability;
+        var terrain = world.Planet?.Terrain;
         var heights = new float[size * size];
         var fields = new float[]?[ProspectResources.Length];
         var rocks = new IReadOnlyList<ProspectRock>[ProspectResources.Length];
@@ -142,19 +144,25 @@ public sealed partial class ProductionSystem
                 continue;
             }
 
-            var near = _nodes?.Near(resource, at.X, at.Z, extent * ProspectMap.RockRange) ?? [];
-            rocks[k] = near.Select(n => new ProspectRock(n.Position.X, n.Position.Z, _resources.NodeYield(resource, n.Position))).ToArray();
+            var near = resources.Nodes?.Near(resource, at.X, at.Z, extent * ProspectMap.RockRange) ?? [];
+            rocks[k] = near.Select(n => new ProspectRock(n.Position.X, n.Position.Z, resources.NodeYield(resource, n.Position))).ToArray();
         }
 
         for (int row = 0; row < size; row++)
         {
             for (int col = 0; col < size; col++)
             {
-                float x = x0 + (col + 0.5f) * cell, z = z0 + (row + 0.5f) * cell, y = walk.TerrainHeight(x, z);
+                float x = x0 + (col + 0.5f) * cell, z = z0 + (row + 0.5f) * cell;
+                var point = terrain is null ? default : PlanetSurface.Resolve(face, x, z);
+                float y = terrain is null ? world.Walkability.TerrainHeight(x, z) : (float)terrain.Ground(point);
                 int i = row * size + col;
                 heights[i] = y;
+
+                // The survey uses one resources record. Its coverage stops at the chart edge even though the relief continues.
+                if (!resources.HasMap || terrain is not null && point.Face != face) continue;
+
                 for (int k = 0; k < fields.Length; k++)
-                    if (fields[k] is { } field) field[i] = _resources.FieldYield(ProspectResources[k].Resource, new(x, y, z), at);
+                    if (fields[k] is { } field) field[i] = resources.FieldYield(ProspectResources[k].Resource, new(x, y, z), at);
             }
         }
 

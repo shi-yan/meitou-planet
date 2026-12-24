@@ -1438,6 +1438,8 @@ sealed class AgentOrders(PlayerInterface player)
         w.WriteString("detail", detail ? "full" : "basic (select the character for limbs, inventory and skills)");
         WritePosition(w, "position", at);
         WriteMemberHealth(w, c, full);
+        w.WriteString("face", c.Face.ToString());
+        w.WriteString("weatherNotice", c.WeatherNotice.ToString());
         w.WriteString("task", c.Task.ToString());
         w.WriteString("order", c.Activity is { Length: > 0 } a ? a : c.Task.ToString());
         w.WriteBoolean("inCombat", c.InCombat);
@@ -2040,6 +2042,7 @@ sealed class AgentOrders(PlayerInterface player)
             w.WriteString("prospector", r.Prospector);
             w.WriteString("zone", r.Zone);
             w.WriteNumber("altitude", r.Altitude);
+            w.WriteNumber("windSpeed", r.WindSpeed);
             w.WriteNumber("areaMetres", r.AreaMetres);
             w.WriteStartObject("environment");
             foreach (var l in r.Environment) w.WriteNumber(l.Name, l.Percent);

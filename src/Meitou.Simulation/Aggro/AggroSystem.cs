@@ -2063,7 +2063,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     static bool Regards(ref Scan s, int slot, CharacterCold c, Vector3 at, out bool diplomat)
     {
         bool enemy = RegardsEnemy(ref s, slot, c, at);
-        diplomat = enemy && CharacterFacts.DiplomaticStatus(c, at, s.Towns, !s.Human);
+        diplomat = enemy && CharacterFacts.DiplomaticStatus(c, at, s.Towns, !s.Human, s.Table.Previous[slot].Surface.Face);
         return enemy;
     }
 
@@ -2569,7 +2569,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         bool enemy = RegardsEnemy(ref s, slot, c, other.Position);
         bool taken = s.Finder == FoeFinder.EnemiesAndNeutrals
             ? enemy || !TempAlly(ref s, slot, other.Generation) && IsNeutral(s.Relations, s.Faction, Crime.ArrestSystem.SeenFaction(c))
-            : enemy && !CharacterFacts.DiplomaticStatus(c, other.Position, s.Towns, !s.Human);
+            : enemy && !CharacterFacts.DiplomaticStatus(c, other.Position, s.Towns, !s.Human, other.Surface.Face);
         if (!taken || s.Relations.Knows(c.Faction) && s.Relations.Coexists(s.Faction, c.Faction)) return false;
 
         return !FinderDrops(ref s, c);

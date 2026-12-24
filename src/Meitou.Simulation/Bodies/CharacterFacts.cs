@@ -55,7 +55,15 @@ public static class CharacterFacts
     /// (<see cref="Population.PopulationData.InHomeBiome"/>). The war manager lookup of its platoon it also makes is discarded.
     /// </summary>
     public static bool DiplomaticStatus(CharacterCold cold, System.Numerics.Vector3 at, Population.PopulationData? data, bool factorInBiome) =>
-        cold.NpcClass == FundamentalType.Diplomat && (!factorInBiome || data?.InHomeBiome(cold.Faction, at) == true);
+        DiplomaticStatus(cold, at, data, factorInBiome, default);
+
+    /// <summary>
+    /// Faction home biomes exist only on the original map.
+    /// </summary>
+    internal static bool DiplomaticStatus(CharacterCold cold, System.Numerics.Vector3 at, PopulationData? data, bool factorInBiome,
+        Data.World.PlanetFace face) =>
+        cold.NpcClass == FundamentalType.Diplomat && (!factorInBiome
+            || face == Data.World.PlanetFace.PositiveY && data?.InHomeBiome(cold.Faction, at) == true);
 
     /// <summary>
     /// The campaign its faction's war manager holds the character's platoon in (<c>FUN_1409c4b90</c>, <b>Verified</b> by disassembly: none without a

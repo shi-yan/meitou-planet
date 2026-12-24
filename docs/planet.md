@@ -9,7 +9,7 @@ client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG dat
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
 construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
-The original biome and weather lookups still use local X/Z. The camera draws one chart at a time and switches at a crossing.
+The camera draws one chart at a time and switches at a crossing.
 
 **Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
 A move beyond the eastern edge of +Y continues on +X and changes the camera chart without changing zoom.
@@ -25,6 +25,25 @@ For the return use `tp -147446 0` and `order move -147482 0`. The two coast cros
 On +X, use `tp -17656 -28500` and `camera set --pos -18324 -28682 --zoom 78 --pitch 17 --yaw 36`
 for the western rim. To inspect the dry branch, use `tp -22464 -33750` then
 `camera set --pos -22464 -35100 --zoom 1600 --pitch 28 --yaw 95`.
+
+## Biomes, weather and resources
+
+**Observed** in the simulation and client. Only +Y has the installed biome groups, weather regions,
+hazard zones and natural resource nodes. Its weather schedule advances while the camera is away.
+Other charts show clear skies, no biome banner and no placement resource readout. They have no
+regional wind, rain or weather damage. Farms use the existing unmapped defaults for crop match
+and water use. Prospecting samples planetary elevation across chart edges, but the surveyed
+biome's resource values stop at the edge.
+
+**Verified** by [ProductionTests](../tests/Meitou.Tests/Simulation/ProductionTests.cs). At matching
+coordinates only the +Y well draws groundwater, its farm uses the biome's water multiplier and
+receives rain, and its worker experiences dust. The +X survey samples its own heightmap and
+reports no home ore, wind, water or fertility.
+
+**Observed** in the no-GPU Faithful client with the MOLA crop. At X −79884, Z 57024, the Wanderer
+prospected 46% water and 60% fertility on +Y, zero for both on +X and the original values on return.
+Forced dust and acid produced character notices only on +Y. With scheduled weather the wind read
+zero on +X and 31.2 units/s on return to +Y.
 
 ## Jobs, combat and saves
 

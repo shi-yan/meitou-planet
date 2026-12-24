@@ -288,9 +288,9 @@ public sealed partial class ProductionSystem
         if (ParseNatural(id) is not { } site) return RockRemembered(id, null);
 
         // No rock there is not remembered: the host's rock source may not have placed that zone yet.
-        if (_nodes is not null)
+        if (_resources.Nodes is { } nodes)
         {
-            if (RockNear(_nodes, site.Record, site.Position) is not { Record.Length: > 0 } rock) return null;
+            if (RockNear(nodes, site.Record, site.Position) is not { Record.Length: > 0 } rock) return null;
             _naturalBounds[id] = new RockBounds(rock.Centre ?? rock.Position, rock.Radius, rock.Shape?.Footprint(rock.Transform));
         }
 

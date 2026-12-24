@@ -394,7 +394,8 @@ public sealed partial class ProductionSystem
         }
         if (m.Data.IsWind) (m.Wind, m.WindRated) = (WindShare(world, m), Rated(world, m, resolved));
         if (m.Data.Function == MachineData.RainCollectorFunction)
-            m.Rain = !m.Indoors && world.Weather?.At(m.Position.X, m.Position.Z) is { Affect: not WeatherAffecting.Acid } here ? here.Wetness : 0;
+            m.Rain = !m.Indoors && world.WeatherAt(resolved?.Face ?? default, m.Position) is { Affect: not WeatherAffecting.Acid } here
+                ? here.Wetness : 0;
 
         // A town layout's battery bank joins the frame of the town its house is in (FUN_1402973f0 registers it with FUN_140296940's town).
         if (TownBatteryGrid(m) is { } npcTown)
@@ -813,7 +814,7 @@ public sealed partial class ProductionSystem
         (m.PowerOn, m.Health) = piece is null ? NpcGeneratorState(world, town, b) : PieceGeneratorState(world, piece);
         if (m.Data.IsWind)
         {
-            m.WindSpeed = world.Weather?.At(m.Position.X, m.Position.Z) is { } here ? here.WindSpeed : 0;
+            m.WindSpeed = world.WeatherAt(default, m.Position)?.WindSpeed ?? 0;
             (m.Wind, m.WindRated) = (piece is null ? NpcWind(world, b) : PieceWind(world, piece), m.Data.PowerOutput);
         }
 
@@ -1063,7 +1064,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     static float WindAt(World world, (float Min, float Max)? rotor, Vector3 at)
     {
-        var here = world.Weather?.At(at.X, at.Z);
+        var here = world.WeatherAt(default, at);
         return rotor is { } r && here is { } w ? RotorSpec.WindShare(w.WindSpeed, r.Min, r.Max) : 0;
     }
 
@@ -1160,7 +1161,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     float WindShare(World world, Machine m)
     {
-        m.WindSpeed = RegisteredSite(world, m) is { } site && world.Weather?.At(site.Position.X, site.Position.Z) is { } here ? here.WindSpeed : 0;
+        m.WindSpeed = RegisteredSite(world, m) is { } site && world.WeatherAt(site.Face, site.Position) is { } here ? here.WindSpeed : 0;
         return m.WindRotor is { } rotor ? RotorSpec.WindShare(m.WindSpeed, rotor.Min, rotor.Max) : 0;
     }
 

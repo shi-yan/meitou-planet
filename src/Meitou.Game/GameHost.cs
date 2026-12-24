@@ -457,6 +457,16 @@ sealed partial class GameHost(
     /// The world of a session that has one; null on a replica. For the host's own bookkeeping (the profiler, the logs) that a replica simply lacks.
     /// </summary>
     internal World? LocalWorld => (Session as WorldSession)?.World;
+
+    /// <summary>
+    /// Only the home chart has the installed biome, weather and node maps.
+    /// </summary>
+    internal bool OnHomeChart => Session is not WorldSession local || local.ViewFace == Data.World.PlanetFace.PositiveY;
+
+    /// <summary>
+    /// Weather at the visible chart. The home scheduler remains active while looking elsewhere.
+    /// </summary>
+    internal WorldWeather? ViewWeather => OnHomeChart ? ActiveWeather : null;
     /// <summary>
     /// The action log the session's worlds follow characters with (log_actions.txt; <c>--action-log</c>, F10 "Action log").
     /// </summary>

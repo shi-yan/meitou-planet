@@ -140,7 +140,7 @@ sealed class GameSound(GameHost host)
         Audio.SetListener(ears, front, up);
         host.Player.Voice.Update(Audio, ears, front, up, target, eye, host.Config, host.Input.PushToTalkHeld());
         Audio.SetPaused(host.Session.Simulation.IsPaused);
-        var weather = host.ActiveWeather;
+        var weather = host.ViewWeather;
         var clock = host.Session.Clock;
         Audio.Ambience.FixDelayedSuffix = host.Config.FixAmbienceSuffix;
         Audio.Ambience.FixWindStop = host.Config.FixWindStop;

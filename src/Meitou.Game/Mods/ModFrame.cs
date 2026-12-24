@@ -202,7 +202,7 @@ public sealed partial class ModFrame
     /// <summary>
     /// The active weather state at the camera (rain, wind, dust, strength); <see cref="Data.World.WeatherState.Clear"/> before weather starts.
     /// </summary>
-    public Data.World.WeatherState Weather => _host.ActiveWeather?.State ?? Data.World.WeatherState.Clear;
+    public Data.World.WeatherState Weather => _host.ViewWeather?.State ?? Data.World.WeatherState.Clear;
 
     /// <summary>
     /// Current terrain/surface rain wetness in [0, 1] (0 when dry or headless).
@@ -212,7 +212,7 @@ public sealed partial class ModFrame
     /// <summary>
     /// The weather/biome region name at world point <paramref name="position"/> (X/Z); null when outside known regions or before weather loads.
     /// </summary>
-    public string? RegionNameAt(Vector3 position) => _host.ActiveWeather?.World.RegionAt(position.X, position.Z)?.Def.Name;
+    public string? RegionNameAt(Vector3 position) => _host.ViewWeather?.World.RegionAt(position.X, position.Z)?.Def.Name;
 
     /// <summary>
     /// Whether world point <paramref name="position"/> sits inside a loaded building interior: <see cref="InteriorAt"/> is not null.

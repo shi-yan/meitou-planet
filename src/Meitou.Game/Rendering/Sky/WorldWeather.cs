@@ -229,7 +229,7 @@ public sealed class WorldWeather
         }
         worldState.Last = now;
         var state = World.Update(eye, now, times, sunHeight);
-        LogChange(state);
+        if (World.CameraOnMap) LogChange(state);
         return state;
     }
 
@@ -296,7 +296,12 @@ public sealed class WorldWeather
     /// <summary>
     /// The weather region the camera is in (the scheduler's, else by the last eye).
     /// </summary>
-    WeatherRegion? Here => World.CameraRegion ?? (_worldState.Eye is { } e ? World.RegionAt(e.X, e.Z) : null);
+    WeatherRegion? Here => World.CameraOnMap ? World.CameraRegion ?? RegionAtEye() : null;
+
+    /// <summary>
+    /// Resolve the last eye before the first camera region has been published.
+    /// </summary>
+    WeatherRegion? RegionAtEye() => _worldState.Eye is { } e ? World.RegionAt(e.X, e.Z) : null;
 
     /// <summary>
     /// The Tab panel's weather list: the weathers of the camera region's season, in its order (empty before the first frame).
@@ -350,7 +355,7 @@ public sealed class WorldWeather
     public Meitou.Data.Particles.WeatherEffectInput EffectInput()
     {
         var s = State;
-        if (_database is null) return Data.Particles.WeatherEffectInput.None;
+        if (!World.CameraOnMap || _database is null) return Data.Particles.WeatherEffectInput.None;
         // TODO(effects): the game gives each group the weather's effect strength (WeatherDef.EffectStrength); the groups take the strength s, as the
         // forced adapter did.
         return new Meitou.Data.Particles.WeatherEffectInput
@@ -368,7 +373,7 @@ public sealed class WorldWeather
     {
         if (World.ForcedWeather is not null) return EffectInput();
         var s = State;
-        if (_database is null) return Data.Particles.WeatherEffectInput.None;
+        if (!World.CameraOnMap || _database is null) return Data.Particles.WeatherEffectInput.None;
         if (!_cameraEffectLists.TryGetValue(s.Weather, out var list))
             _cameraEffectLists[s.Weather] = list = [.. EffectsOf(s.Weather, s.Effects).Where(e => e.Effect.IsCameraCentric)];
         return new Meitou.Data.Particles.WeatherEffectInput
@@ -386,7 +391,7 @@ public sealed class WorldWeather
     {
         var (nearbyDistances, nearbyInputs) = (_worldState.NearbyDistances, _worldState.NearbyInputs);
         nearbyInputs.Clear();
-        if (World.ForcedWeather is not null || _database is null) return nearbyInputs;
+        if (!World.CameraOnMap || World.ForcedWeather is not null || _database is null) return nearbyInputs;
 
         nearbyDistances.Clear();
         if (World.CameraRegion is { } camRegion) nearbyDistances[camRegion] = 0;

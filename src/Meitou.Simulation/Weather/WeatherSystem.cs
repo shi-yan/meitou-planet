@@ -101,7 +101,7 @@ public sealed class WeatherSystem(GameConstants constants) : ITickSystem
         for (int i = (int)(world.Tick % EveryTicks); i < table.HighWater; i += EveryTicks)
         {
             Bodies.HealthObservers.Before(world, i);
-            Update(world, source, zones, i, dt);
+            Update(world, zones, i, dt);
             Bodies.HealthObservers.After(world, i, Bodies.HealthChangeKind.Environment);
         }
     }
@@ -109,7 +109,7 @@ public sealed class WeatherSystem(GameConstants constants) : ITickSystem
     /// <summary>
     /// One character's weather update over <paramref name="dt"/> seconds: acid underfoot, the local effects, then the region's weather.
     /// </summary>
-    void Update(World world, IWeatherSource source, IReadOnlyList<WeatherAffectZone> zones, int i, float dt)
+    void Update(World world, IReadOnlyList<WeatherAffectZone> zones, int i, float dt)
     {
         var table = world.Characters;
         var next = table.Next;
@@ -126,7 +126,7 @@ public sealed class WeatherSystem(GameConstants constants) : ITickSystem
         medical.ClearDust();
 
         var at = next[i].Position;
-        if (source.At(at.X, at.Z) is not { } here) return;
+        if (world.WeatherAt(next[i].Surface.Face, at) is not { } here) return;
 
         bool outdoors = world.Sight.Outdoors(i);
 

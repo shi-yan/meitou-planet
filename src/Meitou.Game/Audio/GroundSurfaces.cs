@@ -167,11 +167,18 @@ public sealed class GroundSurfaces
     public const int NoMap = 99;
 
     /// <summary>
+    /// A host with multiple charts supplies the visible map's availability. Standalone readers use the installation.
+    /// </summary>
+    internal Func<bool>? OnHomeChart { get; init; }
+
+    /// <summary>
     /// The overlay channel at a world point (<c>FUN_140a16c90</c>): 4 road (A above <see cref="Threshold"/>), 3 dirt (B), 2 grass (G, or R), else 0;
     /// the index into a biome's five ground types and its ground-effect slots. -1 while the maps load, <see cref="NoMap"/> when one cannot be read.
     /// </summary>
     public int ChannelAt(float x, float z)
     {
+        if (OnHomeChart?.Invoke() == false) return NoMap;
+
         _biomeMap ??= Task.Run(() => TryLoad(() => FoliageBiomeMap.Open(_install)));
         var tile = TileAt(x, z, out int tx, out int tz);
         if (!tile.Pixels.IsCompleted || !_biomeMap.IsCompleted) return -1;
@@ -225,6 +232,8 @@ public sealed class GroundSurfaces
     /// </summary>
     public uint? BiomeAt(float x, float z)
     {
+        if (OnHomeChart?.Invoke() == false) return null;
+
         _biomeMap ??= Task.Run(() => TryLoad(() => FoliageBiomeMap.Open(_install)));
         return _biomeMap.IsCompletedSuccessfully && _biomeMap.Result is { } map ? BiomeColour(map, x, z) : null;
     }

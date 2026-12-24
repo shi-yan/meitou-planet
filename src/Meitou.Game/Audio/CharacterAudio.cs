@@ -67,7 +67,8 @@ sealed class CharacterAudio(GameHost host)
     /// <summary>
     /// The biome and ground lookups the sounds use, shared with the ground effects.
     /// </summary>
-    internal GroundSurfaces GroundSurfacesOf(GameDatabase db) => _groundSurfaces ??= new GroundSurfaces(host.Install, db);
+    internal GroundSurfaces GroundSurfacesOf(GameDatabase db) =>
+        _groundSurfaces ??= new GroundSurfaces(host.Install, db) { OnHomeChart = () => host.OnHomeChart };
 
     /// <summary>
     /// The animation sound events, shared with the ground effects.
@@ -220,7 +221,7 @@ sealed class CharacterAudio(GameHost host)
     void CreateSounds(AudioSystem sound, GameDatabase db, AnimationLibrary library)
     {
         _animationSounds ??= AnimationSoundEvents.FromDatabase(db);
-        _groundSurfaces ??= new GroundSurfaces(host.Install, db);
+        var ground = GroundSurfacesOf(db);
         var events = new AnimationSoundEvent[]?[library.Definitions.Count];
         for (int i = 0; i < events.Length; i++) events[i] = _animationSounds.Of(library.Definitions[i].Id);
         _definitionEvents = events;
@@ -238,7 +239,7 @@ sealed class CharacterAudio(GameHost host)
         _definitionWeapons = weapons;
         _definitionLoops = [.. library.Definitions.Select(d => d.Loop)];
         _workEvents.Clear();
-        Sounds = new CharacterSounds(sound.Player, _groundSurfaces) { Floor = FloorSurface, Puddle = host.Splashes.InPuddle };
+        Sounds = new CharacterSounds(sound.Player, ground) { Floor = FloorSurface, Puddle = host.Splashes.InPuddle };
         _shots = new ShotSoundPlayer(host.Install, db, sound.Player, host.Modding?.Mods?.ShotSounds,
             () => _modPosts ??= new ModSoundPosts(sound.Player));
         _fedBodies = new FedBodySounds(sound.Player);

@@ -35,12 +35,12 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.InventoryWindows.SplitStacks = host.Config.SplitStacks;
 
         // The region (BIOME_GROUP) under a point, for the biome banner.
-        ui.BiomeBanner.RegionAt = (x, z) => host.ActiveWeather?.World.RegionAt(x, z).Def is { } def ? (def.StringId, def.Name) : null;
+        ui.BiomeBanner.RegionAt = (x, z) => host.ViewWeather?.World.RegionAt(x, z).Def is { } def ? (def.StringId, def.Name) : null;
         ui.Build.BuildHost = host.BuildingSync.MakeBuildServices();
         ui.SquadWindows.SquadLimits = () => host.PopData?.Bodies;
         ui.ModExtensions = () => host.Modding.WorldExtensions;
         ui.GameDb = () => host.Scene.Database;
-        ui.Furniture.Rocks = () => host.PopData?.ResourceNodes;
+        ui.Furniture.Rocks = () => host.OnHomeChart ? host.PopData?.ResourceNodes : null;
         ui.Frontend.RequestStartPreview = (record, kit, seed, yaw, w, h) => host.CustomStartPreview.Request(record, kit, seed, yaw, w, h);
 
         ConnectFactions(ui);
