@@ -87,27 +87,35 @@ public static class SaveNavSeed
         {
             if (site.Face != default) continue;
 
-            var build = BuildDataOf(data.Db, site.Record, buildCache);
-            if (build is null || build.PathMode == 0 || !site.Complete && build.BuildThreshold != 0) continue;
-
-            bool contained = site.Parent is not null && !site.Outside;
-            placements[site.Id] = new BuildingPlacement(
-                WorldLayout.ZoneOf(site.Position.X, site.Position.Z),
-                site.Id,
-                site.Record,
-                site.Position,
-                site.Rotation,
-                null,
-                site.Position.Y)
-            {
-                Key = site.Id,
-                Contained = contained,
-                OutsideWhenUncovered = contained,
-                ContainerId = site.Parent,
-                OwnFloor = site.Parent is not null ? site.Floor : null,
-                PlayerOwned = true,
-            };
+            if (PlayerPlacement(data.Db, site, buildCache) is { } placement) placements[site.Id] = placement;
         }
+    }
+
+    /// <summary>
+    /// Shared membership and placement for save seeding and live planetary construction.
+    /// </summary>
+    internal static BuildingPlacement? PlayerPlacement(GameDatabase db, BuildSite site, Dictionary<string, BuildingBuildData?> buildCache)
+    {
+        var build = BuildDataOf(db, site.Record, buildCache);
+        if (build is null || build.PathMode == 0 || !site.Complete && build.BuildThreshold != 0) return null;
+
+        bool contained = site.Parent is not null && !site.Outside;
+        return new BuildingPlacement(
+            WorldLayout.ZoneOf(site.Position.X, site.Position.Z),
+            site.Id,
+            site.Record,
+            site.Position,
+            site.Rotation,
+            null,
+            site.Position.Y)
+        {
+            Key = site.Id,
+            Contained = contained,
+            OutsideWhenUncovered = contained,
+            ContainerId = site.Parent,
+            OwnFloor = site.Parent is not null ? site.Floor : null,
+            PlayerOwned = true,
+        };
     }
 
     #endregion

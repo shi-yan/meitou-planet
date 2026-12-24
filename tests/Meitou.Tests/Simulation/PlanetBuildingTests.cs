@@ -2,6 +2,8 @@ using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Game.Host;
 using Meitou.Simulation;
+using Meitou.Simulation.Combat;
+using Meitou.Simulation.Construction;
 using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Planet;
 using Meitou.Tests.Navigation;
@@ -20,6 +22,109 @@ public class PlanetBuildingTests
     /// The Hub and the ocean at the same map coordinates.
     /// </summary>
     static readonly SurfacePosition Hub = new(PlanetFace.PositiveY, -51290, 2625, 1566);
+
+    /// <summary>
+    /// A player Storm House near the Mars canyon, away from zone edges.
+    /// </summary>
+    internal static BuildSite House(PlanetTerrain terrain)
+    {
+        var point = new SurfacePosition(PlanetFace.PositiveX, -79884, 57024);
+        return new BuildSite
+        {
+            Id = "mars-house",
+            Face = point.Face,
+            Record = "3384-TwoStorey.mod",
+            Position = new((float)point.X, (float)terrain.Ground(point), (float)point.Z),
+            Complete = true,
+            Materials = []
+        };
+    }
+
+    /// <summary>
+    /// Load only the chart with the new house. Its door follows the host table and its geometry disappears on dismantling.
+    /// </summary>
+    [Fact]
+    public async Task Mars_house_has_a_wall_door_and_upper_floor()
+    {
+        var install = InstallData.Install;
+        Assert.SkipWhen(install is null, "Kenshi install not found.");
+        var path = Environment.GetEnvironmentVariable("MEITOU_MARS");
+        Assert.SkipWhen(!File.Exists(path), "Set MEITOU_MARS to the second heightmap.");
+        using var home = TerrainHeightmap.OpenBase(TerrainHeightmap.PathOf(install!));
+        using var mars = TerrainHeightmap.OpenUnrepaired(path!);
+        var terrain = new PlanetTerrain(home, mars);
+        using var nav = new NavSystem(install!, InstallData.BaseGame!, new(), (x, z) => home.HeightAt(x, z));
+        using var world = new PlanetWorldSource(terrain, nav).Create(new());
+        var house = House(terrain);
+        var at = new SurfacePosition(house.Face, house.Position.X, house.Position.Z, house.Position.Y);
+        var navigation = world.Planet!.Navigation;
+        world.Characters.Spawn(new CharacterHot { Surface = at }, new CharacterCold(), 0);
+        world.Buildings.Add(house);
+        world.RunTicks(1);
+
+        var walk = navigation.Mesh(at)!.Walk;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        while (walk.AwaitsMesh(house.Position.X, house.Position.Z))
+        {
+            await Task.Delay(20, timeout.Token);
+            world.RunTicks(1);
+        }
+
+        Assert.Empty(nav.Walkability.World.Zones);
+        var mesh = walk.World.Find(at.Zone.Local)!;
+        CheckWall(mesh, walk, navigation, house.Face, PlanetFace.NegativeX);
+        CheckDoor(nav, navigation, house);
+        var floor = RaisedFloor(mesh, terrain, navigation, house.Face);
+        Assert.True(floor.Height > house.Position.Y + 40);
+        Assert.Same(walk, SiteReach.Floors(world, house));
+
+        Dismantle(world, navigation, house, terrain, floor);
+    }
+
+    /// <summary>
+    /// The next tick must discard both the mesh and the gathered collision triangles.
+    /// </summary>
+    static void Dismantle(Meitou.Simulation.World world, PlanetNavigation navigation, BuildSite house, PlanetTerrain terrain, SurfacePosition floor)
+    {
+        var geometry = navigation.Buildings(house.Face)!;
+        var above = house.Position + Vector3.UnitY * 100;
+        var down = -Vector3.UnitY * 100;
+        Assert.InRange(SolidHits.BuildingHit(geometry, above, down, out bool ready, includeFeatures: false), 0, 0.55f);
+        Assert.True(ready);
+
+        world.Buildings.Remove(house);
+        world.RunTicks(1);
+        Assert.Null(navigation.Mesh(floor));
+        Assert.Equal(-1, SolidHits.BuildingHit(geometry, above, down, out ready, includeFeatures: false));
+        Assert.True(ready);
+        Assert.Equal(Passage.Clear, navigation.Sweep(floor, floor, 4, out double ground));
+        Assert.Equal(terrain.TravelHeight(floor), ground);
+    }
+
+    /// <summary>
+    /// A sweep across the door leaf follows the live door state without a rebuild. Ragdolls collide with the frame and skip the leaf.
+    /// </summary>
+    static void CheckDoor(NavSystem nav, PlanetNavigation navigation, BuildSite house)
+    {
+        var door = nav.Walkability.DoorGeometry!.Spot(house.Record, 0)!.Value;
+        var centre = house.Position + door.Centre;
+        var across = door.Normal * 8;
+        var a = centre - across;
+        var b = centre + across;
+        var start = new SurfacePosition(house.Face, a.X, a.Z, centre.Y - door.HalfHeight);
+        var end = start with { X = b.X, Z = b.Z };
+        Assert.Equal(Passage.Clear, navigation.Sweep(start, end, 4));
+
+        nav.Doors.Close(house.Id);
+        Assert.Equal(Passage.Blocked, navigation.Sweep(start, end, 4));
+        var geometry = navigation.Buildings(house.Face)!;
+        Assert.Equal(-1, SolidHits.BuildingHit(geometry, a, b - a, out bool ready, includeFeatures: false));
+        Assert.True(ready);
+
+        nav.Doors.Open(house.Id);
+        Assert.Equal(Passage.Clear, navigation.Sweep(start, end, 4));
+    }
 
     /// <summary>
     /// Request from the world, await the service's notification without requesting the tile from the test, then move on a real raised floor.
@@ -75,14 +180,14 @@ public class PlanetBuildingTests
     /// <summary>
     /// Choose a kept building polygon with room for a step, well clear of the heightmap.
     /// </summary>
-    static SurfacePosition RaisedFloor(ZoneNavMesh mesh, PlanetTerrain terrain, PlanetNavigation navigation)
+    static SurfacePosition RaisedFloor(ZoneNavMesh mesh, PlanetTerrain terrain, PlanetNavigation navigation, PlanetFace face = PlanetFace.PositiveY)
     {
         for (int i = 0; i < mesh.PolygonCount; i++)
         {
             if (!mesh.Kept[i] || !(mesh.BuildingOf?[i] >= 0 || i >= mesh.InteriorStart)) continue;
 
             var p = mesh.Centre(i);
-            var start = new SurfacePosition(Hub.Face, p.X, p.Z, p.Y);
+            var start = new SurfacePosition(face, p.X, p.Z, p.Y);
             if (start.Height < terrain.TravelHeight(start) + 20) continue;
             if (navigation.Sweep(start, start with { X = start.X + 1 }, 4, out var y) == Passage.Clear && Math.Abs(y - p.Y) < 5)
                 return start;
@@ -110,7 +215,8 @@ public class PlanetBuildingTests
     /// <summary>
     /// A swept body hits a building wall where its counterpart on the other chart walks freely.
     /// </summary>
-    static void CheckWall(ZoneNavMesh mesh, NavmeshWalkability walk, PlanetNavigation navigation)
+    static void CheckWall(ZoneNavMesh mesh, NavmeshWalkability walk, PlanetNavigation navigation,
+        PlanetFace face = PlanetFace.PositiveY, PlanetFace ocean = PlanetFace.PositiveX)
     {
         var delta = new Vector2(12, 0);
         for (int i = 0; i < mesh.PolygonCount; i++)
@@ -120,11 +226,11 @@ public class PlanetBuildingTests
             var p = mesh.Centre(i);
             if (walk.Slide(p, delta, 4).Length() >= 10) continue;
 
-            var start = new SurfacePosition(Hub.Face, p.X, p.Z, p.Y);
+            var start = new SurfacePosition(face, p.X, p.Z, p.Y);
             if (navigation.Sweep(start, start, 4) != Passage.Clear) continue;
             var end = start with { X = start.X + delta.X };
             Assert.Equal(Passage.Blocked, navigation.Sweep(start, end, 4));
-            Assert.Equal(Passage.Clear, navigation.Sweep(start with { Face = PlanetFace.PositiveX }, end with { Face = PlanetFace.PositiveX }, 4));
+            Assert.Equal(Passage.Clear, navigation.Sweep(start with { Face = ocean }, end with { Face = ocean }, 4));
             return;
         }
 

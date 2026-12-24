@@ -94,7 +94,7 @@ internal sealed partial class ZoneGeometryGatherer
     bool TerrainOrFloor0Below(ZoneGeometry g, Vector3 from, out float y)
     {
         bool floor = HighestBelow(g, g.Floor0Ranges, from, out y);
-        float terrain = _map.HeightAt(from.X, from.Z);
+        float terrain = TerrainHeight(from.X, from.Z);
         if (terrain > from.Y || floor && y >= terrain) return floor;
 
         y = terrain;
@@ -207,7 +207,7 @@ internal sealed partial class ZoneGeometryGatherer
                 continue;
             }
 
-            float y = noHeight ? (hit ? top : Math.Max(_map.HeightAt(s.X, s.Z), water)) : s.Y;
+            float y = noHeight ? (hit ? top : Math.Max(TerrainHeight(s.X, s.Z), water)) : s.Y;
             g.Seeds.Add(new Vector3(s.X, y, s.Z));
         }
 
@@ -229,7 +229,7 @@ internal sealed partial class ZoneGeometryGatherer
                 float z = g.ZoneMin.Y + WorldLayout.ZoneSize * (2 * j + 1) / 6f;
                 if (hitsBuilding(x, z, out _)) continue;
 
-                g.Seeds.Add(new Vector3(x, Math.Max(_map.HeightAt(x, z), water), z));
+                g.Seeds.Add(new Vector3(x, Math.Max(TerrainHeight(x, z), water), z));
             }
         }
     }
@@ -293,7 +293,7 @@ internal sealed partial class ZoneGeometryGatherer
             var clamped = Vector2.Clamp(new Vector2(at.X, at.Z), g.ZoneMin, g.ZoneMax);
             if (hits(clamped.X, clamped.Y, out _)) continue;
 
-            g.Seeds.Add(new Vector3(clamped.X, Math.Max(_map.HeightAt(clamped.X, clamped.Y), water), clamped.Y));
+            g.Seeds.Add(new Vector3(clamped.X, Math.Max(TerrainHeight(clamped.X, clamped.Y), water), clamped.Y));
             g.Stats.WallSeeds++;
         }
     }

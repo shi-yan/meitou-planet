@@ -40,7 +40,7 @@ public sealed partial class NavmeshWalkability : IWalkability
     /// <summary>
     /// A tick-local reader with independent mesh publication and the same door state as the building service.
     /// </summary>
-    internal NavmeshWalkability(NavmeshWalkability source) : this(source._ground)
+    internal NavmeshWalkability(NavmeshWalkability source, Func<float, float, float>? ground = null) : this(ground ?? source._ground)
     {
         Doors = source.Doors;
         DoorGeometry = source.DoorGeometry;

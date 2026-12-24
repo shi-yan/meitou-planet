@@ -484,7 +484,7 @@ internal sealed class NavMeshService : IDisposable
         Enter(zone, NavBuildStep.Reading);
         uint hash = gatherer.BuildingHash(zone);
         bool fresh = _fresh.TryRemove(zone, out _);
-        var cached = fresh ? null : Cache.TryLoad(zone.X, zone.Y, hash, settingsHash);
+        var cached = fresh || _runtime?.Chart is not null ? null : Cache.TryLoad(zone.X, zone.Y, hash, settingsHash);
         if (cached is not null) return (cached, NavMeshOrigin.Cache);
 
         Enter(zone, NavBuildStep.Gathering);
@@ -492,6 +492,8 @@ internal sealed class NavMeshService : IDisposable
 
         Enter(zone, NavBuildStep.Building);
         var mesh = BuildMesh(gatherer, geometry, zone);
+
+        if (_runtime?.Chart is not null) return (mesh, NavMeshOrigin.Built);
 
         Enter(zone, NavBuildStep.Saving);
         try

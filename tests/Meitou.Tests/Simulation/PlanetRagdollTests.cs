@@ -6,7 +6,9 @@ using Meitou.Data.Ogre;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Carrying;
+using Meitou.Simulation.Construction;
 using Meitou.Simulation.Movement;
+using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Ragdolls;
 using SimWorld = Meitou.Simulation.World;
@@ -166,5 +168,71 @@ public class PlanetRagdollTests
             var root = world.Characters.Previous[id.Slot].Surface;
             Assert.InRange(root.Height - terrain.Ground(root), -2, 6);
         }
+    }
+
+    /// <summary>
+    /// Both physics paths use the player house even before a navmesh is ready.
+    /// </summary>
+    [Theory, Slow]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Mars_house_supports_falls_and_stops_throws_at_the_wall(bool proxy, bool throwing)
+    {
+        var install = GameInstall.Locate();
+        Assert.SkipWhen(install is null, "No Kenshi install configured.");
+        var path = Environment.GetEnvironmentVariable("MEITOU_MARS");
+        Assert.SkipWhen(!File.Exists(path), "Set MEITOU_MARS to the second heightmap.");
+        using var home = TerrainHeightmap.OpenBase(TerrainHeightmap.PathOf(install!));
+        using var mars = TerrainHeightmap.OpenUnrepaired(path!);
+        var terrain = new PlanetTerrain(home, mars);
+        using var nav = new NavSystem(install!, InstallData.BaseGame!, new(), (x, z) => home.HeightAt(x, z));
+        using var world = Start(proxy, terrain, out var system);
+        using var physics = system;
+        world.Planet!.Navigation.AttachKenshi(nav);
+
+        var house = PlanetBuildingTests.House(terrain);
+        world.Buildings.Add(house);
+        if (throwing) ThrowAtEntrance(world, nav, house);
+        else FallOnHouse(world, physics, house);
+    }
+
+    /// <summary>
+    /// A body falling on the centre settles above the lower room.
+    /// </summary>
+    static void FallOnHouse(SimWorld world, RagdollSystem physics, BuildSite house)
+    {
+        var at = new SurfacePosition(house.Face, house.Position.X, house.Position.Z, house.Position.Y + 90);
+        var id = Member(world, 0, at);
+        Member(world, 1, at with { Face = PlanetFace.NegativeX }, down: false);
+        world.RunTicks(300);
+
+        Assert.True(physics.WasWhole(id));
+        var root = world.Characters.Previous[id.Slot].Surface;
+        Assert.InRange(root.Height - house.Position.Y, 45, 85);
+    }
+
+    /// <summary>
+    /// Parallel throws at the doorway and the adjacent wall. The leaf blocks walkers only.
+    /// </summary>
+    static void ThrowAtEntrance(SimWorld world, NavSystem nav, BuildSite house)
+    {
+        var door = nav.Walkability.DoorGeometry!.Spot(house.Record, 0)!.Value;
+        var centre = house.Position + door.Centre;
+        var inward = Vector3.Dot(door.Centre, door.Normal) > 0 ? -door.Normal : door.Normal;
+        var side = Vector3.Cross(Vector3.UnitY, inward);
+        var start = centre - inward * 12 - Vector3.UnitY * 6;
+        var beside = start + side * (door.HalfWidth + 10);
+        var through = Member(world, 0, new(house.Face, start.X, start.Z, start.Y));
+        var blocked = Member(world, 1, new(house.Face, beside.X, beside.Z, beside.Y));
+        var table = world.Characters;
+        table.Cold(through.Slot)!.Launch = inward * 100;
+        table.Cold(blocked.Slot)!.Launch = inward * 100;
+        nav.Doors.Close(house.Id);
+        world.RunTicks(9);
+
+        Assert.True(Vector3.Dot(table.Previous[through.Slot].Position - centre, inward) > 4);
+        Assert.True(Vector3.Dot(table.Previous[blocked.Slot].Position - centre, inward) < 0);
     }
 }

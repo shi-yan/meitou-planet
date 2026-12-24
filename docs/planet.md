@@ -110,6 +110,17 @@ Kenshi levels. A `WorldSession` constructed with `PlanetWorldSource` streams the
 keeps its elevated building floor. A wall blocks a sweep on +Y and leaves the same X/Z on +X clear.
 Releasing the home zone unloads its mesh while the ocean actor remains.
 
+**Verified** by PlanetBuildingTests and PlanetRagdollTests with `MEITOU_MARS`. A player Storm House
+on +X blocks a wall crossing and supports walking on its upper floor. The host door table blocks
+and reopens the entrance. Articulated bodies and server proxies land on the upper floor.
+Parallel throws pass through the closed door leaf and stop at the adjacent wall in both physics
+paths. Dismantling removes the mesh and collision triangles on the next tick.
+
+**Observed** in the simulation. With navigation attached, each non-home chart streams meshes near
+actors for zones reached by player placements. The builder uses that chart's terrain and edits,
+without home seeds, foliage, map features or disk meshes. Placement changes invalidate affected
+zones. Physics reads the same placements independently of mesh build completion and camera selection.
+
 **Observed** in the engine. Give `PlanetWorldSource` a `PlanetTerrain` with Kenshi on +Y and a dedicated
 `NavSystem` for that install. Dispose the session before the service and maps. Only one world may tick
 against a source at a time. The home mesh covers the original map outside the 2,304-unit coastal taper.

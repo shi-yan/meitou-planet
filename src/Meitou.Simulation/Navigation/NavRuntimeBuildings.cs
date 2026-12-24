@@ -11,6 +11,11 @@ namespace Meitou.Simulation.Navigation;
 public sealed class NavRuntimeBuildings
 {
     /// <summary>
+    /// Non-home workers sample their own copy of the chart cache and never share disk tiles with the original level.
+    /// </summary>
+    internal (PlanetTerrain Terrain, PlanetFace Face)? Chart { get; init; }
+
+    /// <summary>
     /// How far (units) a building reaches past its zone box in the gatherer (<c>BuildingReach</c>) plus the gather margin: the zones a placement
     /// can shape.
     /// </summary>

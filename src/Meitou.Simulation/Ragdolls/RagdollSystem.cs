@@ -698,7 +698,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     {
         _animations ??= world.Systems.OfType<IAnimationSource>().FirstOrDefault();
         var table = world.Characters;
-        _charts ??= new RagdollCharts(_environment ?? new WalkabilityEnvironment(world.Walkability), world.Planet?.Terrain);
+        _charts ??= new RagdollCharts(_environment ?? new WalkabilityEnvironment(world.Walkability), world.Planet);
         if (world.Settings.Server is { RootProxy: true }) _proxies ??= new RootProxies(ProxyStartOf);
         float dt = world.TickSeconds, stepDt = RagdollPhysics.StepOf(dt, world.PhysicsSpeed);   // the timers run in game time, the physics in real time
         long tick = world.Tick;

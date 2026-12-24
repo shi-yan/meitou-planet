@@ -6,9 +6,10 @@ using static Meitou.Simulation.Planet.PlanetNavigation;
 namespace Meitou.Simulation.Planet;
 
 /// <summary>
-/// Streams Kenshi level geometry on the home face. The host owns the dedicated NavSystem and disposes it after the world.
+/// Tick-local navigation for one chart, covering either the original level or the zones reached by player sites.
 /// </summary>
-internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
+internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildings runtime, PlanetFace face, bool hostStreams,
+    IReadOnlySet<ZoneCoordinate>? coverage = null)
 {
     /// <summary>
     /// The original level placements are in this chart only.
@@ -23,7 +24,7 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
     /// <summary>
     /// The mesh snapshot used for every actor throughout this tick.
     /// </summary>
-    readonly NavmeshWalkability _walk = new(service.Walkability);
+    internal NavmeshWalkability Walk { get; } = new(service.Walkability);
 
     /// <summary>
     /// Zones requested by at least one active actor.
@@ -42,14 +43,30 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
         p.Face == Home && Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) <= WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
 
     /// <summary>
+    /// Unqualified level data ends at the taper. Runtime-only charts build over the tapered ground itself.
+    /// </summary>
+    internal bool Contains(SurfacePosition p) => coverage is null ? Covers(p) : p.Face == face && coverage.Contains(p.Zone.Local);
+
+    /// <summary>
+    /// Forget stale requests as well as their published polygons.
+    /// </summary>
+    internal void Invalidate(IReadOnlyCollection<ZoneCoordinate> zones)
+    {
+        if (zones.Count == 0) return;
+
+        service.Unload(zones);
+        foreach (var zone in zones) _requests.Remove(zone);
+    }
+
+    /// <summary>
     /// Collect all users before evicting anything. Never let a pending tile answer through the open-ground fallback.
     /// </summary>
     internal void Stream(World world, PlanetSpace space)
     {
         if (!hostStreams) RequestTiles(world, space);
 
-        _walk.SetWorld(service.Walkability.World);
-        _walk.TickStarts(world.Tick, world.TickSeconds);
+        Walk.SetWorld(service.Walkability.World);
+        Walk.TickStarts(world.Tick, world.TickSeconds);
     }
 
     /// <summary>
@@ -60,22 +77,21 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
         _wanted.Clear();
         foreach (ref readonly var actor in world.Characters.Next)
         {
-            if (!actor.Alive || actor.Surface.Face != Home) continue;
+            if (!actor.Alive || actor.Surface.Face != face) continue;
             if (space.LoadedZones is { } loaded && !loaded.Contains(actor.Surface.Zone)) continue;
 
             Include(actor.Surface, space.LoadedZones);
         }
 
-        var patches = space.Terrain.Patches(Home);
-        bool changed = !ReferenceEquals(service.Runtime.Terrain.Current, patches);
+        var patches = space.Terrain.Patches(face);
+        bool changed = !ReferenceEquals(runtime.Terrain.Current, patches);
         var dropped = _requests.Keys.Where(z => changed || !_wanted.Contains(z)).ToArray();
-        if (dropped.Length > 0) service.UnloadZones(dropped);
-        foreach (var zone in dropped) _requests.Remove(zone);
-        if (changed) service.Runtime.Terrain.Publish(patches);
+        Invalidate(dropped);
+        if (changed) runtime.Terrain.Publish(patches);
 
         foreach (var zone in _wanted)
         {
-            if (!_requests.TryGetValue(zone, out var task) || task.IsCanceled) _requests[zone] = service.LoadZone(zone);
+            if (!_requests.TryGetValue(zone, out var task) || task.IsCanceled) _requests[zone] = service.Request(zone);
             else if (task.IsFaulted) task.GetAwaiter().GetResult();
         }
     }
@@ -85,10 +101,10 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
     /// </summary>
     internal void Release()
     {
-        if (_requests.Count > 0) service.UnloadZones(_requests.Keys.ToArray());
+        if (_requests.Count > 0) service.Unload(_requests.Keys.ToArray());
 
         _requests.Clear();
-        _walk.SetWorld(NavWorld.Empty);
+        Walk.SetWorld(NavWorld.Empty);
     }
 
     /// <summary>
@@ -97,7 +113,7 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
     void Include(SurfacePosition p, IReadOnlySet<PlanetZone>? loaded)
     {
         const int edge = WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
-        if (Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) > edge + Reach) return;
+        if (coverage is null && Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) > edge + Reach) return;
 
         var first = WorldLayout.ZoneOf(p.X - Reach, p.Z - Reach);
         var last = WorldLayout.ZoneOf(p.X + Reach, p.Z + Reach);
@@ -105,7 +121,8 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
         for (int z = first.Y; z <= last.Y; z++)
         {
             var zone = new ZoneCoordinate(x, z);
-            if (loaded is null || loaded.Contains(new(Home, zone))) _wanted.Add(zone);
+            if (coverage is not null && !coverage.Contains(zone)) continue;
+            if (loaded is null || loaded.Contains(new(face, zone))) _wanted.Add(zone);
         }
     }
 
@@ -117,12 +134,12 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
         height = from.Height;
         var a = Local(from);
         var b = Local(to);
-        if (_walk.AwaitsMesh(a.X, a.Z) || _walk.AwaitsMesh(b.X, b.Z)) return Passage.Pending;
-        if (!_walk.TryStand(a.X, a.Z, a.Y, out a.Y) || !_walk.TryStand(b.X, b.Z, a.Y, out b.Y)) return Passage.Blocked;
+        if (Walk.AwaitsMesh(a.X, a.Z) || Walk.AwaitsMesh(b.X, b.Z)) return Passage.Pending;
+        if (!Walk.TryStand(a.X, a.Z, a.Y, out a.Y) || !Walk.TryStand(b.X, b.Z, a.Y, out b.Y)) return Passage.Blocked;
 
         var delta = new Vector2(b.X - a.X, b.Z - a.Z);
-        if (Vector2.DistanceSquared(_walk.Slide(a, delta, (float)radius), delta) > 1e-8f) return Passage.Blocked;
-        if (!_walk.LineOfSight(a, b)) return Passage.Blocked;
+        if (Vector2.DistanceSquared(Walk.Slide(a, delta, (float)radius), delta) > 1e-8f) return Passage.Blocked;
+        if (!Walk.LineOfSight(a, b)) return Passage.Blocked;
 
         height = b.Y;
         return Passage.Clear;
@@ -134,9 +151,9 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
     internal double Floor(SurfacePosition at, double near, double ground)
     {
         var p = Local(at);
-        if (_walk.AwaitsMesh(p.X, p.Z)) return ground;
+        if (Walk.AwaitsMesh(p.X, p.Z)) return ground;
 
-        return _walk.TryStand(p.X, p.Z, (float)near, out float y) ? y : ground;
+        return Walk.TryStand(p.X, p.Z, (float)near, out float y) ? y : ground;
     }
 
     /// <summary>
@@ -144,24 +161,24 @@ internal sealed class KenshiNavigation(NavSystem service, bool hostStreams)
     /// </summary>
     internal IEnumerable<SurfacePosition> Corridor(SurfacePosition start, SurfacePosition target)
     {
-        if (!Covers(start) || !Covers(target)) yield break;
+        if (!Contains(start) || !Contains(target)) yield break;
 
         var a = Local(start);
         var b = Local(target);
-        if (_walk.AwaitsMesh(a.X, a.Z) || _walk.AwaitsMesh(b.X, b.Z)) yield break;
+        if (Walk.AwaitsMesh(a.X, a.Z) || Walk.AwaitsMesh(b.X, b.Z)) yield break;
 
-        var path = _walk.FindPath(a, b);
+        var path = Walk.FindPath(a, b);
         if (!path.Found || path.IsProvisional || Vector3.DistanceSquared(path.Points[^1], b) > 4) yield break;
 
         for (int i = 1; i < path.Points.Count - 1; i++)
         {
             var point = path.Points[i];
-            yield return new(Home, point.X, point.Z, point.Y);
+            yield return new(face, point.X, point.Z, point.Y);
         }
     }
 
     /// <summary>
-    /// Local coordinates are meaningful only inside the home chart.
+    /// Local coordinates are meaningful only inside one chart.
     /// </summary>
     static Vector3 Local(SurfacePosition p) => new((float)p.X, (float)p.Height, (float)p.Z);
 }

@@ -503,7 +503,7 @@ public sealed class CharacterUnstuck
     /// </summary>
     static Vector3? FindSafeSpot(World world, PopulationData? data, CharacterCold cold, Vector3 from, PlanetFace face)
     {
-        var walk = world.Floors(face);
+        var walk = world.Floors(face, from);
         var nav = NavmeshWalkability.Of(walk);
         var regions = face == PlanetFace.PositiveY ? world.SystemOf<LockSystem>()?.Regions : null;
         int startCode = regions is not null ? AssaultGoals.CodeOrNear(regions, from) : -1;

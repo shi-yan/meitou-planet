@@ -86,7 +86,17 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
     /// <summary>
     /// This gatherer's handle on the terrain heightmap (the reason one instance serves one thread), under <see cref="_gatherTerrain"/>'s patches.
     /// </summary>
-    readonly TerrainHeightmap _map;
+    readonly TerrainHeightmap? _map;
+
+    /// <summary>
+    /// Private tile cache for a worker building outside the original level.
+    /// </summary>
+    readonly PlanetTerrain? _planet;
+
+    /// <summary>
+    /// The chart selected when the worker was created.
+    /// </summary>
+    readonly PlanetFace _face;
     /// <summary>
     /// The terrain patches of the gather under way: the navmesh's (<see cref="NavRuntimeBuildings.Terrain"/>) as <see cref="TakeTerrain"/> last took
     /// them, so a zone's hash and its triangles stand on the same ground while the game's patches change.
@@ -132,8 +142,18 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
         this._levels = levels;
         this._collision = collision;
         this._runtime = runtime;
-        _map = TerrainHeightmap.Open(TerrainHeightmap.PathOf(install), _gatherTerrain);
-        _seedsByZone = NavSeeds.Load(install);
+        if (runtime?.Chart is { } chart)
+        {
+            _face = chart.Face;
+            _planet = chart.Terrain.Fresh();
+            IncludeFoliage = false;
+        }
+        else
+        {
+            _map = TerrainHeightmap.Open(TerrainHeightmap.PathOf(install), _gatherTerrain);
+            _seedsByZone = NavSeeds.Load(install);
+        }
+
         _layouts = new BuildingLayouts(db, levels.Interiors);
         _layouts.UseSwaps(levels);
         _foliage = new FoliageObstacles(install, db, levels, runtime, _gatherTerrain);
@@ -161,7 +181,7 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
     /// </summary>
     public void Dispose()
     {
-        _map.Dispose();
+        _map?.Dispose();
         _foliage.Dispose();
     }
 
@@ -172,13 +192,20 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
     void TakeTerrain()
     {
         _gatherTerrain.Publish(_runtime?.Terrain.Current ?? TerrainPatches.Empty);
+        _planet?.SetPatches(_face, _gatherTerrain.Current);
         _gatherTerrain.PublishMaps(_runtime?.Terrain.Maps ?? GroundMaps.Empty);
     }
 
     /// <summary>
     /// The terrain heightmap's height at world (<paramref name="x"/>, <paramref name="z"/>).
     /// </summary>
-    public float TerrainHeight(double x, double z) => _map.HeightAt(x, z);
+    public float TerrainHeight(double x, double z)
+    {
+        if (_map is not null) return _map.HeightAt(x, z);
+        if (PlanetTerrain.CoastWeight(x, z) == 0) return 0;
+
+        return (float)_planet!.Ground(new(_face, x, z));
+    }
 
     /// <summary>
     /// The seed points of a zone from seeds.def (docs: absolute positions, Y −99 when none was authored).
@@ -221,7 +248,7 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
         sw.Restart();
 
         AddBuildings(g, buildingHash);
-        AddMapFeatures(g);
+        if (_planet is null) AddMapFeatures(g);
         double buildings = sw.Elapsed.TotalMilliseconds;
         sw.Restart();
 

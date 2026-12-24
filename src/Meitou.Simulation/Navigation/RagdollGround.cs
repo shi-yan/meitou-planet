@@ -41,11 +41,13 @@ internal sealed class RagdollGround : IDisposable
     int _generation;
 
     /// <summary>
-    /// Opens the heightmap of <paramref name="install"/>; <paramref name="terrainHeight"/> stands in where it cannot be opened.
+    /// Use the chart sampler directly when there is no home install or its heightmap cannot be opened.
     /// </summary>
-    public RagdollGround(GameInstall install, Func<float, float, float> terrainHeight)
+    public RagdollGround(GameInstall? install, Func<float, float, float> terrainHeight)
     {
         _terrain = terrainHeight;
+        if (install is null) return;
+
         try
         {
             _map = TerrainHeightmap.Open(install);

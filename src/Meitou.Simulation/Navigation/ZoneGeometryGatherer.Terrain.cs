@@ -14,13 +14,31 @@ internal sealed partial class ZoneGeometryGatherer
     #region Terrain
 
     /// <summary>
+    /// Both the walker's full resolution samples and the coarser mesh include the coast taper and this chart's edits.
+    /// </summary>
+    HeightWindow Window(int column, int row, int columns, int rows, int step = 1)
+    {
+        if (_map is not null) return _map.ReadWindow(column, row, columns, rows, step);
+
+        var window = new HeightWindow(column, row, step, columns, rows, new ushort[columns * rows]);
+        for (int j = 0; j < rows; j++)
+        for (int i = 0; i < columns; i++)
+        {
+            var (x, z) = window.WorldOf(i, j);
+            window.Raw[j * columns + i] = WorldLayout.HeightToRaw(TerrainHeight(x, z));
+        }
+
+        return window;
+    }
+
+    /// <summary>
     /// The zone's heightmap samples at full resolution, one sample past each edge.
     /// </summary>
     public HeightWindow ZoneHeights(ZoneCoordinate zone)
     {
         var (ox, oz) = WorldLayout.ZoneOrigin(zone);
         var (c0, r0) = WorldLayout.ToSample(ox, oz);
-        return _map.ReadWindow((int)Math.Floor(c0) - 1, (int)Math.Floor(r0) - 1, WorldLayout.SamplesPerZone + 3, WorldLayout.SamplesPerZone + 3);
+        return Window((int)Math.Floor(c0) - 1, (int)Math.Floor(r0) - 1, WorldLayout.SamplesPerZone + 3, WorldLayout.SamplesPerZone + 3);
     }
 
     /// <summary>
@@ -38,7 +56,7 @@ internal sealed partial class ZoneGeometryGatherer
         int r1 = (int)Math.Ceiling(WorldLayout.ToSample(g.ZoneMax.X + g.Margin, g.ZoneMax.Y + g.Margin).Row);
         int cols = (c1 - c0 + step - 1) / step + 1;
         int rows = (r1 - r0 + step - 1) / step + 1;
-        var win = _map.ReadWindow(c0, r0, cols, rows, step);
+        var win = Window(c0, r0, cols, rows, step);
         float water = WorldWater.Height;
         var index = new int[cols * rows];
         var depth = new float[cols * rows]; // under the water level; 0 or less: dry

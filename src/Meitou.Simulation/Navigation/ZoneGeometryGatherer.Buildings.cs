@@ -23,7 +23,7 @@ internal sealed partial class ZoneGeometryGatherer
     {
         var lo = zoneMin - new Vector2(margin + BuildingReach);
         var hi = zoneMax + new Vector2(margin + BuildingReach);
-        Func<double, double, float> terrain = _map.HeightAt;
+        Func<double, double, float> terrain = TerrainHeight;
         for (int dz = -1; dz <= 1; dz++)
             for (int dx = -1; dx <= 1; dx++)
             {

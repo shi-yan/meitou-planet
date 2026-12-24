@@ -22,6 +22,16 @@ public sealed class NavSystem : IDisposable
     readonly NavMeshService _service;
 
     /// <summary>
+    /// Tile requests for a standalone planetary simulation.
+    /// </summary>
+    internal NavMeshService Builder => _service;
+
+    /// <summary>
+    /// The same installed building records and collision assets, with an empty level on another chart.
+    /// </summary>
+    internal Planet.BuildingChart BuildingChart(PlanetTerrain terrain, PlanetFace face) => new(_install, _db, terrain, face, this);
+
+    /// <summary>
     /// Footprints for the long-range grid's obstacles, the level data's and the player's (one record cache for both).
     /// </summary>
     readonly Lazy<BuildingFootprints> _footprints;

@@ -8,20 +8,76 @@ namespace Meitou.Simulation.Planet;
 /// </summary>
 public sealed class PlanetNavigation(PlanetTerrain terrain)
 {
-    /// <summary>
-    /// Static geometry supplied by the host at tick boundaries.
-    /// </summary>
-    PlanetWall[] _walls = [];
-
-    /// <summary>
-    /// Publish an immutable snapshot. Walkers sweep their next step again even on a cached route.
-    /// </summary>
-    public void SetWalls(IEnumerable<PlanetWall> walls) => _walls = walls.ToArray();
+    #region Streaming
 
     /// <summary>
     /// Dedicated home-face level service. Ownership and disposal stay with the host.
     /// </summary>
     internal KenshiNavigation? Kenshi { get; private set; }
+
+    /// <summary>
+    /// Asset source for charts created on the first placement.
+    /// </summary>
+    NavSystem? _home;
+
+    /// <summary>
+    /// Keep geometry stable across removals so cached body tiles see the revision change.
+    /// </summary>
+    readonly Dictionary<PlanetFace, BuildingChart> _charts = [];
+
+    /// <summary>
+    /// Last structural and carrier changes applied to the overlays.
+    /// </summary>
+    (long Revision, int Moves) _seen = (-1, 0);
+
+    /// <summary>
+    /// Synchronize all charts independently of camera selection.
+    /// </summary>
+    internal void Stream(World world, PlanetSpace space)
+    {
+        if (_home is null) return;
+
+        Kenshi!.Stream(world, space);
+        var current = (world.Buildings.Revision, world.Buildings.Moves);
+        if (_seen != current)
+        {
+            foreach (var site in world.Buildings.All)
+            {
+                if (site.Face == PlanetFace.PositiveY || site.Stowed || _charts.ContainsKey(site.Face)) continue;
+
+                _charts.Add(site.Face, _home.BuildingChart(terrain, site.Face));
+            }
+
+            foreach (var (face, chart) in _charts) chart.Refresh(world, face);
+            _seen = current;
+        }
+
+        foreach (var chart in _charts.Values) chart.Navigation.Stream(world, space);
+    }
+
+    /// <summary>
+    /// Stop the world's own builders and release standalone requests on the host service.
+    /// </summary>
+    internal void Release()
+    {
+        Kenshi?.Release();
+        foreach (var chart in _charts.Values) chart.Dispose();
+        _charts.Clear();
+    }
+
+    /// <summary>
+    /// Physics also queries charts whose first building appeared after a body was created.
+    /// </summary>
+    internal RagdollGeometry? Buildings(PlanetFace face) => _charts.GetValueOrDefault(face)?.Geometry;
+
+    /// <summary>
+    /// The native mesh responsible for this address, if any.
+    /// </summary>
+    internal KenshiNavigation? Mesh(SurfacePosition point)
+    {
+        var mesh = point.Face == PlanetFace.PositiveY ? Kenshi : _charts.GetValueOrDefault(point.Face)?.Navigation;
+        return mesh?.Contains(point) == true ? mesh : null;
+    }
 
     /// <summary>
     /// Bind once before the first tick. The service must use this world's original Kenshi map and be exclusive to this planet.
@@ -36,13 +92,28 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         ArgumentNullException.ThrowIfNull(service);
         if (Kenshi is not null || !terrain.HasTerrain(PlanetFace.PositiveY)) throw new InvalidOperationException(nameof(AttachKenshi));
 
-        Kenshi = new(service, hostStreams);
+        _home = service;
+        Kenshi = new(service.Builder, service.Runtime, PlanetFace.PositiveY, hostStreams);
     }
 
     /// <summary>
     /// External streaming gate. Null allows on-demand terrain reads everywhere.
     /// </summary>
     internal IReadOnlySet<PlanetZone>? Loaded { get; set; }
+
+    #endregion
+
+    #region Collision
+
+    /// <summary>
+    /// Static geometry supplied by the host at tick boundaries.
+    /// </summary>
+    PlanetWall[] _walls = [];
+
+    /// <summary>
+    /// Publish an immutable snapshot. Walkers sweep their next step again even on a cached route.
+    /// </summary>
+    public void SetWalls(IEnumerable<PlanetWall> walls) => _walls = walls.ToArray();
 
     /// <summary>
     /// Missing data suspends the order. Only a known obstruction initiates a detour.
@@ -79,7 +150,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         if (Loaded is not null && !Resident(from, to)) return Passage.Pending;
         if (WallBetween(from, to, radius)) return Passage.Blocked;
 
-        if (from.Face == to.Face && !terrain.HasTerrain(from.Face)) return Passage.Clear;
+        if (from.Face == to.Face && !terrain.HasTerrain(from.Face) && !_charts.ContainsKey(from.Face)) return Passage.Clear;
         double distance = PlanetSurface.Distance(from, to);
         const double spacing = WorldLayout.SampleSpacing / 4.0;
         var previous = from;
@@ -100,12 +171,12 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     }
 
     /// <summary>
-    /// Only the original untapered map has Kenshi's walkable layers. Other charts use their own relief.
+    /// Apply polygon layers where available, otherwise sample the local terrain.
     /// </summary>
     Passage Segment(SurfacePosition from, SurfacePosition to, double radius, out double height)
     {
-        if (Kenshi is not null && KenshiNavigation.Covers(to))
-            return Kenshi.Step(from, to, radius, out height);
+        if (from.Face == to.Face && Mesh(to) is { } mesh && mesh.Contains(from))
+            return mesh.Step(from, to, radius, out height);
 
         height = terrain.TravelHeight(to);
         return Steep(to) ? Passage.Blocked : Passage.Clear;
@@ -116,9 +187,9 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// </summary>
     internal SurfacePosition Destination(SurfacePosition from, SurfacePosition to)
     {
-        if (Kenshi is null || !KenshiNavigation.Covers(to)) return to;
+        if (Mesh(to) is not { } mesh) return to;
 
-        return to with { Height = Kenshi.Floor(to, from.Height, terrain.TravelHeight(to)) };
+        return to with { Height = mesh.Floor(to, from.Height, terrain.TravelHeight(to)) };
     }
 
     /// <summary>
@@ -159,4 +230,6 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         double limit = size * ZoneGeometryGatherer.TerrainSlopeRise;
         return (a - b) * (a - b) + (c - b) * (c - b) > limit * limit;
     }
+
+    #endregion
 }

@@ -6,7 +6,7 @@ namespace Meitou.Simulation.Ragdolls;
 /// <summary>
 /// Collision sources and frame changes for local rigid bodies. Terrain reaches across the edge of a tile's chart.
 /// </summary>
-sealed class RagdollCharts(IRagdollEnvironment home, PlanetTerrain? terrain)
+sealed class RagdollCharts(IRagdollEnvironment home, Planet.PlanetSpace? planet)
 {
     /// <summary>
     /// One stable collision source per face. Original level geometry belongs to home.
@@ -18,10 +18,10 @@ sealed class RagdollCharts(IRagdollEnvironment home, PlanetTerrain? terrain)
     /// </summary>
     public IRagdollEnvironment For(PlanetFace face)
     {
-        if (terrain is null) return home;
+        if (planet is null) return home;
         if (!_sources.TryGetValue(face, out var source))
         {
-            source = new Ground(terrain, face, face == PlanetFace.PositiveY ? home : null);
+            source = new Ground(planet, face, face == PlanetFace.PositiveY ? home : null);
             _sources.Add(face, source);
         }
 
@@ -53,22 +53,22 @@ sealed class RagdollCharts(IRagdollEnvironment home, PlanetTerrain? terrain)
     /// <summary>
     /// Terrain including the coast taper, with the host's buildings and map features on the original chart.
     /// </summary>
-    sealed class Ground(PlanetTerrain map, PlanetFace face, IRagdollEnvironment? level) : IRagdollEnvironment
+    sealed class Ground(Planet.PlanetSpace space, PlanetFace face, IRagdollEnvironment? level) : IRagdollEnvironment
     {
         /// <summary>
         /// Collision tiles can extend over a seam.
         /// </summary>
-        public int GroundGeneration => map.GroundGeneration;
+        public int GroundGeneration => space.Terrain.GroundGeneration;
 
         /// <summary>
         /// Level geometry revision.
         /// </summary>
-        public int Generation => level?.Generation ?? 0;
+        public int Generation => level?.Generation ?? (space.Navigation.Buildings(face)?.Generation ?? -1) + 1;
 
         /// <summary>
         /// Physical terrain under the water.
         /// </summary>
-        public float GroundHeight(float x, float z, float nearY) => (float)map.RayHeight(PlanetSurface.Resolve(face, x, z));
+        public float GroundHeight(float x, float z, float nearY) => (float)space.Terrain.RayHeight(PlanetSurface.Resolve(face, x, z));
 
         /// <summary>
         /// Rooms that cut the terrain.
@@ -78,7 +78,8 @@ sealed class RagdollCharts(IRagdollEnvironment home, PlanetTerrain? terrain)
         /// <summary>
         /// Placed level collision.
         /// </summary>
-        public bool Buildings(Vector3 min, Vector3 max, List<Vector3> triangles) => level?.Buildings(min, max, triangles) ?? true;
+        public bool Buildings(Vector3 min, Vector3 max, List<Vector3> triangles)
+            => (level ?? space.Navigation.Buildings(face))?.Buildings(min, max, triangles) ?? true;
 
         /// <summary>
         /// Static exterior collision.

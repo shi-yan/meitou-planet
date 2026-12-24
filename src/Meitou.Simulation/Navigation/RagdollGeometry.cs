@@ -155,7 +155,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
         this._runtime = runtime;
         if (runtime is not null) runtime.Changed += Changed;
 
-        _ground = new RagdollGround(install, terrainHeight);
+        _ground = new RagdollGround(runtime?.Chart is null ? install : null, terrainHeight);
     }
 
     /// <inheritdoc/>

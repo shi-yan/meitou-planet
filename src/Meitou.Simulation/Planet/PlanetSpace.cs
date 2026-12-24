@@ -133,7 +133,7 @@ public sealed class PlanetSpace
         }
 
         Terrain.Stream(_active);
-        Navigation.Kenshi?.Stream(world, this);
+        Navigation.Stream(world, this);
 
         var combat = world.SystemOf<Combat.CombatSystem>();
         for (int i = 0; i < next.Length; i++)

@@ -218,7 +218,7 @@ internal sealed partial class ZoneGeometryGatherer
         {
             float x = k == 0 ? at.X : at.X + ((k & 1) == 0 ? -half : half);
             float z = k == 0 ? at.Z : at.Z + (k < 3 ? -half : half);
-            top = MathF.Max(top, _map.HeightAt(x, z));
+            top = MathF.Max(top, TerrainHeight(x, z));
         }
 
         return MathF.Max(top, WorldWater.Height);

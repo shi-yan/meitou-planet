@@ -102,7 +102,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// </summary>
     Queue<SurfacePosition>? Corridor(SurfacePosition target)
     {
-        if (navigation.Kenshi is not { } native) return null;
+        if (navigation.Mesh(start) is not { } native) return null;
 
         var previous = start;
         var route = new Queue<SurfacePosition>();

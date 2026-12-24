@@ -528,7 +528,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// Cleanser Unit, Big-Bones, frozen on a slope): its root is 67 over the terrain under it, and a looter standing there never reached it.
     /// </summary>
     static float FloorUnder(World world, in CharacterHot body) =>
-        world.Floors(body.Surface.Face).GroundHeight(body.Position.X, body.Position.Z, body.Position.Y);
+        world.Floors(body.Surface.Face, body.Position).GroundHeight(body.Position.X, body.Position.Z, body.Position.Y);
 
     #endregion
 
@@ -1381,7 +1381,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
 
         // In deep water (water state 3) the lift plays no clip and reads its position as 1.0: it links and finishes at once (FUN_14034f990,
         // FUN_140354ff0).
-        var floors = world.Floors(table.Next[i].Surface.Face);
+        var floors = world.Floors(table.Next[i].Surface.Face, table.Next[i].Position);
         cold.LiftTime = MovementSystem.WaterStateAt(floors, table.Next[i].Position, cold) == 3 ? LiftSeconds : cold.LiftTime + dt;
         bool attached = !cold.Carrying.IsNone && cold.Carrying == cold.CarryTarget;
         if (!attached && cold.LiftTime > CarrySettings.AttachAt * LiftSeconds)

@@ -516,10 +516,15 @@ public sealed partial class World : IDisposable
     public IWalkability Walkability { get; }
 
     /// <summary>
-    /// The home navmesh or the addressed chart's terrain for local floor and water queries.
+    /// Local floor and water queries share the walker's chart mesh wherever a building can affect them.
     /// </summary>
-    internal IWalkability Floors(Data.World.PlanetFace face) =>
-        Planet is not null && face != Data.World.PlanetFace.PositiveY ? Planet.WorkFloors[face] : Walkability;
+    internal IWalkability Floors(Data.World.PlanetFace face, System.Numerics.Vector3 at)
+    {
+        if (Planet is null || face == Data.World.PlanetFace.PositiveY) return Walkability;
+
+        return Planet.Navigation.Mesh(new(face, at.X, at.Z)) is { } mesh ? mesh.Walk : Planet.WorkFloors[face];
+    }
+
     /// <summary>
     /// The characters.
     /// </summary>
@@ -2602,7 +2607,7 @@ public sealed partial class World : IDisposable
     public void Dispose()
     {
         _pool.Dispose();
-        Planet?.Navigation.Kenshi?.Release();
+        Planet?.Navigation.Release();
 
         // a stats object kept past the world (by a mod, say) must not keep the world alive through its experience binding
         if (Characters.Watch?.Of(this) != true) return;
