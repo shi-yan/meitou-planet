@@ -112,6 +112,8 @@ public sealed partial class AiSystem
 
         foreach (var town in world.Buildings.Towns)
         {
+            if (town.Face != default) continue;
+
             float d = Vector2.DistanceSquared(at, Flat(town.Position));
             if (d < bestD) (best, bestD, bestR) = (CampaignTown.OfPlayer(town.Number), d, town.Radius);
         }
@@ -273,7 +275,7 @@ public sealed partial class AiSystem
         for (int i = 0; i < towns.Count; i++)
         {
             var town = towns[i];
-            if (owner is { } faction && town.Owner != faction) continue;
+            if (town.Face != default || owner is { } faction && town.Owner != faction) continue;
             float d = Vector2.DistanceSquared(at, Flat(town.Position));
             if (d < bestD) (best, bestD) = (new PlacedTown(CampaignTown.OfPlayer(town.Number), Flat(town.Position), town.Radius), d);
         }

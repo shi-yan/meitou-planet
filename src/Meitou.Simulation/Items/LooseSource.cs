@@ -33,6 +33,9 @@ internal static class LooseSource
     public static GroundItem? Nearest(World world, PopulationData? data, CharacterCold cold, Vector3 at, Func<GroundItem, bool> wanted,
         bool ownOnly = false)
     {
+        // Loose items have no chart address and belong to the original level.
+        if (world.Characters.WorkerFace(cold) != default) return null;
+
         var all = world.GroundItems.All;
         GroundItem? loose = null;
         float best = Radius * Radius;

@@ -2437,6 +2437,12 @@ public sealed class CharacterTable
     internal bool Planetary { get; set; }
 
     /// <summary>
+    /// Current chart for local building and supply searches. Unbound records have no planetary address.
+    /// </summary>
+    internal PlanetFace WorkerFace(CharacterCold worker) =>
+        Planetary && TryResolveNext(worker.Id, out int slot) ? Next[slot].Surface.Face : PlanetFace.PositiveY;
+
+    /// <summary>
     /// Original settlements and their job sites belong to the home chart.
     /// </summary>
     internal bool OnHome(int slot) => !Planetary || Previous[slot].Surface.Face == PlanetFace.PositiveY;

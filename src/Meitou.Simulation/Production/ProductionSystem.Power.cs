@@ -290,7 +290,7 @@ public sealed partial class ProductionSystem
         if (site.InNoTown) return NoPowerTown;
         if (_powerTowns.TryGetValue(site.Id, out var known) && known.Layout == _townLayout) return known.Town;
 
-        int found = TownLookup.NearestKey(world, site.Position);
+        int found = TownLookup.NearestKey(world, site.Position, site.Face);
 
         _powerTowns[site.Id] = (found, _townLayout);
         return found;
@@ -305,6 +305,7 @@ public sealed partial class ProductionSystem
         foreach (var t in world.Buildings.Towns)
         {
             hash.Add(t.Number);
+            hash.Add(t.Face);
             hash.Add(t.Position);
         }
 

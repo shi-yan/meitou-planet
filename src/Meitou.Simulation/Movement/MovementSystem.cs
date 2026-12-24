@@ -455,18 +455,26 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     }
 
     /// <summary>
+    /// End a worker's approach without ending its current task. The next leg needs a fresh surface destination.
+    /// </summary>
+    internal static void StopApproach(ref CharacterHot actor, CharacterCold cold)
+    {
+        actor.Flags = (ushort)(actor.Flags & ~(ushort)MoveFlags.AnyPath);
+        actor.PathCursor = 0;
+        cold.SurfaceGoal = null;
+        cold.SurfaceRoute = null;
+        cold.PathRequest = 0;
+    }
+
+    /// <summary>
     /// Drops a character's path and makes it stand (serial phases only); its order queue is the queue's (<see cref="PlayerOrders"/>).
     /// </summary>
     public static void Stop(CharacterTable table, int slot)
     {
         ref var n = ref table.Next[slot];
-        n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.AnyPath);
-        n.Task = (byte)CharacterTask.Idle;
-        n.PathCursor = 0;
         var cold = table.Cold(slot)!;
-        cold.SurfaceGoal = null;
-        cold.SurfaceRoute = null;
-        cold.PathRequest = 0;
+        StopApproach(ref n, cold);
+        n.Task = (byte)CharacterTask.Idle;
         cold.MoveRoute = null;
         ClearRoad(cold);
         cold.FollowHeading = Vector2.Zero;

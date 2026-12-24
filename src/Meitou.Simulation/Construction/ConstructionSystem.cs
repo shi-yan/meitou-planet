@@ -1812,8 +1812,10 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     (Vector3 At, BuildSite? Site, float Reach)? Goal(World world, CharacterCold cold, byte task, BuildSite site)
     {
         if (task != (byte)CharacterTask.FetchMaterials) return (site.Position, site, ReachOf(site));
-        if (cold.FetchItem is { } item) return world.GroundItems.Find(item) is { } loose ? (loose.Position, null, PickUps.PickUpReach) : null;
-        return cold.FetchSite is { } from && world.Buildings.Find(from) is { Complete: true } store && world.Machines.Find(from) is { } machine
+        if (cold.FetchItem is { } item)
+            return site.Face == default && world.GroundItems.Find(item) is { } loose ? (loose.Position, null, PickUps.PickUpReach) : null;
+        return cold.FetchSite is { } from && world.Buildings.Find(from) is { Complete: true } store
+            && store.Face == site.Face && world.Machines.Find(from) is { } machine
             ? (store.Position, store, machine.Data.UseRange) : null;
     }
 
@@ -1984,7 +1986,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         var reg = world.Buildings;
         var site = Root(reg, reg.Find(id));
-        if (site is null || !Able(cold) || (n.Task != (byte)CharacterTask.Dismantle && !site.NeedsWork))
+        if (site is null || site.Face != n.Surface.Face || !Able(cold) || (n.Task != (byte)CharacterTask.Dismantle && !site.NeedsWork))
         {
             End(world, i);
             return;
@@ -2000,12 +2002,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         if (Arrived(world, i, n, goal))
         {
             // There: stand still and let the slow world work.
-            if ((n.Flags & path) != 0)
-            {
-                n.Flags = (ushort)(n.Flags & ~path);
-                n.PathCursor = 0;
-                cold.PathRequest = 0;
-            }
+            if ((n.Flags & path) != 0) MovementSystem.StopApproach(ref n, cold);
 
             n.TaskTime = 0;
             return;
@@ -2135,7 +2132,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         var reg = world.Buildings;
         var site = Root(reg, reg.Find(id));
-        if (site is null || !Able(cold))
+        if (site is null || site.Face != n.Surface.Face || !Able(cold))
         {
             End(world, i);
             return;
@@ -2380,12 +2377,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         const ushort path = (ushort)MoveFlags.AnyPath;
         if (Locks.LockSystem.AtWorkSpot(world, door, n, out var at, out _))
         {
-            if ((n.Flags & path) != 0)
-            {
-                n.Flags = (ushort)(n.Flags & ~path);
-                n.PathCursor = 0;
-                cold.PathRequest = 0;
-            }
+            if ((n.Flags & path) != 0) MovementSystem.StopApproach(ref n, cold);
 
             n.TaskTime = 0;
             return true;
@@ -2632,7 +2624,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     static float? OwnSource(World world, CharacterCold cold, Production.Machine m, Vector3 at, Func<Vector3, bool>? inTown)
     {
         if (world.Buildings.Find(m.Site) is not { Complete: true } building
-            || !world.Players.MayUseSite(WorkOwner(cold), building))
+            || building.Face != world.Characters.WorkerFace(cold) || !world.Players.MayUseSite(WorkOwner(cold), building))
             return null;
 
         float d = Vector3.DistanceSquared(building.Position, at);
@@ -2672,7 +2664,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         ref var n = ref table.Next[slot];
         ClearFetch(cold);
         TaskStart.Step(table, slot, CharacterTask.Build);
-        n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.AnyPath);
+        MovementSystem.StopApproach(ref n, cold);
         n.TaskTime = 0;
     }
 

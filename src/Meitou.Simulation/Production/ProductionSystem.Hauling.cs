@@ -21,7 +21,8 @@ public sealed partial class ProductionSystem
     (BuildSite Site, Machine Machine)? Hauling(World world, CharacterCold cold)
     {
         if (cold.HaulSite is not { } id) return null;
-        if (Site(world, id) is { Complete: true } site && world.Machines.Find(id) is { } m
+        if (Site(world, id) is { Complete: true } site && site.Face == world.Characters.WorkerFace(cold)
+            && world.Machines.Find(id) is { } m
             && (m.Storage is not null || (cold.HaulFetch is not null ? m.Output is not null || m.Craft is not null : m.Inputs.Length > 0)))
             return (site, m);
 
@@ -693,6 +694,8 @@ public sealed partial class ProductionSystem
         {
             var s = targets[k];
             if (s.Site == from.Id || Site(world, s) is not { Complete: true } site || !StoresFor(world, by, site, reach)) continue;
+
+            if (site.Face != from.Face) continue;
 
             float gap = Gap(site.Position, at);
             bool nearer = gap < bestGap || gap == bestGap && string.CompareOrdinal(s.Site, best) < 0;

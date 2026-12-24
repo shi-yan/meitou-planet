@@ -1125,7 +1125,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         if (world.Machines.Find(siteId) is not { } m || Site(world, siteId) is not { } site) return false;
 
-        return site.Stowed ? InTradingReach(site, n.Position) : AtSite(world, n, site, m);
+        return site.Stowed ? site.Face == n.Surface.Face && InTradingReach(site, n.Position) : AtSite(world, n, site, m);
     }
 
     /// <summary>
@@ -1318,6 +1318,13 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     void HaulWalk(World world, int slot, ref CharacterHot n, CharacterCold cold, float dt)
     {
+        if (cold.HaulTo is not { } target || !world.Buildings.OnWorkerFace(world, slot, target)
+            || cold.HaulItem is not null && n.Surface.Face != default)
+        {
+            End(world, slot);
+            return;
+        }
+
         if (cold.HaulItem is { } item)
         {
             ApproachLoose(world, slot, ref n, cold, item, dt);
@@ -1325,7 +1332,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if (Lingers(cold)) return;
-        if (cold.HaulSite is { } to && Site(world, to) is { Complete: true } leg && world.Machines.Find(to) is { } legMachine && Able(cold))
+        if (cold.HaulSite is { } to && Site(world, to) is { Complete: true } leg && leg.Face == n.Surface.Face
+            && world.Machines.Find(to) is { } legMachine && Able(cold))
             Approach(world, slot, ref n, cold, leg, legMachine, dt);
         else End(world, slot);
     }
@@ -1371,7 +1379,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
             var site = Site(world, id);
             var m = world.Machines.Find(id);
-            if (site is not { Complete: true } || m is null || !Able(cold))
+            if (site is not { Complete: true } || site.Face != n.Surface.Face || m is null || !Able(cold))
             {
                 End(world, i);
                 continue;
@@ -1483,13 +1491,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     static void StopWalk(ref CharacterHot n, CharacterCold cold)
     {
-        const ushort path = (ushort)MoveFlags.AnyPath;
-        if ((n.Flags & path) != 0)
-        {
-            n.Flags = (ushort)(n.Flags & ~path);
-            n.PathCursor = 0;
-            cold.PathRequest = 0;
-        }
+        if ((n.Flags & (ushort)MoveFlags.AnyPath) != 0) MovementSystem.StopApproach(ref n, cold);
 
         n.TaskTime = StepPauseSeconds;
     }
@@ -1510,7 +1512,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         {
             var centre = new Vector2(t.Position.X, t.Position.Z);
             float d2 = Vector2.DistanceSquared(centre, at);
-            if (t.Owner != cold.Faction || d2 > t.Radius * t.Radius || d2 >= bestD2) continue;
+            if (t.Face != world.Characters.WorkerFace(cold) || t.Owner != cold.Faction || d2 > t.Radius * t.Radius || d2 >= bestD2) continue;
             (best, bestD2) = (t.Number, d2);
         }
 
@@ -3356,9 +3358,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         var at = table.Next[slot].Position;
         float centre = Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(site.Position.X, site.Position.Z));
         bool flagged = !world.Players.MayUse(c, site) || c.InSomething == Locks.HeldState.Imprisoned
-            || ItemMoveReach.Restricts(_towns, world, fromSite ? site.Position : at);
+            || site.Face == default && ItemMoveReach.Restricts(_towns, world, fromSite ? site.Position : at);
         bool near = flagged ? InTradingReach(site, at) : centre <= ItemMoveReach.Range;
-        if (near) return true;
+        if (near && table.Next[slot].Surface.Face == site.Face) return true;
 
         world.PostAbout(c, "Out of trading range.");
         return false;

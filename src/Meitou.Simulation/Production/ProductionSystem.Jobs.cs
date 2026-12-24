@@ -504,7 +504,7 @@ public sealed partial class ProductionSystem
             // The 242 entry is rebuilt every pass (FUN_14050e5b0): the trip goes on only while no order is queued and its storage, one the
             // faction's Haul to storage still takes, still takes something carried.
             if (on == TaskType.DitchAllResources && cold.HaulTo is { } keep && !PlayerOrders.Holds(world, slot) && cold.Inventory is { } held
-                && Site(world, keep) is { Complete: true } keptSite
+                && Site(world, keep) is { Complete: true } keptSite && keptSite.Face == table.Next[slot].Surface.Face
                 && world.Players.MayPick(cold, keptSite, world.Players.StoreReachOf(world, cold))
                 && Ensure(world, keptSite) is { } keptStore && keptStore.Data.IsStorageBuilding && keptStore.Storage is not null
                 && Ditchable(world, cold, held).Any(item => Stores(keptStore, item))
@@ -794,11 +794,14 @@ public sealed partial class ProductionSystem
     {
         string? best = null;
         float bestGap = float.MaxValue;
+        var face = world.Characters.WorkerFace(by);
         var all = machines;
         for (int k = 0; k < all.Count; k++)
         {
             var m = all[k];
             if (!kind(m) || Site(world, m) is not { Complete: true } site || !world.Players.MayUse(by, site)) continue;
+            if (site.Face != face) continue;
+
             float gap = Gap(site.Position, at);
             if (gap > range || gap > bestGap || (gap == bestGap && string.CompareOrdinal(m.Site, best) > 0) || !ok(site, m)) continue;
             best = m.Site;
@@ -821,11 +824,14 @@ public sealed partial class ProductionSystem
         float bestGap = float.MaxValue;
         var bestRank = StoragePriority.Forbidden;
         var reach = world.Players.StoreReachOf(world, by, overrideReach);
+        var face = world.Characters.WorkerFace(by);
         var stores = world.Machines.Stores;
         for (int k = 0; k < stores.Count; k++)
         {
             var m = stores[k];
             if (Site(world, m) is not { Complete: true } site || !world.Players.MayPick(by, site, reach)) continue;
+
+            if (site.Face != face) continue;
 
             float gap = Gap(site.Position, at);
             bool nearer = gap < bestGap || gap == bestGap && string.CompareOrdinal(m.Site, best) < 0;
@@ -1492,6 +1498,8 @@ public sealed partial class ProductionSystem
             bool holds = s.Output is { Count: > 0 } || s.Craft is { Done.Count: > 0 };
             if (!holds || Site(world, s) is not { Complete: true } site || !world.Players.MayPick(by, site, reach)) continue;
 
+            if (site.Face != storage.Face) continue;
+
             float gap = Gap(site.Position, storage.Position);
             if (gap > bestGap || (gap == bestGap && string.CompareOrdinal(s.Site, best) > 0)) continue;
             if (!InFinderRange(site.Position, storage.Position) || !Offers(s, store, inv)) continue;
@@ -1549,7 +1557,8 @@ public sealed partial class ProductionSystem
     void StartHaulTrip(World world, int slot, BuildSite storage, Machine store, bool ditch = false)
     {
         var table = world.Characters;
-        if (!(store.Data.IsStorage || store.Data.IsFurnace) || store.Storage is null || store.Closed)
+        if (storage.Face != table.Next[slot].Surface.Face || !(store.Data.IsStorage || store.Data.IsFurnace)
+            || store.Storage is null || store.Closed)
         {
             TaskStart.Stand(table, slot);
             TaskStart.End(world, slot, TaskEnd.Done);
@@ -1625,10 +1634,10 @@ public sealed partial class ProductionSystem
         }
 
         if (cold.HaulTo is not { } storeId || cold.HaulSite is not { } at
-            || Site(world, storeId) is not { Complete: true }
+            || Site(world, storeId) is not { Complete: true } destination || destination.Face != n.Surface.Face
             || world.Machines.Find(storeId) is not { Storage: not null, Closed: false } store || !(store.Data.IsStorage || store.Data.IsFurnace)
             || Site(world, at) is not { Complete: true } atSite || world.Machines.Find(at) is not { } there || !Able(cold)
-            || cold.Inventory is not { } inv)
+            || atSite.Face != n.Surface.Face || cold.Inventory is not { } inv)
         {
             End(world, slot);
             return;

@@ -33,9 +33,11 @@ static class ItemMoveReach
         var table = world.Characters;
         Vector3 from = table.Next[source].Position, to = table.Next[taker].Position;
         int player = world.Players.OfOrFirst(table.Cold(source)).Index;
-        bool flagged = Imprisoned(table.Cold(source)) || Imprisoned(table.Cold(taker)) || Restricts(towns, world, from, player);
+        var face = table.Next[source].Surface.Face;
+        bool flagged = Imprisoned(table.Cold(source)) || Imprisoned(table.Cold(taker))
+            || face == default && Restricts(towns, world, from, player);
         float reach = flagged ? ContainerAccess.TradingRange : Range;
-        if (Vector2.Distance(new(from.X, from.Z), new(to.X, to.Z)) <= reach) return true;
+        if (face == table.Next[taker].Surface.Face && Vector2.Distance(new(from.X, from.Z), new(to.X, to.Z)) <= reach) return true;
 
         world.Post(world.Players.OfOrFirst(table.Cold(source)), "Out of trading range.");
         return false;

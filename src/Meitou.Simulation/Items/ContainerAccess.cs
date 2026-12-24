@@ -123,7 +123,7 @@ public static class ContainerAccess
         float bestDistance = float.MaxValue;
         foreach (var id in world.Ordered(order, order.Characters))
         {
-            if (!table.TryResolveNext(id, out int s)
+            if (!table.TryResolveNext(id, out int s) || !world.Buildings.OnWorkerFace(world, s, order.Fixture)
                     || table.Cold(s) is not { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } c
                             || !c.CarriedBy.IsNone
                 || !TaskStart.Eligible(world, c, row)) continue;
@@ -195,6 +195,7 @@ public static class ContainerAccess
 
         var table = world.Characters;
         if (PlaceOf(world, wanted) is not { } place || !table.TryResolveNext(seat.ContainerWalker, out int s)
+                || !world.Buildings.OnWorkerFace(world, s, wanted)
                 || table.Cold(s) is not { Medical.Incapacitated: false } || !table.Cold(s)!.CarriedBy.IsNone)
             seat.OpeningContainer = null;
         else if (InReach(world, s, wanted, table.Next[s].Position, place))
@@ -219,7 +220,7 @@ public static class ContainerAccess
         var table = world.Characters;
         int o = -1;
         bool keep = !world.Players.InnRentals.IsBlockedFor(open, seat.Faction.Index) && PlaceOf(world, open) is not null
-                && table.TryResolveNext(seat.ContainerOpener, out o)
+                && table.TryResolveNext(seat.ContainerOpener, out o) && world.Buildings.OnWorkerFace(world, o, open)
                 && table.Cold(o) is { Medical.Incapacitated: false };
         if (!keep) seat.OpenContainer = null;
 
@@ -398,7 +399,7 @@ public static class ContainerAccess
         var table = world.Characters;
         if (!table.TryResolveNext(who, out int slot) || table.Cold(slot) is not { Inventory: not null } c)
             return f;
-        if (Vector2.Distance(Flat(table.Next[slot].Position), Flat(f.Position)) > TradingRange)
+        if (!world.Buildings.OnWorkerFace(world, slot, site) || Vector2.Distance(Flat(table.Next[slot].Position), Flat(f.Position)) > TradingRange)
         {
             world.PostAbout(c, "Out of trading range.");
             return f;

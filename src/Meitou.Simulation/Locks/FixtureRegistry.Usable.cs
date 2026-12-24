@@ -144,8 +144,11 @@ public sealed partial class FixtureRegistry
     /// </summary>
     static (CampaignTown Town, CampaignTown Home) CandidateTowns(World world, PopulationData data, CharacterCold carrier, Vector3 at)
     {
+        var face = world.Characters.WorkerFace(carrier);
+        if (face != default) return (NearestTownOf(world, data, carrier.Faction, at, face), CampaignTown.None);
+
         var town = AiSystem.HeldStatusTown(data, world, carrier, at);
-        if (town.IsNone) town = NearestTownOf(world, data, carrier.Faction, at);
+        if (town.IsNone) town = NearestTownOf(world, data, carrier.Faction, at, face);
         if (town.IsNone) return (town, CampaignTown.None);
 
         var home = world.Squads.Find(carrier.SquadId) is { Town: >= 0 } squad ? CampaignTown.OfSite(squad.Town) : CampaignTown.None;
@@ -210,13 +213,14 @@ public sealed partial class FixtureRegistry
     /// The nearest town of the faction (FUN_140927f10, X/Z) when within BedSearchRange; the placed towns by their faction, the player's by
     /// their owner.
     /// </summary>
-    static CampaignTown NearestTownOf(World world, PopulationData data, int faction, Vector3 at)
+    static CampaignTown NearestTownOf(World world, PopulationData data, int faction, Vector3 at, Data.World.PlanetFace face)
     {
         var here = new Vector2(at.X, at.Z);
         var best = CampaignTown.None;
         float bestD = BedSearchRange * BedSearchRange;
         foreach (var site in data.Sites)
         {
+            if (face != default) break;
             if (site.Town.Type == TownType.NestMarker || faction < 0 || data.FactionOfSite(site.Index) != faction)
                 continue;
 
@@ -227,7 +231,7 @@ public sealed partial class FixtureRegistry
         foreach (var town in world.Buildings.Towns)
         {
             float d = Vector2.DistanceSquared(here, new Vector2(town.Position.X, town.Position.Z));
-            if (town.Owner == faction && d <= bestD) (best, bestD) = (CampaignTown.OfPlayer(town.Number), d);
+            if (town.Face == face && town.Owner == faction && d <= bestD) (best, bestD) = (CampaignTown.OfPlayer(town.Number), d);
         }
 
         return best;

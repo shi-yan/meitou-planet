@@ -50,6 +50,9 @@ internal static class FillSources
     public static FillSource? Find(World world, PopulationData? data, Machine target, CharacterCold cold, Vector3 at,
         IEnumerable<TownBuilding> workplaces)
     {
+        var face = world.Characters.WorkerFace(cold);
+        if ((world.Buildings.Find(target.Site)?.Face ?? default) != face) return null;
+
         var inTown = data is not null ? world.Fixtures.RegisteredTownCandidates(world, data, cold, at) : null;
         foreach (var input in target.FillOrder)
         {
@@ -58,7 +61,7 @@ internal static class FillSources
                 return new FillSource(FillSourceKind.Loose, loose.Position, record, Item: loose.Id);
 
             if (Storage(world, cold, at, record, inTown) is { } stored) return stored;
-            if (Producer(world, target, at, record, workplaces) is { } made) return made;
+            if (face == default && Producer(world, target, at, record, workplaces) is { } made) return made;
         }
 
         return null;
@@ -93,6 +96,7 @@ internal static class FillSources
         var bestRank = Items.StoragePriority.Forbidden;
         foreach (var f in world.Fixtures.All)
         {
+            if (world.Characters.WorkerFace(cold) != default) break;
             if (!IsStorage(f.Function) || f.Contents is not { } box || !ProductionSystem.StorageHolds(box, record)) continue;
 
             float d = Vector3.DistanceSquared(f.Position, at);
@@ -105,7 +109,7 @@ internal static class FillSources
         foreach (var m in world.Machines.All)
         {
             if (!m.Data.IsStorageBuilding || m.Storage is not { } st || !ProductionSystem.StorageHolds(st, record)) continue;
-            if (world.Buildings.Find(m.Site) is not { Complete: true } site) continue;
+            if (world.Buildings.Find(m.Site) is not { Complete: true } site || site.Face != world.Characters.WorkerFace(cold)) continue;
 
             float d = Vector3.DistanceSquared(site.Position, at);
             if (!Worth(world, d, bestD, bestRank) || inTown is not null && !inTown(site.Position)) continue;

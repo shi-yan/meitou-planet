@@ -266,16 +266,18 @@ public class ProductionTests
         /// Creates machines on town 1 so power fixtures use a shared grid; town 0 models furniture without a player outpost.
         /// </summary>
         public Rig(GameDatabase db, GameConstants constants, string[] records, int threads = 1, bool snapshots = false, int town = 1,
-            PopulationData? population = null, float spacing = 30, ITickSystem[]? extra = null)
+            PopulationData? population = null, float spacing = 30, ITickSystem[]? extra = null,
+            PlanetTerrain? terrain = null, PlanetFace[]? faces = null)
         {
             Items = new ItemFactory(db, constants);
             var walk = new OpenGroundWalkability(SyntheticTown.Ground);
             Production = new ProductionSystem(db, constants, BodyOptions.Default, Items, null);
-            List<ITickSystem> systems = [new PlayerSystem(), new MovementSystem(new PathService(walk, true)), Production];
+            var movement = new MovementSystem(new PathService(walk, true)) { SurfaceOrders = terrain is not null };
+            List<ITickSystem> systems = [new PlayerSystem(), movement, Production];
             if (population is not null) systems.Add(new PopulationSystem(population));
             systems.AddRange(extra ?? []);
             World = new SimWorld(new WorldSettings { Seed = 5, Threads = threads, PublishSnapshots = snapshots, MinPartitionSize = 1 }, walk,
-                systems);
+                systems, null, terrain);
             World.Player.Faction = PlayerFaction;
             World.Research.Set(db, [Tinkering]);
             for (int i = 0; i < records.Length; i++)
@@ -283,7 +285,11 @@ public class ProductionTests
                 // 30 apart: a character at one building is within the trading range (40) of the next.
                 var p = At + new Vector3(i * spacing, 0, 0);
                 string id = World.Buildings.NewId(WorldLayout.ZoneOf(p.X, p.Z));
-                World.Buildings.Add(new BuildSite { Id = id, Record = records[i], Position = p, Owner = PlayerFaction, Town = town, Materials = [], Complete = true });
+                World.Buildings.Add(new BuildSite
+                {
+                    Id = id, Record = records[i], Position = p, Owner = PlayerFaction, Town = town,
+                    Face = faces?[i] ?? default, Materials = [], Complete = true
+                });
                 Sites.Add(id);
             }
         }
@@ -310,7 +316,8 @@ public class ProductionTests
             // A character with no squad runs no chooser, so it would take no job or order (OrderStep.Runs).
             var squad = PlayerSquad();
             cold.SquadId = squad.Id;
-            var hot = new CharacterHot { Position = p, MaxSpeed = 40, WalkSpeed = 15, Task = (byte)CharacterTask.Idle };
+            var hot = new CharacterHot { MaxSpeed = 40, WalkSpeed = 15, Task = (byte)CharacterTask.Idle };
+            hot.Surface = new(World.Buildings.Find(Sites[site])!.Face, p.X, p.Z, p.Y);
             var id = World.Characters.Spawn(hot, cold, 0);
             squad.Members.Add(id);
             if (squad.Leader.IsNone) squad.Leader = id;
@@ -546,6 +553,125 @@ public class ProductionTests
     #endregion
 
     // ------------------------------------------------------------------ power
+
+    #region Planetary supply
+
+    /// <summary>
+    /// Identical flat relief on both charts so a mistaken height or distance check cannot separate them.
+    /// </summary>
+    static TerrainHeightmap FlatMap() =>
+        TerrainHeightmap.Open(new MemoryStream(World.TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(At.Y))));
+
+    /// <summary>
+    /// Machines without a town handle join the nearest outpost on their own chart. Only the Mars generator has fuel.
+    /// </summary>
+    [Fact]
+    public void Planet_power_grids_are_local_even_at_matching_coordinates()
+    {
+        using var map = FlatMap();
+        using var rig = new Rig(Database(), Constants, [Generator, Lamp, Lamp], town: 0, spacing: 0,
+            terrain: new PlanetTerrain(map), faces: [PlanetFace.PositiveX, PlanetFace.PositiveX, PlanetFace.PositiveY]);
+        var world = rig.World;
+        var home = world.Buildings.AddTown(At, PlayerFaction);
+        var mars = world.Buildings.AddTown(At, PlayerFaction);
+        mars.Face = PlanetFace.PositiveX;
+        world.RunTick();
+        rig.Machine(0).Inputs[0].Count = 10;
+        world.RunTicks(20);
+
+        Assert.Equal(mars.Number, rig.Production.GridOf(world, world.Buildings.Find(rig.Sites[0])!));
+        Assert.Equal(home.Number, rig.Production.GridOf(world, world.Buildings.Find(rig.Sites[2])!));
+        Assert.Equal(4, rig.Machine(1).Granted);
+        Assert.Equal(0, rig.Machine(2).Granted);
+    }
+
+    /// <summary>
+    /// Manual transfers cannot reach a home machine at the same position. A same-chart transfer still works.
+    /// </summary>
+    [Fact]
+    public void Planet_machine_transfers_require_the_workers_chart()
+    {
+        using var map = FlatMap();
+        using var rig = new Rig(Database(), Constants, [Tank, Well, Tank], town: 0, spacing: 0,
+            terrain: new PlanetTerrain(map), faces: [PlanetFace.PositiveY, PlanetFace.PositiveY, PlanetFace.PositiveX]);
+        var worker = rig.Add(2, StatsEnumerated.Labouring, Unit, (Water, 2));
+        var world = rig.World;
+        world.RunTick();
+        rig.Machine(1).Output!.Count = 3;
+        rig.Put(worker, Water, 0, -1);
+        world.Commands.Enqueue(new TakeFromMachine(worker, rig.Sites[1], -2) { Tick = world.Tick });
+        world.RunTick();
+
+        Assert.Empty(rig.Machine(0).Storage!.Items);
+        Assert.Equal(3, rig.Machine(1).Output!.Count);
+        Assert.Equal(2, rig.Count(worker, Water));
+        rig.Put(worker, Water, 2, -1);
+        world.RunTick();
+        Assert.Equal(2, Assert.Single(rig.Machine(2).Storage!.Items).Quantity);
+    }
+
+    /// <summary>
+    /// A storage order skips the nearer home well, takes from the Mars well and returns to the tank.
+    /// </summary>
+    [Fact]
+    public void Planet_storage_hauler_uses_a_local_producer()
+    {
+        using var map = FlatMap();
+        using var rig = new Rig(Database(), Constants, [Tank, Well, Well], town: 0, spacing: 120,
+            terrain: new PlanetTerrain(map), faces: [PlanetFace.PositiveX, PlanetFace.PositiveY, PlanetFace.PositiveX]);
+        var worker = rig.Add(0, StatsEnumerated.Labouring, Unit);
+        var world = rig.World;
+        world.RunTick();
+        rig.Machine(1).Yield = 0;
+        rig.Machine(2).Yield = 0;
+        var home = rig.Machine(1).Output!;
+        var mars = rig.Machine(2).Output!;
+        home.Count = 3;
+        mars.Count = 2;
+        var tank = rig.Machine(0).Storage!;
+        world.Commands.Enqueue(new OperateOrder([worker], rig.Sites[0]) { Tick = world.Tick });
+        for (int t = 0; t < 3000 && tank.Items.Count == 0; t++) world.RunTick();
+
+        Assert.Equal(3, home.Count);
+        Assert.Equal(0, mars.Count);
+        Assert.Equal(2, Assert.Single(tank.Items).Quantity);
+    }
+
+    /// <summary>
+    /// A full well must unload to the farther Mars tank and a Mars farmer must fetch there despite a closer stocked home tank.
+    /// </summary>
+    [Fact]
+    public void Planet_operators_haul_and_fetch_on_their_own_chart()
+    {
+        using var map = FlatMap();
+        const PlanetFace mars = PlanetFace.PositiveX, home = PlanetFace.PositiveY;
+        using var rig = new Rig(Database(), Constants, [Well, Tank, Tank, Tank, Farm], town: 0, spacing: 120,
+            terrain: new PlanetTerrain(map), faces: [mars, home, mars, home, mars]);
+        var worker = rig.Add(0, StatsEnumerated.Labouring, Unit);
+        var farmer = rig.Add(4, StatsEnumerated.Farming, Unit);
+        var world = rig.World;
+        world.RunTick();
+        var well = rig.Machine(0);
+        well.Output!.Count = 10;
+        well.Yield = 0;
+        var tank = rig.Machine(2).Storage!;
+        var other = rig.Machine(3).Storage!;
+        Assert.True(other.Add(rig.Items.Create(Water, 3)!));
+        world.Commands.Enqueue(new OperateOrder([worker], rig.Sites[0]) { Tick = world.Tick });
+        for (int t = 0; t < 3000 && tank.Items.Count == 0; t++) world.RunTick();
+
+        Assert.NotEmpty(tank.Items);
+        Assert.Empty(rig.Machine(1).Storage!.Items);
+        world.Commands.Enqueue(new OperateOrder([farmer], rig.Sites[4]) { Tick = world.Tick });
+        var farm = rig.Machine(4);
+        for (int t = 0; t < 3000 && farm.Inputs[0].Count == 0; t++) world.RunTick();
+
+        Assert.True(farm.Inputs[0].Count > 0);
+        Assert.Equal(3, Assert.Single(other.Items).Quantity);
+        Assert.Equal(mars, world.Characters.Previous[farmer.Slot].Surface.Face);
+    }
+
+    #endregion
 
     #region Power and mines
 

@@ -68,6 +68,15 @@ new surface or sea level and shifts structures by the difference at each foundat
 **Observed** in the Vulkan client. A player placed a torch post on +X, reloaded the unfinished
 site, crossed to +Y and back, delivered a building material and completed the post.
 
+**Verified** by [ProductionTests](../tests/Meitou.Tests/Simulation/ProductionTests.cs) on identical flat
++Y and +X terrain. Manual transfers reject a machine on another chart at the same coordinates.
+A +X storage hauler skips a nearer +Y producer. A well operator unloads to a +X tank and a farmer
+fetches from it despite closer +Y tanks. Machines without a town handle join the nearest outpost
+on their own chart. A +X generator powers the local lamp and leaves the overlapping +Y lamp unpowered.
+
+**Observed** in the simulation. Builders and machine operators restrict supply searches to their
+chart. Loose items have no surface address and participate in pickup and supply searches on +Y.
+
 ## Coordinate audit
 
 **Observed** with [planet-audit.py](../tools/planet-audit.py). Run
