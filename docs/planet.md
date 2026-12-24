@@ -1,5 +1,7 @@
 # Planetary surface simulation
 
+See the [Zeppelin demo and full gameplay roadmap](planet-gameplay.md) for priorities and acceptance checks.
+
 ## Local planetary client
 
 **Observed** with the installed game on Vulkan. From the repository root run `./planet.sh` with one
