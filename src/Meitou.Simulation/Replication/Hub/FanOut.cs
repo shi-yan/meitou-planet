@@ -146,7 +146,7 @@ sealed class FanOut(HubSettings settings, HubStats stats)
         WriteFaction(client, send, frame);
         WriteSeat(client, seat.Id, send, frame);
         WriteZones(client, seat.ViewPosition ?? client.FallbackView, send, zones, worker);
-        WriteEvents(client, seat.Id, worker);
+        WriteEvents(client, seat.Id, worker, send.Planetary);
 
         Queue(client, send, frame.Message, whole);
     }
@@ -285,13 +285,17 @@ sealed class FanOut(HubSettings settings, HubStats stats)
     /// The events the client wants of the sends since its last frame (<see cref="HubClient.HeldEvents"/>, this one's last), in the zones it sees
     /// or addressed to it: a segment for each send, in order (none when it wants no stream).
     /// </summary>
-    void WriteEvents(HubClient client, int seat, Worker worker)
+    void WriteEvents(HubClient client, int seat, Worker worker, bool planetary)
     {
         if (client.WantedStreams == EventStreams.None) return;
         if (!client.HeldEvents.Exists(static send => send.Events.Count > 0)) return;
 
         worker.EventZones.Clear();
-        foreach (int key in worker.Wanted) worker.EventZones.Add(ZoneKeys.ZoneOf(key));
+        foreach (int key in worker.Wanted)
+        {
+            if (!planetary) worker.EventZones.Add(ZoneKeys.ZoneOf(key));
+            else if (ZoneKeys.SurfaceZone(key) is { Face: PlanetFace.PositiveY } home) worker.EventZones.Add(home.Local);
+        }
 
         var viewer = new EventViewer(client.FactionIndex, seat, client.WantedStreams, worker.EventZones);
 
@@ -313,7 +317,8 @@ sealed class FanOut(HubSettings settings, HubStats stats)
     static void WriteZones(HubClient client, System.Numerics.Vector3? view, ReplicationSend send, IReadOnlySet<int> zones, Worker worker)
     {
         worker.Wanted.Clear();
-        if (view is { } at) worker.Wanted.UnionWith(ZoneKeys.Around(ZoneKeys.KeyAt(at.X, at.Z)));
+        // A planar camera position cannot identify a chart. Planet interest follows the faction's actual squad members.
+        if (!send.Planetary && view is { } at) worker.Wanted.UnionWith(ZoneKeys.Around(ZoneKeys.KeyAt(at.X, at.Z)));
 
         worker.Wanted.UnionWith(send.OwnZones(client.FactionIndex));
 

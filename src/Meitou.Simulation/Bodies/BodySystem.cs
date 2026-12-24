@@ -832,13 +832,17 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         var at = world.Characters.Next[slot].Position;
         int sneakerFaction = world.Players.OfOrFirst(world.Characters.Cold(slot)).Index;
         var scan = new AboutScan { Table = world.Characters, Self = slot, PlayerFaction = sneakerFaction };
-        world.Grid.Query(at.X, at.Z, AggroSystem.OutdoorSight, ref scan, static (int other, ref AboutScan st) =>
+        if (world.Planet is null) world.Grid.Query(at.X, at.Z, AggroSystem.OutdoorSight, ref scan, Visit);
+        else world.Grid.QuerySurface(world.Characters.Next[slot].Surface, AggroSystem.OutdoorSight, ref scan, Visit);
+
+        return scan.Found;
+
+        static void Visit(int other, ref AboutScan st)
         {
             if (st.Found || other == st.Self || !st.Table.Previous[other].Alive || st.Table.Cold(other) is not { IsPlayer: false } c) return;
             if (c.Faction == st.PlayerFaction || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone) return;
             st.Found = true;
-        });
-        return scan.Found;
+        }
     }
 
     /// <summary>

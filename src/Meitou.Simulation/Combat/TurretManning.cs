@@ -195,6 +195,7 @@ sealed class TurretManning
     {
         if (TurretGuns is null) return null;
         if (cold.CarriedTurret is { } carried) return CarriedPost(carried, cold);
+        if (!world.Characters.OnHome(i)) return null;
         if (TurretGuns is not { } catalog || !MayHavePost(world, i, cold) || !CanMan(cold)) return null;
         if (cold.IsPlayer) return PlayerPost(world, catalog, i, cold) ?? GuardPost(world, catalog, i, cold);
 

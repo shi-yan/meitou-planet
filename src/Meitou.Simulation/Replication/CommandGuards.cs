@@ -55,7 +55,8 @@ internal static class CommandGuards
     /// </summary>
     public static SimCommand? Guard(World world, PlayerSeat seat, SimCommand command) => command switch
     {
-        MoveOrder c => Sound(c.Target) && c.Points?.Values.All(Sound) != false && c.Facings?.Values.All(float.IsFinite) != false ? c : null,
+        MoveOrder c => (c.TargetFace is null || Enum.IsDefined(c.TargetFace.Value)) && Sound(c.Target)
+            && c.Points?.Values.All(Sound) != false && c.Facings?.Values.All(float.IsFinite) != false ? c : null,
         AttackOrder c => OwnList(world, seat, c.Attackers) is { } own
             ? c with { Attackers = own, Resumes = false, Source = null, Row = null, Job = -1, Cause = null } : null,
         StopCommand c => OwnList(world, seat, c.Characters) is { } own ? c with { Characters = own } : null,

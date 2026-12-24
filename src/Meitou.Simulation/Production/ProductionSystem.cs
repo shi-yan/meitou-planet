@@ -699,6 +699,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     OrderCheck IOrderOwner.CanRun(World world, int slot, OrderEntry order)
     {
+        if (!world.Characters.OnHome(slot)) return OrderCheck.Blocked();
+
         var cold = world.Characters.Cold(slot)!;
         if (order.Row == TaskType.Prospecting) return Able(cold) && cold.WaterState != 3 ? OrderCheck.Run : OrderCheck.Blocked();
         if (order.Site is not { } rawId) return OrderCheck.Gone;

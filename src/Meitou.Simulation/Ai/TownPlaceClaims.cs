@@ -559,8 +559,10 @@ sealed class TownPlaceClaims(PopulationData data)
         float sharedReach = world.Furniture.SharedSeatReach;
         float radius = sharedReach > 1 ? sharedReach : 1;
         var scan = new OperatorScan { World = world, Table = world.Characters, At = at, SharedSeats = sharedReach > 0 };
-        world.Grid.Query(at.X, at.Z, radius, ref scan, static (int other, ref OperatorScan st) =>
+        world.Grid.QueryHome(at.X, at.Z, radius, ref scan, static (int other, ref OperatorScan st) =>
         {
+            if (!st.World.Characters.OnHome(other)) return;
+
             var prev = st.Table.Previous;
             if (st.Found || (uint)other >= (uint)prev.Length || !prev[other].Alive || prev[other].Task != (byte)CharacterTask.Operate) return;
 

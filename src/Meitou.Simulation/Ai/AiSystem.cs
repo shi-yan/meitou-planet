@@ -1289,6 +1289,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     float FinderFactor(World world, AiBehaviour behaviour, TaskType type, Squad squad, Blackboard board, AiMind mind, CharacterId self,
         TaskTargetType targeting)
     {
+        // Installed town fixtures, shops and assigned posts only exist on the original continent.
+        if (!world.Characters.OnHome(self.Slot) && behaviour is not (AiBehaviour.Follow or AiBehaviour.PatrolTown or AiBehaviour.Mill))
+            return 0;
+
         return behaviour switch
         {
             AiBehaviour.Follow => FollowFactor(world, squad, board, self, targeting, type),
@@ -1798,7 +1802,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     {
         if (mind.Target is null)
         {
-            var (centre, scatter) = PatrolArea(world, mind.Squad, board, world.Characters.Previous[slot].Position);
+            var here = world.Characters.Previous[slot].Position;
+            var (centre, scatter) = world.Characters.OnHome(slot) ? PatrolArea(world, mind.Squad, board, here) : (here, PatrolScatter);
             mind.Target = PatrolPoint(world, slot, centre, scatter);
         }
 
@@ -1857,6 +1862,15 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
             float x = centre.X + (Rng.Float(roll) - 0.5f) * scatter;
             roll = Rng.Mix(roll);
             float z = centre.Z + (Rng.Float(roll) - 0.5f) * scatter;
+            if (!world.Characters.OnHome(slot))
+            {
+                var faceId = world.Characters.Previous[slot].Surface.Face;
+                var point = PlanetSurface.Resolve(faceId, x, z);
+                if (point.Face != faceId || world.Planet!.Terrain.RayHeight(point) <= WorldWater.Height) continue;
+
+                return new Vector3(x, float.NaN, z);
+            }
+
             if (!world.Walkability.IsWalkable(x, z)) continue;
 
             var face = new Vector3(x, centre.Y, z);

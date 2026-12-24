@@ -2790,7 +2790,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// <summary>
     /// Row 16's desire (<c>AI::scoreAttackEnemies</c>) above 0: not Passive, not sneaking outside a fight, standing.
     /// </summary>
-    static bool WantsToAttack(CharacterCold cold) =>
+    internal static bool WantsToAttack(CharacterCold cold) =>
         (cold.Orders & CharacterOrders.Passive) == 0 && ((cold.Orders & CharacterOrders.Sneak) == 0 || cold.InCombat)
             && cold.Medical is { Prone: false };
 

@@ -15,6 +15,11 @@ internal static class NavTerrainTriangles
     public const int SampleStep = 2;
 
     /// <summary>
+    /// The navigation surface uses water when at least two corners are submerged or level with the water.
+    /// </summary>
+    internal static bool Water(bool a, bool b, bool c) => a && b || c && (a || b);
+
+    /// <summary>
     /// The height at world (<paramref name="x"/>, <paramref name="z"/>) on the triangles over <paramref name="ground"/>, a full-resolution window
     /// (<see cref="HeightWindow.Step"/> 1) such as <see cref="ZoneNavMesh.Terrain"/>. A point between the window's last even sample and its edge
     /// takes the nearest quad's edge; false outside the window.

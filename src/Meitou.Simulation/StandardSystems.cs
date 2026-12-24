@@ -116,6 +116,11 @@ public enum StandardParts
 public sealed class StandardSystemOptions
 {
     /// <summary>
+    /// Surface navigation and awareness replace the flat pursuit and sensory grid.
+    /// </summary>
+    public bool Planetary { get; init; }
+
+    /// <summary>
     /// The systems to build; a test that needs a few of them asks for those and gets them in the game's relative order.
     /// </summary>
     public StandardParts Parts { get; init; } = StandardParts.All;
@@ -560,7 +565,10 @@ public static class StandardSystems
 
             if (Has(StandardParts.Pursuit)) _systems.Add(StandardParts.Pursuit, new PursuitSystem(_combat!));
             if (Has(StandardParts.Movement))
-                _systems.Add(StandardParts.Movement, _movement = new MovementSystem(new PathService(_walkability, _o.SynchronousPaths)));
+                _systems.Add(StandardParts.Movement, _movement = new MovementSystem(new PathService(_walkability, _o.SynchronousPaths || _o.Planetary))
+                {
+                    SurfaceOrders = _o.Planetary
+                });
         }
 
         /// <summary>
@@ -707,6 +715,14 @@ public static class StandardSystems
             if (Has(StandardParts.Feed)) _systems.Add(StandardParts.Feed, new FeedSystem(_data.Items, _o.Feed));
             if (Has(StandardParts.Retaliation))
                 _systems.Add(StandardParts.Retaliation, new RetaliationSystem(_combat!));
+
+            if (_o.Planetary && _combat is not null)
+            {
+                _combat.Relations = _data.Relations;
+                _systems.Add(StandardParts.Aggro, new Planet.PlanetAggro(_combat));
+                return;
+            }
+
             if (Has(StandardParts.Combat)) _systems.Add(StandardParts.None, new AttackMoves());
 
             if (Has(StandardParts.Aggro))

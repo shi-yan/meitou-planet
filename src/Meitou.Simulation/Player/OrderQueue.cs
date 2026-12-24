@@ -163,6 +163,11 @@ internal interface IOrderSteps
 public sealed class OrderEntry(TaskType row, IOrderOwner owner)
 {
     /// <summary>
+    /// Destination chart of a planetary move.
+    /// </summary>
+    internal Data.World.PlanetFace? Face { get; set; }
+
+    /// <summary>
     /// The order's TaskType row (what the original's planner runs).
     /// </summary>
     public TaskType Row { get; } = row;
@@ -343,7 +348,10 @@ public sealed class OrderQueue : IReadOnlyList<OrderEntry>
         bool legacy = _entries.Count == 0 || _entries[0].Started && (_entries.Count == 1 || _entries.TrueForAll(e => e.IsMove));
         hasher.Add(Math.Max(_entries.Count - 1, 0));
         for (int k = 1; k < _entries.Count; k++)
+        {
             if (_entries[k].IsMove) hasher.Add(new Vector2(_entries[k].Point.X, _entries[k].Point.Z));
+            if (_entries[k].Face is { } chart) hasher.Add((int)chart);
+        }
         if (legacy) return;
         hasher.Add(0x4F717565);
         foreach (var e in _entries)
@@ -355,6 +363,7 @@ public sealed class OrderQueue : IReadOnlyList<OrderEntry>
             hasher.Add(e.Target);
             hasher.Add(e.Site is { } site ? Rng.StableHash(site) : 0UL);
             hasher.Add(e.Point);
+            if (e.Face is { } face) hasher.Add((int)face);
             if (e.Reach is { } reach) hasher.Add(reach);
             if (e.Facing is { } facing) hasher.Add(facing);
         }
@@ -683,6 +692,7 @@ public static class PlayerOrders
         next.RowRuns = false;
         next.Planned = null;
         n.Goal = new Vector2(next.Point.X, next.Point.Z);
+        if (next.Face is { } face) cold.SurfaceGoal = new(face, next.Point.X, next.Point.Z);
         (cold.GoalHeight, cold.GoalHeightAt) = (next.Point.Y, n.Goal);   // its clicked height picks the floor (the first move also snaps its point to the floor, MovementSystem.GoToFloor)
         cold.MoveRoute = next.MoveRoute;
         next.MoveRoute = null;

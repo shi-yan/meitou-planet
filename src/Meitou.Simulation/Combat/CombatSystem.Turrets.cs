@@ -232,7 +232,7 @@ public sealed partial class CombatSystem
         bool loaded = TurretReload(t, cold, dt, xpSeconds);
 
         var (muzzle, _) = TurretRig.Barrel(t.Gun, t.Angles, t.Position, t.Yaw);
-        if (loaded && target >= 0) t.Aim = AimPoint(muzzle, prev[target], world.Characters.Cold(target), gun.ShotSpeed);
+        if (loaded && target >= 0) t.Aim = AimPoint(muzzle, world.Characters.RelativeActor(g, target), world.Characters.Cold(target), gun.ShotSpeed);
 
         float rate = TurretFormulas.TurnRate(t.Efficiency, gun.AimSpeed, t.Gun.Damage * t.DamageMult);
         t.Worst = rate > 0 && t.Aim is { } aim && t.Gun.Parts.Count > 0
@@ -251,7 +251,7 @@ public sealed partial class CombatSystem
 
         var at = prev[g].Position;
         float h = RangedFormulas.HeightFactor(at.Y, prev[target].Position.Y);
-        if (!RangedFormulas.InRange(Vector3.DistanceSquared(at, prev[target].Position), gun.Range, h)) return;
+        if (!RangedFormulas.InRange(Vector3.DistanceSquared(at, world.Characters.SeenFrom(g, target)), gun.Range, h)) return;
 
         AimingXp(cold, xpSeconds);
 
@@ -262,7 +262,7 @@ public sealed partial class CombatSystem
         if (t.Steady > 0) return;
 
         var (from, forward) = TurretRig.Barrel(t.Gun, t.Angles, t.Position, t.Yaw);
-        float reach = Vector3.Distance(from, t.Aim ?? prev[target].Position);
+        float reach = Vector3.Distance(from, t.Aim ?? world.Characters.SeenFrom(g, target));
         if (TurretLineOfFire(world, t, g, target, from, forward * reach, cold.Faction, out var start) != 1) return;
 
         FireTurret(world, t, g, cold, target, start, forward);
@@ -435,7 +435,7 @@ public sealed partial class CombatSystem
         var look = world.SystemOf<AggroSystem>();
         var block = look?.SensesOf(g);
         var senses = new TurretSenses(look, block, this);
-        var found = TurretCandidates(world, at, range, senses.Sensing, block);
+        var found = TurretCandidates(world, g, at, range, senses.Sensing, block);
         var shootAt = ShootAt.TargetOf(gc);
         int ordered = !shootAt.IsNone && table.TryResolveNext(shootAt, out int o) && prev[o].Alive ? o : -1;
         var choice = new TurretChoice(world, Towns, _read, position, g, gc, at, range, facing, generation, found, senses, this, ordered);
@@ -488,9 +488,18 @@ public sealed partial class CombatSystem
     /// Characters in the cells within 1.5 x <paramref name="range"/> of the gunner at <paramref name="at"/>, in slot order. The turret step
     /// reads the gunner's senses where possible, else shares queries over the same cells. Outside the step each thread reuses its own list.
     /// </summary>
-    List<int> TurretCandidates(World world, Vector3 at, float range, bool sensing, SenseBlock? block)
+    List<int> TurretCandidates(World world, int gunner, Vector3 at, float range, bool sensing, SenseBlock? block)
     {
         float radius = range * 1.5f;
+        if (world.Planet is not null)
+        {
+            var nearby = s_turretCandidates ??= [];
+            nearby.Clear();
+            world.Grid.QuerySurface(world.Characters.Previous[gunner].Surface, radius, ref nearby,
+                static (int slot, ref List<int> list) => list.Add(slot));
+            return nearby;
+        }
+
         if (sensing && _turretCandidatePass.Sensed(world, at, radius, block) is { } sensed) return sensed;
         if (_turretCandidatePass.Of(world.Grid, at, radius) is { } shared) return shared;
 
@@ -521,7 +530,7 @@ public sealed partial class CombatSystem
             if (ScoresZero(world, towns, gc, o) || senses.HidesIndoors(world, g, o)) return 0;
 
             var med = oc!.Medical!;
-            var there = table.Previous[o].Position;
+            var there = table.SeenFrom(g, o);
             float distance = Vector3.Distance(at, there);
 
             // x0.1 for a crippled target and x0.1 more for one not upright (FUN_140435d70, Verified; "crippled" is the engine reading of vfunc 0x360:

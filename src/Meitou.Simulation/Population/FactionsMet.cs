@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.World;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Locks;
@@ -81,6 +82,16 @@ internal sealed class FactionsMet
         public Vector2 At;
 
         /// <summary>
+        /// In a planetary world sight range follows the sphere across seams.
+        /// </summary>
+        public CharacterTable? Actors;
+
+        /// <summary>
+        /// Surface centre of the sight query.
+        /// </summary>
+        public SurfacePosition Centre;
+
+        /// <summary>
         /// The squared reach of the query.
         /// </summary>
         public float Reach2;
@@ -110,7 +121,9 @@ internal sealed class FactionsMet
         /// </summary>
         public static void Visit(int slot, ref Around state)
         {
-            float d2 = Vector2.DistanceSquared(state.At, state.Positions[slot]);
+            float d2 = state.Actors is { } table
+                ? (float)Math.Pow(PlanetSurface.Distance(state.Centre, table.Previous[slot].Surface), 2)
+                : Vector2.DistanceSquared(state.At, state.Positions[slot]);
             if (d2 >= state.Reach2) return;
 
             if (d2 < state.Range2) state.InRange++;
@@ -301,7 +314,13 @@ internal sealed class FactionsMet
             Positions = _positions, Factions = _factions, At = at, Reach2 = reach * reach, Range2 = range * range, Known = side.KnownFactions,
             Unknown = job.Unknown,
         };
-        world.Grid.Query(at.X, at.Y, reach, ref gather, Around.Visit);
+        if (world.Planet is null) world.Grid.Query(at.X, at.Y, reach, ref gather, Around.Visit);
+        else
+        {
+            gather.Actors = world.Characters;
+            gather.Centre = world.Characters.Previous[i].Surface;
+            world.Grid.QuerySurface(gather.Centre, reach, ref gather, Around.Visit);
+        }
         if (job.Unknown.Count == 0) return;
 
         if (gather.InRange >= CrowdCount) range = MathF.Max(range, CrowdReach);

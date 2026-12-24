@@ -37,6 +37,11 @@ public sealed class ReplicationParts
     Dictionary<ZoneCoordinate, List<CharacterSnapshot>>? _byZone;
 
     /// <summary>
+    /// Whether this publish uses the six-face zone namespace.
+    /// </summary>
+    public bool Planetary { get; }
+
+    /// <summary>
     /// The machines with no storage shown, made on first use (<see cref="PublicMachines"/>).
     /// </summary>
     IReadOnlyList<MachineSnapshot>? _publicMachines;
@@ -63,6 +68,7 @@ public sealed class ReplicationParts
     internal ReplicationParts(World world, WorldSnapshot snapshot, World.PublishFacts facts)
     {
         _world = world;
+        Planetary = world.Planet is not null;
         Snapshot = snapshot;
         _facts = facts;
         PublishSerial = world.PublishSerial;
@@ -110,6 +116,17 @@ public sealed class ReplicationParts
     public static ZoneCoordinate ZoneOf(CharacterSnapshot c) => WorldLayout.ZoneOf(c.Position.X, c.Position.Z);
 
     /// <summary>
+    /// One wire address for both the outgoing character stream and the faction's subscription.
+    /// </summary>
+    internal int CharacterZone(CharacterSnapshot c)
+    {
+        if (!Planetary) return ZoneKeys.KeyOf(ZoneOf(c));
+
+        var p = c.Position;
+        return ZoneKeys.SurfaceKey(new SurfacePosition(c.Face, p.X, p.Z, p.Y).Zone);
+    }
+
+    /// <summary>
     /// The public characters by the zone they stand in, in slot order within a zone: what a zone's chunk is encoded from. Made on first use, once
     /// for the publish.
     /// </summary>
@@ -152,6 +169,8 @@ public sealed class ReplicationParts
     /// </summary>
     Dictionary<ZoneCoordinate, List<CharacterSnapshot>> GroupByZone()
     {
+        if (Planetary) throw new InvalidOperationException("Planetary streams require a face.");
+
         var zones = new Dictionary<ZoneCoordinate, List<CharacterSnapshot>>();
 
         foreach (var c in Characters)

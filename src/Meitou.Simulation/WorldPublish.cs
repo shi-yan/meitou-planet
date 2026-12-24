@@ -915,6 +915,7 @@ public sealed partial class World
         s.Lean = cold is { InSomething: Locks.HeldState.Bed, InWhat: { } lainIn } && Fixtures.Find(lainIn) is { } bed
             ? Locks.FixtureRegistry.LeanOf(bed)
             : cold?.ModHold?.Lean;
+        s.Face = state[i].Surface.Face;
         s.Position = DrawnPosition(cold, state[i].Position);
         s.Yaw = state[i].Yaw;
         if (Settings.Server is { AnimationProxy: true })

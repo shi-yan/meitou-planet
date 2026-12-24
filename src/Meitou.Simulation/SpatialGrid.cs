@@ -1,3 +1,5 @@
+using Meitou.Data.World;
+using Meitou.Simulation.Planet;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -20,6 +22,10 @@ public sealed class SpatialGrid
     /// The edge of a cell.
     /// </summary>
     readonly float _cellSize;
+    /// <summary>
+    /// Planet worlds index the sphere instead of flattening six charts into overlapping cells.
+    /// </summary>
+    readonly SurfaceIndex<int>? _surface;
     /// <summary>
     /// The (cell, slot) pairs of the living characters, sorted: the sort's scratch, copied out into the columns below.
     /// </summary>
@@ -48,8 +54,22 @@ public sealed class SpatialGrid
     /// <summary>
     /// A grid of cells <paramref name="cellSize"/> on a side.
     /// </summary>
-    public SpatialGrid(float cellSize)
+    public SpatialGrid(float cellSize) : this(cellSize, false)
     {
+    }
+
+    /// <summary>
+    /// Choose one topology for the lifetime of the grid.
+    /// </summary>
+    internal SpatialGrid(float cellSize, bool planetary)
+    {
+        if (planetary)
+        {
+            if (!(cellSize >= 1) || !float.IsFinite(cellSize)) throw new ArgumentOutOfRangeException(nameof(cellSize));
+
+            _surface = new(cellSize);
+        }
+
         if (!(cellSize > 0)) throw new ArgumentOutOfRangeException(nameof(cellSize));
 
         this._cellSize = cellSize;
@@ -66,6 +86,14 @@ public sealed class SpatialGrid
     /// </summary>
     internal void Build(CharacterTable table)
     {
+        if (_surface is not null)
+        {
+            _surface.Clear();
+            var actors = table.Previous;
+            for (int i = 0; i < actors.Length; i++) if (actors[i].Alive) _surface.Set(i, actors[i].Surface);
+            return;
+        }
+
         var alive = table.PreviousAlive;
         Reserve(alive.Length);
         Collect(alive, table.PreviousX, table.PreviousZ);
@@ -191,6 +219,8 @@ public sealed class SpatialGrid
     /// </summary>
     public void Query<TState>(float x, float z, float radius, ref TState state, QueryVisitor<TState> visit)
     {
+        if (_surface is not null) throw new InvalidOperationException("A planetary query needs a surface address.");
+
         var cells = Range(x, z, radius);
 
         for (int cx = cells.X0; cx <= cells.X1; cx++)
@@ -210,6 +240,8 @@ public sealed class SpatialGrid
     /// </summary>
     public void QueryWithin<TState>(float x, float z, float radius, ref TState state, QueryVisitor<TState> visit)
     {
+        if (_surface is not null) throw new InvalidOperationException("A planetary query needs a surface address.");
+
         var cells = Range(x, z, radius);
         var disc = new Disc(x, z, radius * radius);
 
@@ -222,9 +254,45 @@ public sealed class SpatialGrid
     }
 
     /// <summary>
+    /// Visit neighbours on any face in stable character slot order, using the same tick boundary as the planar grid.
+    /// </summary>
+    public void QuerySurface<TState>(SurfacePosition centre, double radius, ref TState state, QueryVisitor<TState> visit)
+    {
+        if (_surface is null) throw new InvalidOperationException("This world has a planar grid.");
+
+        var slots = _surface.Nearby(centre, radius);
+        slots.Sort();
+        foreach (int slot in slots) visit(slot, ref state);
+    }
+
+    /// <summary>
     /// Visits one found slot with the caller's state.
     /// </summary>
     public delegate void QueryVisitor<TState>(int slot, ref TState state);
+
+    /// <summary>
+    /// Original settlement fixtures use chart coordinates, including near the outer edge of the home map.
+    /// </summary>
+    internal void QueryHome<T>(float x, float z, float radius, ref T state, QueryVisitor<T> visit)
+    {
+        if (_surface is null) Query(x, z, radius, ref state, visit);
+        else QuerySurface(PlanetSurface.Resolve(PlanetFace.PositiveY, x, z), 2 * radius, ref state, visit);
+    }
+
+    /// <summary>
+    /// Broad phase for an offset combat box. Enclose the offset in the surface search so a box can span charts.
+    /// </summary>
+    internal void QueryAround<T>(in CharacterHot origin, float x, float z, float radius, ref T state, QueryVisitor<T> visit)
+    {
+        if (_surface is null)
+        {
+            Query(x, z, radius, ref state, visit);
+            return;
+        }
+
+        var offset = new Vector2(x - origin.Position.X, z - origin.Position.Z);
+        QuerySurface(origin.Surface, radius + offset.Length(), ref state, visit);
+    }
 
     /// <summary>
     /// The entries from <see cref="From"/> up to <see cref="To"/> (excluded).

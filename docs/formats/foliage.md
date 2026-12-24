@@ -9,6 +9,9 @@ Algorithm verification does not establish screenshot parity for complete generat
 
 - **BIOMES** `foliage` → FOLIAGE_LAYER list (in list order). A biome is keyed by its `index` colour
   (RGB, the colour the blend file and `biomemap.png` use). **Verified (decompiled)**.
+- **Observed** by enumerating base-game layers with `FoliageCatalog.Load`. Okran's Pride (0x786455) and
+  ForestLand (0x82A064) both use Basic_NEW_Grass on R and Basic Grass on G. Neither biome's direct
+  mesh entries set `limit to grass areas`. Foliage_CYPRUS-TYPE has minimum altitude 180 in both.
 - **FOLIAGE_LAYER**:
   - `meshes` → FOLIAGE_MESH, where the reference's value 0 is the number placed per zone.
   - `grass` → GRASS, where value 0 is the coverage channel: 0 reads overlay R, anything else overlay G.

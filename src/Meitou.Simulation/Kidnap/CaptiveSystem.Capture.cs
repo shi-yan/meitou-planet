@@ -145,8 +145,10 @@ public sealed partial class CaptiveSystem
                 Best = -1, BestD2 = float.MaxValue };
         ConsiderSensed(ref scan);
 
+        if (!world.Characters.OnHome(slot)) return -1;
+
         var p = world.Characters.Next[slot].Position;
-        world.Grid.Query(p.X, p.Z, AggroSystem.RangeOf(me, AggroSystem.OutdoorSight), ref scan, ConsiderNearby);
+        world.Grid.QueryHome(p.X, p.Z, AggroSystem.RangeOf(me, AggroSystem.OutdoorSight), ref scan, ConsiderNearby);
 
         return scan.Best;
     }
@@ -182,6 +184,8 @@ public sealed partial class CaptiveSystem
     static void Consider(ref DownScan st, int v, bool nearby = false)
     {
         var table = st.World.Characters;
+        if (!table.OnHome(v) || !table.OnHome(st.Self)) return;
+
         float d2 = Vector3.DistanceSquared(table.Next[st.Self].Position, table.Next[v].Position);
         if (!(d2 < st.BestD2) || !st.System.Eligible(st.World, st.Self, st.Me, v, st.Capture)) return;
 

@@ -174,7 +174,7 @@ public sealed partial class CombatSystem
             HitsSlaves = Relations is { } rel && rel.Knows(cold.Faction) && cold.Faction != rel.PlayerFaction
                 && world.Players.Of(cold.Faction) is null && !rel.Record(cold.Faction).AntiSlavery,
         };
-        world.Grid.Query(scan.Centre.X, scan.Centre.Y, zone.Deep + scan.Half + RangedTuning.MaxBodyRadius, ref scan, static (int c, ref ZoneScan z) =>
+        world.Grid.QueryAround(world.Characters.Previous[i], scan.Centre.X, scan.Centre.Y, zone.Deep + scan.Half + RangedTuning.MaxBodyRadius, ref scan, static (int c, ref ZoneScan z) =>
         {
             if (c == z.Self || z.Count == ZoneCapacity) return;
 
@@ -193,7 +193,7 @@ public sealed partial class CombatSystem
                     && !(z.Relations is { } relations && z.HitsSlaves && tc.SlaveState == 1 && !relations.IsAlly(z.Faction, tc.Faction))) return;
             }
 
-            var q = state[c].Position;
+            var q = z.Table.SeenFrom(z.Self, c);
             if (MathF.Abs(q.Y - z.Y) > z.High) return;
 
             var d = new Vector2(q.X, q.Z) - z.Centre;

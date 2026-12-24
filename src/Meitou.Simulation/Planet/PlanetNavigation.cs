@@ -1,0 +1,162 @@
+using Meitou.Data.World;
+using Meitou.Simulation.Navigation;
+
+namespace Meitou.Simulation.Planet;
+
+/// <summary>
+/// Local queries in one planetary world. Never consult the flat world's unqualified X/Z navigation data.
+/// </summary>
+public sealed class PlanetNavigation(PlanetTerrain terrain)
+{
+    /// <summary>
+    /// Static geometry supplied by the host at tick boundaries.
+    /// </summary>
+    PlanetWall[] _walls = [];
+
+    /// <summary>
+    /// Publish an immutable snapshot. Walkers sweep their next step again even on a cached route.
+    /// </summary>
+    public void SetWalls(IEnumerable<PlanetWall> walls) => _walls = walls.ToArray();
+
+    /// <summary>
+    /// Dedicated home-face level service. Ownership and disposal stay with the host.
+    /// </summary>
+    internal KenshiNavigation? Kenshi { get; private set; }
+
+    /// <summary>
+    /// Bind once before the first tick. The service must use this world's original Kenshi map and be exclusive to this planet.
+    /// </summary>
+    public void AttachKenshi(NavSystem service) => AttachKenshi(service, false);
+
+    /// <summary>
+    /// The interactive client already streams the level tiles for the population.
+    /// </summary>
+    internal void AttachKenshi(NavSystem service, bool hostStreams)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        if (Kenshi is not null || !terrain.HasTerrain(PlanetFace.PositiveY)) throw new InvalidOperationException(nameof(AttachKenshi));
+
+        Kenshi = new(service, hostStreams);
+    }
+
+    /// <summary>
+    /// External streaming gate. Null allows on-demand terrain reads everywhere.
+    /// </summary>
+    internal IReadOnlySet<PlanetZone>? Loaded { get; set; }
+
+    /// <summary>
+    /// Missing data suspends the order. Only a known obstruction initiates a detour.
+    /// </summary>
+    internal enum Passage { Clear, Pending, Blocked }
+
+    /// <summary>
+    /// Horizontal collision shared by walking and airborne segments.
+    /// </summary>
+    internal bool WallBetween(SurfacePosition from, SurfacePosition to, double radius)
+    {
+        if (_walls.Length == 0) return false;
+
+        var arc = new PlanetWall.Arc(PlanetSurface.Direction(from), PlanetSurface.Direction(to));
+        foreach (var wall in _walls)
+        {
+            if (wall.Blocks(arc, radius)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Test the complete short leg. A zone is an intersection of great-circle half-spaces, so an arc with both ends inside cannot leave it.
+    /// </summary>
+    internal Passage Sweep(SurfacePosition from, SurfacePosition to, double radius) => Sweep(from, to, radius, out _);
+
+    /// <summary>
+    /// Return the floor reached by this leg, including an elevated floor in a building.
+    /// </summary>
+    internal Passage Sweep(SurfacePosition from, SurfacePosition to, double radius, out double height)
+    {
+        height = WorldWater.Height;
+        if (Loaded is not null && !Resident(from, to)) return Passage.Pending;
+        if (WallBetween(from, to, radius)) return Passage.Blocked;
+
+        if (from.Face == to.Face && !terrain.HasTerrain(from.Face)) return Passage.Clear;
+        double distance = PlanetSurface.Distance(from, to);
+        const double spacing = WorldLayout.SampleSpacing / 4.0;
+        var previous = from;
+        if (distance > spacing)
+        {
+            var motion = SurfaceMotion.Towards(from, to);
+            for (double d = spacing; d < distance; d += spacing)
+            {
+                var sample = motion.Advance(d).Position;
+                var result = Segment(previous, sample, radius, out height);
+                if (result != Passage.Clear) return result;
+
+                previous = sample with { Height = height };
+            }
+        }
+
+        return Segment(previous, to, radius, out height);
+    }
+
+    /// <summary>
+    /// Only the original untapered map has Kenshi's walkable layers. Other charts use their own relief.
+    /// </summary>
+    Passage Segment(SurfacePosition from, SurfacePosition to, double radius, out double height)
+    {
+        if (Kenshi is not null && KenshiNavigation.Covers(to))
+            return Kenshi.Step(from, to, radius, out height);
+
+        height = terrain.TravelHeight(to);
+        return Steep(to) ? Passage.Blocked : Passage.Clear;
+    }
+
+    /// <summary>
+    /// Seed a prospective destination with a floor near the walker when both are inside the native mesh.
+    /// </summary>
+    internal SurfacePosition Destination(SurfacePosition from, SurfacePosition to)
+    {
+        if (Kenshi is null || !KenshiNavigation.Covers(to)) return to;
+
+        return to with { Height = Kenshi.Floor(to, from.Height, terrain.TravelHeight(to)) };
+    }
+
+    /// <summary>
+    /// Bisect only at changes of address. Stop at the precision used to snap zone lines.
+    /// </summary>
+    bool Resident(SurfacePosition from, SurfacePosition to)
+    {
+        if (!Loaded!.Contains(from.Zone) || !Loaded.Contains(to.Zone)) return false;
+        if (from.Zone == to.Zone) return true;
+
+        var a = PlanetSurface.Direction(from);
+        var b = PlanetSurface.Direction(to);
+        if ((a - b).Length * PlanetSurface.Radius <= 1e-8) return true;
+
+        var middle = PlanetSurface.FromCartesian((a + b).Normalized() * PlanetSurface.Radius);
+        return Resident(from, middle) && Resident(middle, to);
+    }
+
+    /// <summary>
+    /// Use the navigation terrain's even-sample diagonal, sea floor clamp and dry triangle slope threshold.
+    /// Heights include edits and the coastal taper of the addressed face.
+    /// </summary>
+    bool Steep(SurfacePosition point)
+    {
+        if (!terrain.HasTerrain(point.Face)) return false;
+
+        const int size = WorldLayout.SampleSpacing * NavTerrainTriangles.SampleStep;
+        const int last = WorldLayout.HalfWorldSize - size;
+        double x = Math.Min(last, Math.Floor(point.X / size) * size);
+        double z = Math.Min(last, Math.Floor(point.Z / size) * size);
+        double a = terrain.TravelHeight(new(point.Face, x, z));
+        double b = point.X - x > point.Z - z
+            ? terrain.TravelHeight(new(point.Face, x + size, z))
+            : terrain.TravelHeight(new(point.Face, x, z + size));
+        double c = terrain.TravelHeight(new(point.Face, x + size, z + size));
+        if (NavTerrainTriangles.Water(a <= WorldWater.Height, b <= WorldWater.Height, c <= WorldWater.Height)) return false;
+
+        double limit = size * ZoneGeometryGatherer.TerrainSlopeRise;
+        return (a - b) * (a - b) + (c - b) * (c - b) > limit * limit;
+    }
+}

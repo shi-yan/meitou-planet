@@ -99,6 +99,16 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
+        if (SurfaceOrders)
+        {
+            foreach (var command in commands)
+            {
+                if (command is FollowOrder follow) GiveFollow(world, follow);
+                if (command is MoveOrder move) GiveSurfaceMove(world, move);
+            }
+            return;
+        }
+
         _incomingOrderRoutes.Clear();
         ApplyAnswers(world);
         var table = world.Characters;
@@ -196,7 +206,11 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         if (order.IsMove)
         {
             var cold = table.Cold(slot)!;
-            if (result == StartResult.Started && cold.OrderMove) cold.MoveRoute = order.MoveRoute;
+            if (result == StartResult.Started && cold.OrderMove)
+            {
+                cold.MoveRoute = order.MoveRoute;
+                if (order.Face is { } face) cold.SurfaceGoal = new(face, order.Point.X, order.Point.Z);
+            }
 
             order.MoveRoute = null;
             return;
@@ -277,7 +291,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     public static Vector2 GoToFloor(World world, int slot, Vector3 at, byte mode)
     {
-        var floor = world.Walkability.FloorNear(at.X, at.Z, at.Y, FloorSlack) ?? at;
+        var floor = world.Planet is null ? world.Walkability.FloorNear(at.X, at.Z, at.Y, FloorSlack) ?? at : at;
         var flat = new Vector2(floor.X, floor.Z);
         GoTo(world.Characters, slot, flat, mode);
         var cold = world.Characters.Cold(slot)!;
@@ -336,6 +350,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         ref var n = ref table.Next[slot];
         var cold = table.Cold(slot)!;
         cold.OrderMove = false;
+        cold.SurfaceGoal = null;
+        cold.SurfaceRoute = null;
         cold.MoveRoute = null;
         cold.ArrivalFacing = null;
         cold.ArriveWithin = 0;
@@ -448,6 +464,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         n.Task = (byte)CharacterTask.Idle;
         n.PathCursor = 0;
         var cold = table.Cold(slot)!;
+        cold.SurfaceGoal = null;
+        cold.SurfaceRoute = null;
         cold.PathRequest = 0;
         cold.MoveRoute = null;
         ClearRoad(cold);
@@ -642,6 +660,33 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     OrderEntry MoveEntry(Vector3 point, float? facing = null, byte[]? route = null) =>
         new(TaskType.MoveCusOrdered, this) { Point = point, TaskPoint = point, Facing = facing, MoveRoute = route };
+
+    /// <summary>
+    /// Retain task and order ownership while the planet integrates movement.
+    /// </summary>
+    internal bool SurfaceOrders { get; init; }
+
+    /// <summary>
+    /// Each queued point retains the chart on which it was picked.
+    /// </summary>
+    void GiveSurfaceMove(World world, MoveOrder order)
+    {
+        var table = world.Characters;
+        foreach (var id in world.Ordered(order, order.Characters))
+        {
+            if (!table.TryResolveNext(id, out int slot)) continue;
+
+            var point = order.Points?.GetValueOrDefault(id, order.Target) ?? order.Target;
+            var face = order.TargetFace ?? table.Next[slot].Surface.Face;
+            const int half = WorldLayout.HalfWorldSize;
+            if (!Enum.IsDefined(face) || !(Math.Abs(point.X) <= half && Math.Abs(point.Z) <= half)) continue;
+
+            var entry = MoveEntry(point, FacingOf(order, id));
+            entry.Face = face;
+            table.Cold(slot)!.FollowOrder = CharacterId.None;
+            PlayerOrders.Give(world, slot, entry, order.Queued);
+        }
+    }
 
     /// <summary>
     /// The characters' points of a move order (order 0x1d in <c>FUN_1407f9e20</c>, <b>Verified</b>): an animal that the building the order is on
@@ -943,6 +988,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     public void Schedule(World world)
     {
+        if (SurfaceOrders) return;
+
         _incomingOrderRoutes.Clear();
         Fights ??= world.Systems.OfType<CombatSystem>().FirstOrDefault();
         _carriers = world.CarrierSpaces;
@@ -1522,6 +1569,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     public void Think(World world, Partition part)
     {
+        if (SurfaceOrders) return;
+
         var table = world.Characters;
         var prev = table.Previous;
         var next = table.Next;
@@ -1828,7 +1877,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// owner (a slave's: Task_FollowLeader, the owner first, <c>FUN_14033b160</c>; Meitou's owner is the leader of the master squad,
     /// <see cref="Kidnap.ObedientSlave.OwnerOf"/>), else its squad's leader.
     /// </summary>
-    static CharacterId Followed(World world, Squad? squad, CharacterCold cold) =>
+    internal static CharacterId Followed(World world, Squad? squad, CharacterCold cold) =>
         !cold.FollowOrder.IsNone ? cold.FollowOrder : cold.Ai is { FollowTarget.IsNone: false } follows ? follows.FollowTarget
         : Kidnap.ObedientSlave.OwnerOf(world, cold) is { } owner ? owner
         : squad is not null ? Population.PopulationSystem.ActingLeaderOf(world, squad)
@@ -2268,6 +2317,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     public void Move(World world, Partition part)
     {
+        if (SurfaceOrders) return;
+
         var table = world.Characters;
         var prev = table.Previous;
         var next = table.Next;
@@ -3570,7 +3621,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// A body's radius, its footprint (a human's when it has no race data) times its size k: the original's <c>getRadius</c>, which its
     /// avoidance circle takes (docs/game/pathfinding.md "Bodies in the way"), so a young Bonedog counts less than its race's 10.
     /// </summary>
-    static float Footprint(CharacterCold? cold) =>
+    internal static float Footprint(CharacterCold? cold) =>
         (cold?.FootprintRadius > 0 ? cold.FootprintRadius : CombatTuning.DefaultFootprint) * (cold?.Medical?.ScaleK ?? 1);
 
     /// <summary>

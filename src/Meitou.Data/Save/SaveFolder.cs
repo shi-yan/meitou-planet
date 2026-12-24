@@ -90,6 +90,11 @@ public sealed partial class SaveFolder
     public const string TerrainPatchesName = "meitou-terrain.dat";
 
     /// <summary>
+    /// Planetary session marker and per-face edits.
+    /// </summary>
+    public const string PlanetName = "meitou-planet.dat";
+
+    /// <summary>
     /// Meitou's map patch file at the save's root (docs/game/map-patches.md, <see cref="SaveMapPatches"/>); the original ignores it.
     /// </summary>
     public const string MapPatchesName = "meitou-maps.dat";

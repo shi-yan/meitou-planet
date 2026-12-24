@@ -1,4 +1,6 @@
 using System.Numerics;
+using Meitou.Data.World;
+using Meitou.Simulation.Planet;
 
 namespace Meitou.Simulation.Combat;
 
@@ -11,6 +13,11 @@ struct Projectile
     /// The bolt's number, in firing order (its rolls and the snapshot's identity).
     /// </summary>
     public int Id;
+
+    /// <summary>
+    /// The fixed local frame for a planetary bolt.
+    /// </summary>
+    public SurfacePosition? Origin;
 
     /// <summary>
     /// The shooter and its intended target (slot and generation), and the shooter's faction when it fired.
@@ -83,6 +90,12 @@ struct Projectile
         h.Add(ShooterGeneration);
         h.Add(Target);
         h.Add(TargetGeneration);
+        if (Origin is { } origin)
+        {
+            h.Add((int)origin.Face);
+            h.Add(BitConverter.DoubleToInt64Bits(origin.X));
+            h.Add(BitConverter.DoubleToInt64Bits(origin.Z));
+        }
         h.Add(Position);
         h.Add(Direction);
         h.Add(Speed);
@@ -125,6 +138,11 @@ sealed class ProjectileFlight
         /// The shooter and the friend just passed, both left out.
         /// </summary>
         public int Shooter, Skip;
+
+        /// <summary>
+        /// Coordinates of the launch frame, when present.
+        /// </summary>
+        public SurfacePosition? Origin;
 
         /// <summary>
         /// The step's start and its length and direction.
@@ -217,8 +235,21 @@ sealed class ProjectileFlight
         {
             var p = _projectiles[k];
             float scale = p.Stuck ? 1 : MathF.Max(1, p.Speed * 0.005f);
-            list[k] = new ProjectileSnapshot(p.Id, p.Position, p.Direction, scale, p.Stuck, p.Mesh)
+            var position = p.Position;
+            var direction = p.Direction;
+            var face = PlanetFace.PositiveY;
+            if (p.Origin is { } origin)
             {
+                var point = SurfaceRay.At(origin, position);
+                face = point.Face;
+                position = new((float)point.X, position.Y, (float)point.Z);
+                var local = PlanetSurface.Frame(point).Local(PlanetSurface.Frame(origin).Global(new(direction.X, direction.Y, direction.Z)));
+                direction = new((float)local.X, (float)local.Y, (float)local.Z);
+            }
+
+            list[k] = new ProjectileSnapshot(p.Id, position, direction, scale, p.Stuck, p.Mesh)
+            {
+                Face = face,
                 Shooter = new CharacterId(p.Shooter, p.ShooterGeneration),
                 Speed = p.Stuck ? 0 : p.Speed,
                 TracerLength = p.TracerLength,
@@ -315,7 +346,7 @@ sealed class ProjectileFlight
         {
             // The ground, a building, a map feature or foliage first along the step (the flight mask 0x87fde47; collision still being read is not
             // there yet), then the nearest body before it.
-            float ground = combat.ShotHit(world, p.Position, seg, RangedTuning.FlightTerrainStep, out bool building, out _, foliage: true);
+            float ground = combat.ShotHit(world, p.Position, seg, RangedTuning.FlightTerrainStep, out bool building, out _, foliage: true, origin: p.Origin);
             int v = FirstBody(world, p, seg, step, after, ground, out float best);
             if (v >= 0)
             {
@@ -360,6 +391,7 @@ sealed class ProjectileFlight
             Table = world.Characters,
             Shooter = p.Shooter,
             Skip = p.Passed,
+            Origin = p.Origin,
             From = p.Position,
             Seg = seg,
             After = after,
@@ -367,12 +399,15 @@ sealed class ProjectileFlight
             Hit = -1,
         };
         var mid = p.Position + seg * 0.5f;
-        world.Grid.Query(mid.X, mid.Z, step * 0.5f + RangedTuning.MaxHullReach, ref scan, static (int other, ref FlightScan st) =>
+        var centre = new CharacterHot { Surface = p.Origin ?? default };
+        world.Grid.QueryAround(centre, mid.X, mid.Z, step * 0.5f + RangedTuning.MaxHullReach, ref scan, static (int other, ref FlightScan st) =>
         {
             if (other == st.Shooter || other == st.Skip || !CombatSystem.Shootable(st.Table.Previous, st.Table, other)) return;
 
             var half = CombatSystem.HullHalf(st.Table.Cold(other)!);
-            if (!CombatSystem.HitHull(st.From, st.Seg, st.Table.Previous[other].Position, half, out float t)) return;
+            ref readonly var actor = ref st.Table.Previous[other];
+            var at = st.Origin is { } origin ? SurfaceRay.Project(origin, actor.Surface) : actor.Position;
+            if (!CombatSystem.HitHull(st.From, st.Seg, at, half, out float t)) return;
             if (t > st.After && (t < st.Best || t == st.Best && other < st.Hit))
             {
                 st.Best = t;
@@ -403,7 +438,7 @@ sealed class ProjectileFlight
     /// </summary>
     void Land(World world, ref int k, ref Projectile p, Vector3 at, bool building)
     {
-        var normal = GroundNormal(world.Walkability, at.X, at.Z);
+        var normal = GroundNormal(world, at.X, at.Z, p.Origin);
         if (!building && MathF.Abs(Vector3.Dot(normal, p.Direction)) < RangedFormulas.Grazing)
         {
             _projectiles.RemoveAt(k--);
@@ -448,10 +483,14 @@ sealed class ProjectileFlight
     /// <summary>
     /// The terrain's normal at (<paramref name="x"/>, <paramref name="z"/>), from the heights one unit either side.
     /// </summary>
-    static Vector3 GroundNormal(IWalkability walk, float x, float z)
+    static Vector3 GroundNormal(World world, float x, float z, SurfacePosition? origin)
     {
-        float dx = walk.TerrainHeight(x - 1, z) - walk.TerrainHeight(x + 1, z);
-        float dz = walk.TerrainHeight(x, z - 1) - walk.TerrainHeight(x, z + 1);
+        float Height(float x, float z) => origin is { } anchor
+            ? (float)world.Planet!.Terrain.RayHeight(SurfaceRay.At(anchor, new(x, 0, z)))
+            : world.Walkability.TerrainHeight(x, z);
+
+        float dx = Height(x - 1, z) - Height(x + 1, z);
+        float dz = Height(x, z - 1) - Height(x, z + 1);
 
         return Vector3.Normalize(new Vector3(dx, 2, dz));
     }

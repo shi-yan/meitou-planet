@@ -117,6 +117,31 @@ public sealed class TerrainStreamer : IDisposable
     readonly TerrainHeightmap _map;
 
     /// <summary>
+    /// Independent planetary reader for this camera, null in flat sessions.
+    /// </summary>
+    PlanetWindows? _planet;
+
+    /// <summary>
+    /// Whole-chart switch on the same worker as fine windows.
+    /// </summary>
+    Task<PlanetWindows.Chart>? _chart;
+
+    /// <summary>
+    /// The currently drawn chart, null until the first planetary upload.
+    /// </summary>
+    internal PlanetFace? DrawnFace { get; private set; }
+
+    /// <summary>
+    /// The chart requested by the session.
+    /// </summary>
+    internal PlanetFace ViewFace { get; set; } = PlanetFace.PositiveY;
+
+    /// <summary>
+    /// Enable the independent planetary window reader once for this renderer.
+    /// </summary>
+    internal void EnablePlanet(string marsPath) => _planet ??= new(_map, marsPath);
+
+    /// <summary>
     /// Cells per side of a window, and the heightmap's sample step it is read at (1: every sample).
     /// </summary>
     readonly int _cells, _step;
@@ -251,7 +276,7 @@ public sealed class TerrainStreamer : IDisposable
     /// <summary>
     /// Nothing is being read, uploaded or swapped (a standby's read is not waited for: a far squad member does not hold up the loading screen).
     /// </summary>
-    public bool Idle => (_job is null || _jobStandby) && _refresh is null && _changed.Count == 0 && !_swapping && _uploads.Count == 0
+    public bool Idle => (_planet is null || DrawnFace == ViewFace && _chart is null) && (_job is null || _jobStandby) && _refresh is null && _changed.Count == 0 && !_swapping && _uploads.Count == 0
         && (_textures?.Idle ?? true);
 
     /// <summary>
@@ -314,6 +339,7 @@ public sealed class TerrainStreamer : IDisposable
     {
         try
         {
+            _chart?.Wait(5000);
             _job?.Wait(5000);
             _refresh?.Wait(5000);
         }
@@ -322,6 +348,7 @@ public sealed class TerrainStreamer : IDisposable
         }
 
         _standbys.DropAll();
+        _planet?.Dispose();
         _map.Dispose();
     }
 
@@ -341,15 +368,47 @@ public sealed class TerrainStreamer : IDisposable
     void Update(Vector3 eye, double budgetMs)
     {
         _standbys.Trim();
-        FollowPatches();
+        if (_planet is null || DrawnFace == PlanetFace.PositiveY) FollowPatches();
         ApplyFinishedJob();
         ApplyFinishedRefresh();
-        RequestWindow(eye);
+        if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) ChangeChart(_planet, eye);
+        else RequestWindow(eye);
         if (_textures is not null)
             (_textures.GroundUnderEye, _textures.EyeForward, _textures.Guard, _textures.Areas) = (GroundUnderEye, EyeForward, Guard, Areas);
 
         _textures?.Update(eye, MaterialDistance, _uploads, Ahead, Kept);
         _uploads.Run(budgetMs);
+    }
+
+    /// <summary>
+    /// Drain work for the previous chart before reusing the worker and discarding its standby windows.
+    /// </summary>
+    void ChangeChart(PlanetWindows planet, Vector3 eye)
+    {
+        if (_job is not null || _refresh is not null || _swapping || _standbys.Uploading) return;
+        if (_chart is null)
+        {
+            _standbys.DropAll();
+            var face = ViewFace;
+            var (column, row) = Origin(eye);
+            _chart = BackgroundWork.Run(() => planet.Read(face, column, row, _cells, _step));
+            return;
+        }
+
+        if (!_chart.IsCompleted) return;
+
+        var chart = _chart.GetAwaiter().GetResult();
+        _chart = null;
+        if (chart.Face != ViewFace) return;
+
+        _swapping = true;
+        _terrain.ChangeChart(chart, _uploads, () =>
+        {
+            DrawnFace = chart.Face;
+            _swapping = false;
+            HeightWindows++;
+            Console.WriteLine("planet    rendered " + chart.Face);
+        });
     }
 
     /// <summary>
@@ -423,7 +482,9 @@ public sealed class TerrainStreamer : IDisposable
         _jobStandby = standby;
         _job = BackgroundWork.Run(() =>
         {
-            var window = _map.ReadWindow(column0, row0, _cells + 1, _cells + 1, _step);
+            var window = _planet is not null && DrawnFace is { } face
+                ? _planet.Window(face, column0, row0, _cells + 1, _step)
+                : _map.ReadWindow(column0, row0, _cells + 1, _cells + 1, _step);
             var bounds = _terrain.MeasureBounds(window);
             LastWindowMs = watch.Elapsed.TotalMilliseconds;
             return (window, bounds);
@@ -461,13 +522,19 @@ public sealed class TerrainStreamer : IDisposable
         if (_step >= WorldFrame.CoarseStep) return false;   // as coarse as the whole-world grid: nothing to gain
         if (Within(fine, eye, RecentreFraction)) return false;
 
+        (column0, row0) = Origin(eye);
+        return column0 != fine.Column0 || row0 != fine.Row0 || fine.Columns != _cells + 1;
+    }
+
+    /// <summary>
+    /// The aligned source window under the camera, clipped to a single face.
+    /// </summary>
+    (int Column, int Row) Origin(Vector3 eye)
+    {
         int align = _step * 64, span = _cells * _step, max = _map.Size - 1 - span;
         var (sc, sr) = WorldLayout.ToSample(eye.X, eye.Z);
         int Axis(double s) => Math.Clamp((int)Math.Round((s - span / 2.0) / align) * align, 0, Math.Max(max, 0));
-        (column0, row0) = (Axis(sc), Axis(sr));
-
-        // Already there (the eye is past the edge of the world, or the window covers it all).
-        return column0 != fine.Column0 || row0 != fine.Row0 || fine.Columns != _cells + 1;
+        return (Axis(sc), Axis(sr));
     }
 
     #region Terrain patches

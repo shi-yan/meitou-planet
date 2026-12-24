@@ -110,6 +110,7 @@ sealed class WorldFrameRunner(GameHost host)
     internal void PrepareWorldFrame(float aspect)
     {
         host.SyncReplicaEpoch();
+        host.CameraSync.FollowPlanet();
         FeedFrameClocks();
         UpdateFrameEffects(aspect);
         host.FactionDyePreview.SyncFrame();
@@ -246,6 +247,7 @@ sealed class WorldFrameRunner(GameHost host)
     internal void StepSessionRequests(double frameDt)
     {
         host.SyncReplicaEpoch();
+        host.CameraSync.FollowPlanet();
         host.SyncGearDyeMode();
         host.News.Pump();
         host.FeedbackCapture.HandleFeedback();   // a replica sends feedback too, the server's save with it

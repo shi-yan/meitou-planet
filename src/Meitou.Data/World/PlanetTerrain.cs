@@ -1,0 +1,197 @@
+namespace Meitou.Data.World;
+
+/// <summary>
+/// Six charts with independent edits. The caller keeps the source maps open for the lifetime of the cache.
+/// </summary>
+public sealed class PlanetTerrain
+{
+    /// <summary>
+    /// Immutable source selection for each chart. A null entry is open sea with a zero-height bed.
+    /// </summary>
+    readonly TerrainHeightmap?[] _maps;
+
+    /// <summary>
+    /// Repeat one source across all six charts.
+    /// </summary>
+    public PlanetTerrain(TerrainHeightmap source) : this(_ => source)
+    {
+    }
+
+    /// <summary>
+    /// Resolve each chart once before loading any tiles.
+    /// </summary>
+    public PlanetTerrain(Func<PlanetFace, TerrainHeightmap?> select)
+    {
+        _maps = Enum.GetValues<PlanetFace>().Select(select).ToArray();
+    }
+
+    /// <summary>
+    /// One camera block of source zones. Each includes the far row and column for interpolation on shared edges.
+    /// </summary>
+    public const int TileLimit = 9;
+
+    /// <summary>
+    /// Share the read-only sources but give a replacement world independent tiles and edit snapshots.
+    /// </summary>
+    public PlanetTerrain Fresh() => new(face => _maps[(int)face]);
+
+    /// <summary>
+    /// Most recently used first. Read and edit on the owning thread.
+    /// </summary>
+    readonly LinkedList<(PlanetZone Zone, HeightWindow Heights)> _tiles = [];
+
+    /// <summary>
+    /// Occupied zones are outside the eviction queue. Only the tick thread changes the working set.
+    /// </summary>
+    readonly Dictionary<PlanetZone, HeightWindow> _occupied = [];
+
+    /// <summary>
+    /// Keep each active actor's source tile resident. Return vacated tiles to the bounded cache.
+    /// </summary>
+    public void Stream(IReadOnlySet<PlanetZone> active)
+    {
+        foreach (var zone in _occupied.Keys.Where(z => !active.Contains(z)).ToArray())
+        {
+            Remember(zone, _occupied[zone]);
+            _occupied.Remove(zone);
+        }
+
+        foreach (var zone in active)
+        {
+            if (_occupied.ContainsKey(zone)) continue;
+            if (_maps[(int)zone.Face] is not { Size: WorldLayout.HeightmapSize } source) continue;
+
+            var patches = Patches(zone.Face);
+            var window = Tile(source, zone, patches);
+            _tiles.RemoveFirst();
+            _occupied.Add(zone, window);
+        }
+    }
+
+    /// <summary>
+    /// Whether this chart has relief above the common seabed.
+    /// </summary>
+    public bool HasTerrain(PlanetFace face) => _maps[(int)face] is not null;
+
+    /// <summary>
+    /// Resident height tiles, excluding any terrain already submitted to the game.
+    /// </summary>
+    public int ResidentTiles => _tiles.Count + _occupied.Count;
+
+    /// <summary>
+    /// Cumulative cache misses for diagnostics.
+    /// </summary>
+    public int TileReads { get; private set; }
+
+    /// <summary>
+    /// Face-local edit snapshots, initially sharing only immutable base terrain.
+    /// </summary>
+    readonly Dictionary<PlanetFace, TerrainPatches> _patches = [];
+
+    /// <summary>
+    /// Immutable edits for a face's terrain and navigation workers.
+    /// </summary>
+    public TerrainPatches Patches(PlanetFace face) => _patches.GetValueOrDefault(face, TerrainPatches.Empty);
+
+    /// <summary>
+    /// Replace the edits for one continent.
+    /// </summary>
+    public void SetPatches(PlanetFace face, TerrainPatches patches)
+    {
+        ArgumentNullException.ThrowIfNull(patches);
+        if (ReferenceEquals(Patches(face), patches)) return;
+
+        _patches[face] = patches;
+        foreach (var zone in _occupied.Keys.Where(z => z.Face == face).ToArray()) _occupied.Remove(zone);
+
+        var node = _tiles.First;
+        while (node is not null)
+        {
+            var next = node.Next;
+            if (node.Value.Zone.Face == face) _tiles.Remove(node);
+
+            node = next;
+        }
+    }
+
+    /// <summary>
+    /// Load just the requested chart tile. Repeated samples on either side of a seam keep both tiles hot.
+    /// </summary>
+    HeightWindow Tile(TerrainHeightmap source, PlanetZone zone, TerrainPatches patches)
+    {
+        if (_occupied.TryGetValue(zone, out var resident)) return resident;
+
+        for (var node = _tiles.First; node is not null; node = node.Next)
+        {
+            if (node.Value.Zone != zone) continue;
+            if (node != _tiles.First)
+            {
+                _tiles.Remove(node);
+                _tiles.AddFirst(node);
+            }
+
+            return node.Value.Heights;
+        }
+
+        const int cells = WorldLayout.SamplesPerZone;
+        var window = source.ReadWindow(zone.Local.X * cells, zone.Local.Y * cells, cells + 1, cells + 1, 1, patches);
+        Remember(zone, window);
+        TileReads++;
+        return window;
+    }
+
+    /// <summary>
+    /// Keep only the most recent unoccupied tiles.
+    /// </summary>
+    void Remember(PlanetZone zone, HeightWindow window)
+    {
+        if (_tiles.Count == TileLimit) _tiles.RemoveLast();
+
+        _tiles.AddFirst((zone, window));
+    }
+
+    /// <summary>
+    /// Width of the coastal band where native map geometry no longer coincides with the planetary terrain.
+    /// </summary>
+    public const int CoastWidth = WorldLayout.ZoneSize / 2;
+
+    /// <summary>
+    /// Shared by simulation heights and renderer windows at every resolution.
+    /// </summary>
+    public static double CoastWeight(double x, double z) =>
+        Math.Clamp((WorldLayout.HalfWorldSize - Math.Max(Math.Abs(x), Math.Abs(z))) / CoastWidth, 0, 1);
+
+    /// <summary>
+    /// Match the globe prototype's half-zone coastal taper to a common seabed.
+    /// </summary>
+    public double Ground(SurfacePosition point)
+    {
+        point.Validate();
+        var source = _maps[(int)point.Face];
+        if (source is null) return 0;
+
+        double weight = CoastWeight(point.X, point.Z);
+        var patches = Patches(point.Face);
+
+        // A reduced heightmap has different sample spacing. At a rounded zone boundary the point can lie just outside its tile.
+        if (source.Size == WorldLayout.HeightmapSize && Tile(source, point.Zone, patches).TryHeightAt(point.X, point.Z, out float height))
+            return weight * height;
+
+        return weight * source.HeightAt(point.X, point.Z, patches);
+    }
+
+    /// <summary>
+    /// Height for a surface traveller on land or afloat.
+    /// </summary>
+    public double TravelHeight(SurfacePosition point) => Math.Max(Ground(point), WorldWater.Height);
+
+    /// <summary>
+    /// Immutable height source for parallel ray tests. Never touches tile residency.
+    /// </summary>
+    public double RayHeight(SurfacePosition point)
+    {
+        point.Validate();
+        var source = _maps[(int)point.Face];
+        return source is null ? 0 : CoastWeight(point.X, point.Z) * source.HeightAt(point.X, point.Z, Patches(point.Face));
+    }
+}

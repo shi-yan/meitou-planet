@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mars · Terrain explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171b;color:#f2eee4;font:15px system-ui,sans-serif}
+header,main{max-width:1430px;margin:auto;padding:18px 3vw;display:flex;gap:26px}header{justify-content:space-between;align-items:center;border-bottom:1px solid #344045}
+h1{font-size:22px;margin:0;font-weight:550}b,output,a{color:#ffb181}b{letter-spacing:3px;font-size:14px;margin-right:16px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 335px}aside{display:flex;flex-direction:column;gap:13px}
+nav,label,footer{display:flex;justify-content:space-between;align-items:center;gap:7px}nav{margin-bottom:12px;flex-wrap:wrap}
+button,select{border:1px solid #425157;color:inherit;background:#1c272c;padding:9px 13px;border-radius:6px;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#ffc797}button.active,#save{background:#ffb181;color:#241910;border-color:#ffb181}
+canvas{width:100%;display:block;touch-action:none;border-radius:5px;cursor:crosshair}#view{cursor:grab}#view:active{cursor:grabbing}
+#map{border:1px solid #38474d}input{accent-color:#ffb181;width:100%;margin:0}small,footer,header a,#info{font-size:13px;color:#b4c4c7;line-height:1.5}
+#info{padding:13px 0}footer{flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #344045}output,footer{font-variant-numeric:tabular-nums}
+#status{font-size:13px}#actions{display:flex;gap:8px}#actions>*{flex:1}button:disabled{opacity:.6}
+@media(max-width:850px){main{grid-template-columns:1fr}header a{display:none}aside{display:grid;grid-template-columns:1fr}#map{max-width:480px}}
+</style>
+<header><h1><b>MARS</b>Terrain explorer</h1><a href="https://pds-geosciences.wustl.edu/missions/mgs/megdr.html" target="_blank" rel="noopener">NASA · Mars Global Surveyor / MOLA ↗</a></header>
+<main>
+<section>
+<nav><div id="modes"><button class="active">Relief</button> <button>Slope</button> <button>Height</button></div><span id="location">Loading elevation grids…</span></nav>
+<canvas id="view" width="896" height="896" aria-label="Drag to pan the selected Mars region"></canvas>
+<footer><span id="water"></span><span id="steep"></span><span id="peak"></span></footer>
+<div id="info"></div>
+</section>
+<aside>
+<select id="places" aria-label="Region">
+<option>Valles Marineris</option><option>Hellas basin</option><option>Olympus Mons</option><option>Chryse Planitia</option><option>Gale crater</option><option disabled>Custom region</option></select>
+<canvas id="map" width="720" height="360" aria-label="Mars global elevation map with selected area"></canvas>
+<small>Drag the box or click anywhere on Mars. North is up. The finer grid loads inside 0–44° S, 0–90° W.</small>
+<label for="span">Crop width <output id="size"></output></label>
+<input type="range" id="span" min="4" max="88" step=".25" value="24">
+<label for="sea">Ocean level <output id="line"></output></label>
+<input type="range" id="sea" min="-8300" max="21500" step="1" value="2190">
+<button id="match">Set water to 38% before edge fade</button>
+<label for="gain">Vertical scale <output id="scale"></output></label>
+<input type="range" id="gain" min="0.05" max="2.5" step=".05" value=".5">
+<label for="rim">Coastal fade <output id="edge"></output></label>
+<input type="range" id="rim" min="0" max="20" step=".5" value="5">
+<div id="actions"><button id="png">Save PNG</button><button id="save">Export TIFF</button></div>
+<small id="status">TIFF · 16,385 × 16,385 · 16-bit · 512 MiB. Export separately from the installed game.</small>
+</aside>
+</main>
+<script src="terrain.js"></script>
+<script src="grids.js"></script>
+<script src="app.js"></script>
+</html>

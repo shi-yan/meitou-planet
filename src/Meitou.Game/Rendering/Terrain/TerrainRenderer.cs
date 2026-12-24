@@ -361,7 +361,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// <summary>
     /// The patches' height bounds for culling, widened by each window drawn.
     /// </summary>
-    readonly TerrainHeightBounds _bounds;
+    TerrainHeightBounds _bounds;
 
     /// <summary>
     /// The terrain's conservative height bounds pyramid (for culling decal cells against the camera frustum).
@@ -551,6 +551,24 @@ public sealed unsafe class TerrainRenderer : IDisposable
         }
 
         _coarse = coarse;
+    }
+
+    /// <summary>
+    /// Publish the new chart's coarse grid and bounds in the same upload step as its fine texture.
+    /// </summary>
+    internal void ChangeChart(PlanetWindows.Chart chart, UploadQueue uploads, Action done)
+    {
+        UploadFine(chart.Fine, chart.Bounds.Measure(chart.Fine), uploads, texture =>
+        {
+            using var batch = _gpu.Uploads.Begin();
+            batch.Write(_coarseTexture.Texture, 0, 0, Rect(0, 0, _coarseSize, _coarseSize),
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(chart.Coarse.AsSpan()));
+            _coarse = chart.Coarse;
+            _bounds = chart.Bounds;
+            _retired.Add((_fineTexture, _frameNumber));
+            Swap(new FineStandby(texture, chart.Fine, null));
+            GroundChanged([(0, 0, WorldLayout.HeightmapSize, WorldLayout.HeightmapSize)]);
+        }, done);
     }
 
     /// <summary>

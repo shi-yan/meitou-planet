@@ -188,6 +188,7 @@ public static partial class SaveCapture
             options.HandlesWritten?.Invoke(pass.Handles);
             game.LastingIds = world.LastingIds.Write(game, pass.ColdHandles);
             game.TerrainPatches = world.Terrain.Write();
+            game.Planet = world.Planet is { } planet ? PlanetSave.Write(planet.Terrain) : null;
             game.MapPatches = world.Maps.Write();
             game.LootRecovery = SaveLootRecovery.Write(world.LootRecovery.Write());
             HouseMarketSave.Capture(world, data, game);
@@ -1175,6 +1176,9 @@ public static partial class SaveCapture
 
         // Where and which way.
         sc.Position = hot.Position;
+        if (world.Planet is not null && !id.IsNone && sc.GameState is { } state)
+            PlanetSave.WriteActor(state, world.Characters.Previous[id.Slot].Surface, cold.SurfaceGoal);
+
         var link = cold.Save;
         sc.Rotation = link is not null && MathF.Abs(SaveRotation.Difference(hot.Yaw, link.Yaw)) < 1e-4f ? link.Rotation : SaveRotation.OfYaw(hot.Yaw);
         if (sc.GameState is { } g) WriteGameState(g, builder, world, data, options, clock, buildings, sc, cold, id, isLeader, orders, link, isNew);
@@ -1738,6 +1742,9 @@ public static partial class SaveCapture
                 builder.RemoveCharacter(platoon, sc);
                 continue;
             }
+
+            if (m.Live.IsNone && m.Surface is { } point && sc.GameState is { } state)
+                PlanetSave.WriteActor(state, point, m.Cold?.SurfaceGoal);
 
             if (!m.Live.IsNone && table.IsAlive(m.Live))
             {

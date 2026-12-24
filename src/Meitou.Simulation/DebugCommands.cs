@@ -507,6 +507,11 @@ public sealed record DebugSpawn(string Record, Vector2 At, string? Faction = nul
     public const string HostileFaction = "hostile";
 
     /// <summary>
+    /// Surface chart of the spawn point in a planetary world.
+    /// </summary>
+    public PlanetFace Face { get; init; } = PlanetFace.PositiveY;
+
+    /// <summary>
     /// The spawn must aggro: its members get the "Attack enemies" goal (16) even though their synthetic template lists no packages (the debug menu's
     /// "Spawn NPC (hostile)" row).
     /// </summary>
@@ -1279,7 +1284,13 @@ static class DebugCheats
             if (!table.TryResolveNext(id, out int slot)) continue;
             float x = teleport.Target.X + 10 * k++, z = teleport.Target.Z;
             TaskStart.Stand(table, slot);
-            table.Next[slot].Position = new Vector3(x, world.Walkability.GroundHeight(x, z, teleport.Target.Y), z);
+            if (world.Planet is { } planet)
+            {
+                var point = PlanetSurface.Resolve(table.Next[slot].Surface.Face, x, z);
+                table.Next[slot].Surface = point with { Height = planet.Terrain.TravelHeight(point) };
+                Movement.MovementSystem.Stop(table, slot);
+            }
+            else table.Next[slot].Position = new Vector3(x, world.Walkability.GroundHeight(x, z, teleport.Target.Y), z);
             table.Next[slot].Velocity = Vector3.Zero;
         }
     }

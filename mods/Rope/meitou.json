@@ -1,0 +1,6 @@
+{
+  "id": "Rope",
+  "apiVersion": 10,
+  "assemblies": ["Rope.dll"],
+  "entry": "Rope.RopeMod"
+}

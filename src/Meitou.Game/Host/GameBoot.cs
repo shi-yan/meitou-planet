@@ -19,6 +19,7 @@ using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Editing;
 using Meitou.Simulation.Population;
+using Meitou.Simulation.Planet;
 using Meitou.Simulation.Replication;
 using Meitou.Simulation.Saving;
 using Meitou.Simulation.Session;
@@ -45,6 +46,41 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     /// opened on the first change.
     /// </summary>
     TerrainHeightmap? _terrainGround;
+
+    /// <summary>
+    /// Optional local planetary game. The second chart is the user's Mars heightmap.
+    /// </summary>
+    readonly string? _marsPath = Environment.GetEnvironmentVariable("MEITOU_PLANET_MARS");
+
+    /// <summary>
+    /// Owned independently of the render thread's terrain reader.
+    /// </summary>
+    TerrainHeightmap? _mars;
+
+    /// <summary>
+    /// Planetary mode is local and requires a populated world.
+    /// </summary>
+    internal bool Planetary => !string.IsNullOrWhiteSpace(_marsPath) && host.Replica is null && host.Nav is not null;
+
+    /// <summary>
+    /// Share the host's native navigation service and retain separate terrain sources for the session.
+    /// </summary>
+    PlanetWorldSource? PlanetSource()
+    {
+        if (!Planetary) return null;
+
+        _terrainGround ??= OpenTerrainGround();
+        _mars ??= TerrainHeightmap.OpenUnrepaired(_marsPath!);
+        host.Gpu?.Streamer?.EnablePlanet(_marsPath!);
+        var terrain = new PlanetTerrain(face => face switch
+        {
+            PlanetFace.PositiveY => _terrainGround,
+            PlanetFace.PositiveX => _mars,
+            _ => null
+        });
+        Console.WriteLine("planet    single-world session, Kenshi +Y, Mars +X, four oceans");
+        return new(terrain, host.Nav!) { HostStreamsLevels = true };
+    }
 
     /// <summary>
     /// Boots the world: the simulation's data read on a worker while the renderers are made a step at a time, then the session and the player.
@@ -169,7 +205,11 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     }
 
     /// <inheritdoc/>
-    public void Dispose() => _terrainGround?.Dispose();
+    public void Dispose()
+    {
+        _mars?.Dispose();
+        _terrainGround?.Dispose();
+    }
 
     /// <summary>
     /// Makes the world's renderers (a step at a time between loading frames), the camera and the render options.
@@ -254,7 +294,10 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Duel.WorldSettings = settings;
 
         var bounds = (host.Scene.X0, host.Scene.Z0, host.Scene.X1, host.Scene.Z1);
-        return new WorldSession(host.Scene.Focus, bounds, heightAt, host.WorldOptions.Hour, host.Config.TickRate, bindings,
+        var planet = PlanetSource();
+        if (planet is not null && host.Gpu is { } gpu) heightAt = gpu.Terrain.HeightAt;
+
+        return new WorldSession(planet, host.Scene.Focus, bounds, heightAt, host.WorldOptions.Hour, host.Config.TickRate, bindings,
             clock: clock, simulation: settings, systems: systems, walkability: walkability);
     }
 

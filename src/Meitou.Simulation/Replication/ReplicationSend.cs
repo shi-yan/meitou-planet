@@ -48,6 +48,11 @@ public sealed class ReplicationSend
     readonly Dictionary<int, ZoneStream> _zones;
 
     /// <summary>
+    /// Selects the zone key format for the hub's subscription and event filters.
+    /// </summary>
+    internal bool Planetary { get; private init; }
+
+    /// <summary>
     /// The global stream.
     /// </summary>
     readonly StreamState _global;
@@ -344,7 +349,7 @@ public sealed class ReplicationSend
 
         int epoch = previous is null ? 1 : previous.Epoch + (continues ? 0 : 1);
         return new ReplicationSend(parts.Tick, epoch, before?.Sequence ?? 0, worldRef, tables, zones, global, counts, factions, seatStates, spatial,
-            parts.PublishSerial, ownZones);
+            parts.PublishSerial, ownZones) { Planetary = parts.Planetary };
     }
 
     /// <summary>
@@ -398,15 +403,14 @@ public sealed class ReplicationSend
     {
         var lists = new Dictionary<int, List<CharacterSnapshot>>();
 
-        foreach (var (zone, characters) in parts.ByZone)
+        foreach (var actor in parts.Characters)
         {
-            var visible = characters;
-            if (masks.Sneakers.Count != 0 && characters.Exists(StealthMasks.IsMasked))
-            {
-                visible = characters.FindAll(static c => !StealthMasks.IsMasked(c));
-            }
+            if (masks.Sneakers.Count != 0 && StealthMasks.IsMasked(actor)) continue;
 
-            if (visible.Count > 0) lists[ZoneKeys.KeyOf(zone)] = visible;
+            int key = parts.CharacterZone(actor);
+            if (!lists.TryGetValue(key, out var occupants)) lists[key] = occupants = [];
+
+            occupants.Add(actor);
         }
 
         return lists;

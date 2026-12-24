@@ -75,11 +75,10 @@ internal sealed partial class ZoneGeometryGatherer
 
         void Tri(int p, int q, int r)
         {
-            int n = (depth[p] >= 0 ? 1 : 0) + (depth[q] >= 0 ? 1 : 0) + (depth[r] >= 0 ? 1 : 0);
             byte area;
 
             // Banded by its shallowest corner (engine choice: a triangle across a band edge costs the cheaper band).
-            if (n >= 2)
+            if (NavTerrainTriangles.Water(depth[p] >= 0, depth[q] >= 0, depth[r] >= 0))
             {
                 area = NavArea.OfWetState(Speed.WetStateOfDepth(MathF.Min(depth[p], MathF.Min(depth[q], depth[r]))));
                 g.Stats.WaterTriangles++;

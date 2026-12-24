@@ -40,7 +40,7 @@ public sealed partial class CombatSystem
             if ((uint)a >= (uint)prev.Length || !prev[a].Alive || prev[a].Generation != id.Generation || _read[a].Down || table.Cold(a) is not { } c)
                 continue;
 
-            var at = prev[a].Position;
+            var at = world.Characters.SeenFrom(self, a);
             var d = at - here;
             float d2 = d.X * d.X + d.Z * d.Z;
             if (d2 > reach2) continue;

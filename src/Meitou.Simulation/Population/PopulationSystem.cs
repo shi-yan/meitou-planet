@@ -557,8 +557,18 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// </summary>
     void NoteFocus(World world, FocusCommand focus)
     {
-        if (world.Settings.Server is null || focus.Seat == 0) _focus = focus.Position;
+        if (world.Settings.Server is null || focus.Seat == 0)
+            _focus = world.Planet is null || focus.Face == PlanetFace.PositiveY ? focus.Position : null;
         if (world.Settings.Server is not null) _cameras.Note(focus.Seat, focus.Position);
+    }
+
+    /// <summary>
+    /// Original towns and player loading boxes belong to the Kenshi chart only.
+    /// </summary>
+    static bool OnHomeMap(World world, int slot)
+    {
+        ref readonly var actor = ref world.Characters.Previous[slot];
+        return actor.Alive && (world.Planet is null || actor.Surface.Face == PlanetFace.PositiveY);
     }
 
     /// <summary>
@@ -652,7 +662,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         var prev = table.Previous;
         foreach (int i in table.Slots(ColdColumn.Player))
         {
-            if (prev[i].Alive && table.Cold(i) is { IsPlayer: true } cold && world.Players.OfCharacter(cold) is { } player)
+            if (OnHomeMap(world, i) && table.Cold(i) is { IsPlayer: true } cold && world.Players.OfCharacter(cold) is { } player)
                 _viewersByFaction[player.Ordinal].Add(Viewer(prev[i].Position));
         }
     }
@@ -699,7 +709,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         _viewers.Clear();
         foreach (int i in world.Characters.Slots(ColdColumn.Player))
         {
-            if (prev[i].Alive && world.Characters.Cold(i) is { IsPlayer: true } cold && world.Players.OfCharacter(cold) == player)
+            if (OnHomeMap(world, i) && world.Characters.Cold(i) is { IsPlayer: true } cold && world.Players.OfCharacter(cold) == player)
                 _viewers.Add(Viewer(prev[i].Position));
         }
 
@@ -1055,7 +1065,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         bool server = world.Settings.Server is not null;
         foreach (int i in world.Characters.Slots(ColdColumn.Player))
         {
-            if (!prev[i].Alive || world.Characters.Cold(i) is not { IsPlayer: true } cold || world.Squads.IsDormant(cold.SquadId)) continue;
+            if (!OnHomeMap(world, i) || world.Characters.Cold(i) is not { IsPlayer: true } cold || world.Squads.IsDormant(cold.SquadId)) continue;
 
             _players.Add(prev[i].Position);
             if (server && world.Players.OfCharacter(cold) is { } faction) _anchors.Add(faction.Index, prev[i].Position);

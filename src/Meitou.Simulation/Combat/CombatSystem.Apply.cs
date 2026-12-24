@@ -97,6 +97,7 @@ public sealed partial class CombatSystem
         // update); only a hit, knock-out or kill applied earlier this tick takes the swing away from its attacker. It carries its technique, and
         // touches the attacker's swing only while that is still the one.
         if (aSlot.CancelTick == now) return;
+        if (world.Planet is { } planet && !planet.ClearForMelee(a, d) && !planet.CheckMelee(table, a, d)) return;
         if (world.Players.Sparring.Opponent(a) is { } opponent && (opponent != d || table.Cold(d)?.Medical?.Incapacitated == true)) return;
 
         bool live = aSlot.AttackSeq == seq && aSlot.AttackTech >= 0;
@@ -109,7 +110,7 @@ public sealed partial class CombatSystem
         var tech = _techniques[(int)e.Position.X];
         var prev = table.Previous;
         int direction = HitOutcomes.Facing(tech.DirectionOf(blow),
-            HitOutcomes.Behind(table.Previous[a].Position, table.Previous[d].Position, table.Previous[d].Yaw));
+            HitOutcomes.Behind(table.SeenFrom(d, a), table.Previous[d].Position, table.Previous[d].Yaw));
 
         // The defender was in the attack zone when the blow arrived (Strike); its own block or dodge decides the outcome.
         CombatTechnique? reaction = dSlot.ReactTech >= 0 && !dSlot.Down && now >= dSlot.StunUntil ? _techniques[dSlot.ReactTech] : null;
@@ -252,7 +253,8 @@ public sealed partial class CombatSystem
 
         // From behind (docs/animation.md "Hit reactions"): the attacker is more than 90 degrees off the defender's heading (yaw 0 along +Z,
         // towards +X).
-        var toAttacker = new Vector2(prev[a].Position.X - prev[d].Position.X, prev[a].Position.Z - prev[d].Position.Z);
+        var attackerPosition = world.Characters.SeenFrom(d, a);
+        var toAttacker = new Vector2(attackerPosition.X - prev[d].Position.X, attackerPosition.Z - prev[d].Position.Z);
         dSlot.HitBehind = toAttacker.X * StrictMathF.Sin(prev[d].Yaw) + toAttacker.Y * StrictMathF.Cos(prev[d].Yaw) < 0;
         var (knockout, death) = HitEvents(world, d, dc, medical, dc.Race!, events, table.IdOf(a));
         if (ShackledKnockOut(world, a, seq, blow, d, dc, medical, ctx)) knockout = true;

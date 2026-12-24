@@ -16,6 +16,29 @@ namespace Meitou.Simulation.Combat;
 /// </summary>
 public sealed partial class CombatSystem
 {
+    /// <summary>
+    /// The attacker list is keyed by victim. Its planar cell filter becomes an arc test on the planet.
+    /// </summary>
+    readonly struct AttackRange(World world, int centre, float radius)
+    {
+        /// <summary>
+        /// Preserve the planar broad phase for ordinary worlds.
+        /// </summary>
+        readonly SpatialGrid.CellRange _cells = world.Grid.Range(world.Characters.Previous[centre].Position.X,
+            world.Characters.Previous[centre].Position.Z, radius);
+
+        /// <summary>
+        /// Test the attacker against its victim's neighbourhood.
+        /// </summary>
+        public bool Holds(int other, (int X, int Z) cell)
+        {
+            if (world.Planet is null) return _cells.Holds(cell);
+
+            var prev = world.Characters.Previous;
+            return Data.World.PlanetSurface.Distance(prev[centre].Surface, prev[other].Surface) <= radius;
+        }
+    }
+
     // ------------------------------------------------------------------ act
 
     #region Gear and ratings
@@ -895,6 +918,7 @@ public sealed partial class CombatSystem
         var fighter = cold.Fighter!;
         // the Block order or a gate bash: defends, starts no attack
         if (!fighter.CanAttack || Orders.Has(cold, CharacterOrders.Block) || cold.Bashing is not null) return;
+        if (world.Planet is { } planet && !planet.ClearForMelee(i, t)) return;
         // A fighter draws before it swings (the plan's Equipping weapon step precedes Attacking, hasWeaponEquipped, docs/game/ai-tasks.md): never a
         // swing with the weapon still sheathed.
         if (!s.Ranged && cold.DrawnWeapon != MeleeDrawn(fighter)) cold.DrawnWeapon = MeleeDrawn(fighter);
@@ -912,7 +936,7 @@ public sealed partial class CombatSystem
         float length = fighter.WeaponLength;
 
         // The gap to where the target will be (a target that is not fighting is led by LeadSeconds, FUN_1402b4570).
-        var aim = AimOf(prev, t);
+        var aim = AimOf(world.Characters, i, t);
         float e = fighter.EncumbranceFactor;
         var query = new AttackQuery
         {
@@ -1069,12 +1093,12 @@ public sealed partial class CombatSystem
         rolled = false;
         against = 0;
         var prev = world.Characters.Previous;
-        var range = world.Grid.Range(prev[i].Position.X, prev[i].Position.Z, CombatTuning.ReactionScanRadius);
+        var range = new AttackRange(world, i, CombatTuning.ReactionScanRadius);
         int generation = prev[i].Generation;
         float best = float.NegativeInfinity;
         foreach (var (_, x, z, other) in _index.AttackersOf(i))
         {
-            if (other == i || !range.Holds((x, z))) continue;
+            if (other == i || !range.Holds(other, (x, z))) continue;
             ref readonly var a = ref _read[other];
             if (a.AttackTech < 0 || a.TargetGeneration != generation || a.AttackTicks <= 0) continue;
             float progress = SwingProgress(in a, now);
@@ -1097,19 +1121,19 @@ public sealed partial class CombatSystem
 
         // Its neighbours within ReactionScanRadius (the grid's cells round it) that yield to it or swing at it: the index's lists, kept to those
         // cells.
-        var range = world.Grid.Range(prev[i].Position.X, prev[i].Position.Z, CombatTuning.ReactionScanRadius);
+        var range = new AttackRange(world, i, CombatTuning.ReactionScanRadius);
         int generation = prev[i].Generation;
         yielder = -1;
         foreach (var (_, other) in _index.YieldingTo(i))
         {
-            if (other == i || !range.Holds(_index.CellOf(other))) continue;
+            if (other == i || !range.Holds(other, _index.CellOf(other))) continue;
             ref readonly var a = ref _read[other];
             if (now < a.YieldUntil && !a.Down && (yielder < 0 || other < yielder)) yielder = other;
         }
         float most = -1;
         foreach (var (_, x, z, other) in _index.AttackersOf(i))
         {
-            if (other == i || !range.Holds((x, z))) continue;
+            if (other == i || !range.Holds(other, (x, z))) continue;
             ref readonly var a = ref _read[other];
             if (a.AttackTech < 0 || a.NextBlow == 0 || a.TargetGeneration != generation || a.AttackTicks <= 0) continue;
             float v = SwingProgress(in a, now);
@@ -1173,11 +1197,11 @@ public sealed partial class CombatSystem
             || s.TargetGeneration != prev[t].Generation)
             return false;
         if (table.Cold(t) is not { Fighter: { } target, Stats: not null, Medical: not null } tc) return false;
-        var to = prev[t].Position - prev[i].Position;
+        var to = world.Characters.SeenFrom(i, t) - prev[i].Position;
         bool start = now <= s.AttackStart + 1 && to.X * to.X + to.Z * to.Z > 25;   // the attack start's own turn, at the target's place
         if (!start)
         {
-            var aim = CombatTuning.Aim(prev[t].Position, prev[t].Velocity, tc.InCombat);
+            var aim = CombatTuning.Aim(world.Characters.SeenFrom(i, t), world.Characters.VelocityFrom(i, t), tc.InCombat);
             to = aim - prev[i].Position;
             if (!(to.Length() > 8)) return false;
             float defence = DefenceRating(world, t, tc, target);
@@ -1206,7 +1230,7 @@ public sealed partial class CombatSystem
         if (s.ReactTech < 0 || (uint)a >= (uint)prev.Length || a == i || !prev[a].Alive) return false;
         if (!DefenceFaces(s.ReactTech)) return false;
 
-        var to = prev[a].Position - prev[i].Position;
+        var to = world.Characters.SeenFrom(i, a) - prev[i].Position;
         if (!(to.LengthSquared() > 25)) return false;
         dir = new Vector2(to.X, to.Z);
         float len = dir.Length();
@@ -1273,14 +1297,14 @@ public sealed partial class CombatSystem
         var prev = table.Previous;
 
         // The fighters at the target within EngageScanRadius of it (the index's list, kept to the grid's cells round it).
-        var range = world.Grid.Range(prev[t].Position.X, prev[t].Position.Z, CombatTuning.EngageScanRadius);
+        var range = new AttackRange(world, t, CombatTuning.EngageScanRadius);
         int generation = prev[t].Generation, holders = 0, ahead = 0;
         var at = prev[t].Position;
-        var aim = AimOf(prev, t);
+        var aim = AimOf(world.Characters, t, t);
         bool open = Open(world, t, tc, now);
         foreach (var (_, x, z, other) in _index.AttackersOf(t))
         {
-            if (other == i || !range.Holds((x, z))) continue;
+            if (other == i || !range.Holds(other, (x, z))) continue;
             ref readonly var o = ref _read[other];
             if (o.TargetGeneration != generation || o.Down || o.Ranged) continue;
 
@@ -1342,6 +1366,7 @@ public sealed partial class CombatSystem
         var c = table.Cold(other);
         if (c?.Fighter is not { CanAttack: true } || Orders.Has(c, CharacterOrders.Block)) return false;
         if (OtherFloor(world, other, prev[other].Position, t, at)) return false;
+        if (world.Planet is not null) aim = AimOf(world.Characters, other, t);
         if (o.Reach > 0 && CombatTuning.Gap(prev[other].Position, aim, c, tc) > o.Reach) return false;
         if (!Listed(in o, in _read[t]) && !MayJoin(world, other, t, now) || ChasesOnPath(world, other, in o, t))
             return false;
@@ -1353,8 +1378,8 @@ public sealed partial class CombatSystem
     /// Where target <paramref name="t"/> will be when <see cref="StartAttack"/> measures reach: its last position, led by
     /// <see cref="CombatTuning.AimLeadSeconds"/> while out of a fight.
     /// </summary>
-    Vector3 AimOf(ReadOnlySpan<CharacterHot> prev, int t) =>
-        CombatTuning.Aim(prev[t].Position, prev[t].Velocity, _inFight[t]);
+    Vector3 AimOf(CharacterTable table, int observer, int t) =>
+        CombatTuning.Aim(table.SeenFrom(observer, t), table.VelocityFrom(observer, t), _inFight[t]);
 
     /// <summary>
     /// Whether fighter <paramref name="i"/> has enough room from non-enemies to ask for an attack slot (<c>FUN_14060c670</c>,
@@ -1410,10 +1435,10 @@ public sealed partial class CombatSystem
             if (a >= 0 && !(_read[a].TargetSlot == t && _read[a].TargetGeneration == generation)) count++;
         }
 
-        var range = world.Grid.Range(prev[t].Position.X, prev[t].Position.Z, CombatTuning.EngageScanRadius);
+        var range = new AttackRange(world, t, CombatTuning.EngageScanRadius);
         foreach (var (_, x, z, other) in _index.AttackersOf(t))
         {
-            if (other == i || !range.Holds((x, z))) continue;
+            if (other == i || !range.Holds(other, (x, z))) continue;
             ref readonly var o = ref _read[other];
             if (o.TargetGeneration != generation || o.Down || o.Ranged) continue;
             if (!Listed(in o, in _read[t]) && (other > i || !MayDecide(world, other, in o, now) || ChasesOnPath(world, other, in o, t))) continue;
@@ -1538,7 +1563,7 @@ public sealed partial class CombatSystem
             Nearest = 99,
         };
         float radius = BodyRoom(cold) * CircleRoomFactor;
-        world.Grid.Query(scan.At.X, scan.At.Z, radius, ref scan, static (int c, ref FriendScan q) =>
+        world.Grid.QueryAround(prev[i], scan.At.X, scan.At.Z, radius, ref scan, static (int c, ref FriendScan q) =>
         {
             if (c == q.Me || c == q.Target) return;
             var table = q.World.Characters;
@@ -1548,7 +1573,7 @@ public sealed partial class CombatSystem
             ref readonly var o = ref q.Self._read[c];
             if (o.TargetSlot == q.Me && o.TargetGeneration == table.Previous[q.Me].Generation) return;
             if (CharacterFacts.RegardsEnemy(q.World, q.Self.Memory, q.Self.Relations, q.Me, q.Cold, c, oc, disguise: true)) return;
-            float d = Vector3.Distance(p.Position, q.At);
+            float d = Vector3.Distance(table.SeenFrom(q.Me, c), q.At);
             if (d < q.Nearest) q.Nearest = d;
         });
         return scan.Nearest;
@@ -1658,12 +1683,12 @@ public sealed partial class CombatSystem
     IncomingBlow MostAdvanced(World world, int i, int now, int keep, bool landing)
     {
         var prev = world.Characters.Previous;
-        var range = world.Grid.Range(prev[i].Position.X, prev[i].Position.Z, CombatTuning.ReactionScanRadius);
+        var range = new AttackRange(world, i, CombatTuning.ReactionScanRadius);
         int generation = prev[i].Generation;
         var best = new IncomingBlow(-1, 0, 0, 0, 0);
         foreach (var (_, x, z, other) in _index.AttackersOf(i))
         {
-            if (other == i || !range.Holds((x, z))) continue;
+            if (other == i || !range.Holds(other, (x, z))) continue;
             ref readonly var a = ref _read[other];
             if (a.AttackTech < 0 || a.NextBlow == 0 || a.TargetGeneration != generation || a.AttackTicks <= 0) continue;
 
@@ -1772,7 +1797,7 @@ public sealed partial class CombatSystem
     {
         var prev = world.Characters.Previous;
         var tech = _techniques[_read[swing.Attacker].AttackTech];
-        return HitOutcomes.Facing(tech.DirectionOf(swing.Blow), HitOutcomes.Behind(prev[swing.Attacker].Position, prev[i].Position, prev[i].Yaw));
+        return HitOutcomes.Facing(tech.DirectionOf(swing.Blow), HitOutcomes.Behind(world.Characters.SeenFrom(i, swing.Attacker), prev[i].Position, prev[i].Yaw));
     }
 
     #endregion

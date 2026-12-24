@@ -17,6 +17,11 @@ namespace Meitou.Simulation.Saving;
 public sealed record SavedOrder(TaskType Row, Vector3 Point, Hand Hand, string? Site, string? InstanceKey, int Kind, bool Lost)
 {
     /// <summary>
+    /// Planetary destination for this queue entry.
+    /// </summary>
+    internal Data.World.PlanetFace? Face { get; init; }
+
+    /// <summary>
     /// The order's own reach (<see cref="OrderEntry.Reach"/>) when Meitou wrote one; null: none.
     /// </summary>
     public float? Reach { get; init; }
@@ -65,13 +70,18 @@ public static class OrderSave
             ai.Floats.Remove(key);
 
         int i = 0;
-        foreach (var e in cold.OrderQueue)
+        IEnumerable<OrderEntry> entries = cold.OrderQueue;
+        if (world.Planet is not null && cold.OrderQueue.Count == 0)
+            entries = cold.SecondList.Where(entry => !entry.Spent);
+
+        foreach (var e in entries)
         {
             int kind = e.Row == TaskType.None ? -1 : e.Owner.SaveKind(e);
             if (kind < 0) continue;
 
             Put(ai, i, SavedRow(e.Row), e.Point == default ? e.TaskPoint : e.Point, e.Site is { } site ? SiteHand(world, site, buildings) : Hand.Null, e.Site, kind);
             if (!e.Target.IsNone) target(ai, Target + i, e.Target);
+            if (e.Face is { } face) ai.Ints["meitou tjobF" + i] = (int)face;
             if (e.Reach is { } reach) ai.Floats[MeitouReach + i] = reach;
             i++;
         }
@@ -151,6 +161,8 @@ public static class OrderSave
             (orders ??= []).Add(new SavedOrder((TaskType)row, point, hand, site, key, ai.Ints.GetValueOrDefault(MeitouKind + i), lost)
             {
                 Reach = SavedReach(ai, i),
+                Face = ai.Ints.TryGetValue("meitou tjobF" + i, out int face) && Enum.IsDefined((Data.World.PlanetFace)face)
+                    ? (Data.World.PlanetFace)face : null,
             });
         }
 
@@ -309,6 +321,7 @@ public static class OrderSave
             Forced = body && row == TaskType.StumbleTaskForced,
             Target = target,
             Site = site,
+            Face = o.Face,
             Point = o.Point,
             TaskPoint = ObjectRow(row) ? default : o.Point,
             Detail = owner.LoadDetail(world, world.Characters.IdOf(slot), row, o.Kind, target),

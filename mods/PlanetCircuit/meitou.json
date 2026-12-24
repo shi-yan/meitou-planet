@@ -1,0 +1,6 @@
+{
+  "id": "PlanetCircuit",
+  "apiVersion": 10,
+  "assemblies": ["PlanetCircuit.dll"],
+  "entry": "PlanetCircuit.CircuitMod"
+}

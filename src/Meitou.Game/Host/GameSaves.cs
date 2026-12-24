@@ -1184,7 +1184,11 @@ sealed class GameSaves(GameHost host)
         {
             // The sandbox compares motion with the original on characters standing still: a hostile foe there must not start a fight by itself. The
             // duel and the battle script their fights. --battle-no-fear: no flee system, so nobody runs away.
-            Parts = (host.Sandbox.IsSandbox || host.Duel.IsDuel || host.Battle.IsBattle ? StandardParts.All & ~StandardParts.Aggro : StandardParts.All)
+            Planetary = host.BootHost.Planetary,
+            Parts = host.BootHost.Planetary
+                ? StandardParts.Population | StandardParts.Player | StandardParts.Body | StandardParts.Animation
+                    | StandardParts.Combat | StandardParts.Retaliation | StandardParts.Movement | StandardParts.Ai | StandardParts.Production
+                : (host.Sandbox.IsSandbox || host.Duel.IsDuel || host.Battle.IsBattle ? StandardParts.All & ~StandardParts.Aggro : StandardParts.All)
                 & ~(host.Battle.IsBattle && host.GameOptions.BattleNoFear ? StandardParts.Flee : StandardParts.None),
             // NPCs that see a player character say a line as a speech bubble (docs/game/dialogue.md "Ambient conversations"); the sandbox, the duel
             // and the battle stay silent.

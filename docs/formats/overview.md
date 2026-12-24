@@ -83,6 +83,9 @@ Buildings, 1679230269), and a local mod uploaded from its own folder keeps one w
 
 ## Resource lookup and mod overrides
 
+**Verified** in `resources.cfg` and with a static item icon in Meitou. The Icons group includes `data/icons` and
+`data/items/icons`. A mod's `icons/` folder supplies the icon by bare name. The mod root belongs to General.
+
 `resources.cfg` lists about 100 FileSystem folders in General. Ogre resolves bare filenames
 across folders. `mods/readme.txt` describes art replacement under `mods/<name>/<same relative path>`.
 **Verified** (`FUN_140449e60` and about 50 other callers of `FUN_1409b4610`): record file fields are cut to

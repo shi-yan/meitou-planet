@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Data.Characters;
+using Meitou.Data.World;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
@@ -38,9 +39,19 @@ public struct CharacterHot
     public int Generation;
 
     /// <summary>
-    /// World position: X/Z on the map, Y the height the character stands at.
+    /// Authoritative position. Chart coordinates stay double precision through small steps at a distant edge.
     /// </summary>
-    public Vector3 Position;
+    public SurfacePosition Surface;
+
+    /// <summary>
+    /// Local chart coordinates for planar systems. Assigning a local point never changes the chart.
+    /// </summary>
+    public Vector3 Position
+    {
+        readonly get => new((float)Surface.X, (float)Surface.Height, (float)Surface.Z);
+        set => Surface = new(Surface.Face, value.X, value.Z, value.Y);
+    }
+
     /// <summary>
     /// Velocity in world units per second.
     /// </summary>
@@ -108,6 +119,16 @@ public struct CharacterHot
 /// </summary>
 public sealed class CharacterCold
 {
+    /// <summary>
+    /// Destination of an active great-circle movement order. Its elevation is resolved against the destination terrain.
+    /// </summary>
+    public SurfacePosition? SurfaceGoal { get; internal set; }
+
+    /// <summary>
+    /// Remaining local detour in travel order. A new destination or placement discards it.
+    /// </summary>
+    internal Queue<SurfacePosition>? SurfaceRoute { get; set; }
+
     /// <summary>
     /// The character's name.
     /// </summary>
@@ -2411,6 +2432,57 @@ public sealed class CharacterCold
 public sealed class CharacterTable
 {
     /// <summary>
+    /// Whether this table belongs to a spherical world. Its state hash then includes the full address and destination.
+    /// </summary>
+    internal bool Planetary { get; set; }
+
+    /// <summary>
+    /// Original settlements and their job sites belong to the home chart.
+    /// </summary>
+    internal bool OnHome(int slot) => !Planetary || Previous[slot].Surface.Face == PlanetFace.PositiveY;
+
+    /// <summary>
+    /// A copy for functions that read both position and velocity in a single local frame.
+    /// </summary>
+    internal CharacterHot RelativeActor(int observer, int target)
+    {
+        var actor = Previous[target];
+        if (Planetary)
+        {
+            actor.Position = SeenFrom(observer, target);
+            actor.Velocity = VelocityFrom(observer, target);
+        }
+
+        return actor;
+    }
+
+    /// <summary>
+    /// Previous target in the observer's tangent plane, with arc length as horizontal distance and the target's actual altitude.
+    /// </summary>
+    internal Vector3 SeenFrom(int observer, int target)
+    {
+        ref readonly var other = ref Previous[target];
+        if (!Planetary) return other.Position;
+
+        return Planet.SurfaceRay.Project(Previous[observer].Surface, other.Surface);
+    }
+
+    /// <summary>
+    /// Target velocity in the same basis as SeenFrom.
+    /// </summary>
+    internal Vector3 VelocityFrom(int observer, int target)
+    {
+        ref readonly var other = ref Previous[target];
+        var v = other.Velocity;
+        if (!Planetary || v == Vector3.Zero) return v;
+
+        var global = PlanetSurface.Frame(other.Surface).Global(new(v.X, v.Y, v.Z));
+        var local = PlanetSurface.Frame(Previous[observer].Surface).Local(global);
+
+        return new((float)local.X, (float)local.Y, (float)local.Z);
+    }
+
+    /// <summary>
     /// The last tick's state, by slot (see <see cref="Previous"/>).
     /// </summary>
     CharacterHot[] _previous;
@@ -2783,6 +2855,8 @@ public sealed class CharacterTable
     {
         if (_phase == TablePhase.Parallel) throw new InvalidOperationException("characters are placed in the serial phases only");
         ref var n = ref _next[slot];
+        Cold(slot)!.SurfaceGoal = null;
+        Cold(slot)!.SurfaceRoute = null;
         n.Position = position;
         n.Yaw = yaw;
         n.Velocity = Vector3.Zero;
@@ -2820,6 +2894,17 @@ public sealed class CharacterTable
     }
 
     /// <summary>
+    /// Include chart and sub-float movement in deterministic state comparisons.
+    /// </summary>
+    static void HashSurface(ref StateHasher hasher, SurfacePosition point)
+    {
+        hasher.Add((int)point.Face);
+        hasher.Add(point.X);
+        hasher.Add(point.Z);
+        hasher.Add(point.Height);
+    }
+
+    /// <summary>
     /// One slot's part of <see cref="Hash"/> hashed on its own, so two runs that differ can name the characters that do (<c>meitou-tools
     /// mod-check</c>).
     /// </summary>
@@ -2840,7 +2925,22 @@ public sealed class CharacterTable
         hasher.Add(c.Alive);
         hasher.Add(c.Generation);
         if (!c.Alive) return;
-        hasher.Add(c.Position);
+        if (Planetary)
+        {
+            HashSurface(ref hasher, c.Surface);
+            var destination = _cold[i]!.SurfaceGoal;
+            hasher.Add(destination.HasValue);
+            if (destination is { } goal) HashSurface(ref hasher, goal);
+
+            var route = _cold[i]!.SurfaceRoute;
+            hasher.Add(route?.Count ?? 0);
+            if (route is not null)
+            {
+                foreach (var point in route) HashSurface(ref hasher, point);
+            }
+        }
+        else hasher.Add(c.Position);
+
         hasher.Add(c.Velocity);
         hasher.Add(c.Yaw);
         hasher.Add((int)c.Mode);

@@ -397,6 +397,7 @@ Parsed in `tools/Meitou.Tools/Program.cs`, `NavmeshOptions.cs`, `WeatherTool.cs`
 | `specs` | | Compares paint factors of `MATERIAL_SPECS_CLOTHING` records (base game vs. mods). |
 | `characters [...]` | | Builds looks for every `ANIMAL_CHARACTER` and one character per humanoid race and reports missing meshes, skeletons, or textures. |
 | `world` | | Cross-checks the heightmap, zone files, and `features.dat`. |
+| `planet <x> <z> <yaw-degrees> <step-units> <steps>` | | [Trace a great-circle route](planet.md) on six copies of the installed heightmap. |
 | `particles [effects]` | optional `effects` | Surveys particle scripts (`effects` also lists `EFFECT` records). |
 | `particles weathers` | | Lists all fog volumes and `WEATHER` records with their effects, fog, and lights. |
 | `particles warmup [weather...]` | weather names | Measures the cost of transitioning into the named weathers. |
@@ -457,6 +458,7 @@ All environment variables starting with `MEITOU_` are automatically recorded in 
 | `MEITOU_MODS_CFG` | `src/Meitou.Game/Host/Program.cs`, `tools/Meitou.ModelViewer/Program.cs` | Same as `--mods-cfg <file>` (the CLI flag wins if both are set); the model viewer reads it too. |
 | `MEITOU_CONTROL_DIR` | `src/Meitou.Game/DevTools/Agents/AgentChannel.cs` | Same as `--control-dir <dir>` (the CLI flag wins). |
 | `MEITOU_HEADLESS` | `src/Meitou.Game/Rendering/Frame/WorldCommandLine.cs` | `1`: same as `--headless`. |
+| `MEITOU_PLANET_MARS` | `src/Meitou.Game/Host/GameBoot.cs` | Absolute Mars TIFF path for the [local planetary playtest](planet.md#local-planetary-client). |
 | `MEITOU_NO_GPU` | `src/Meitou.Game/Rendering/Frame/WorldCommandLine.cs` | `1`: same as `--no-gpu`. |
 | `MEITOU_HOST_TOKEN` | `src/Meitou.Game/Host/ServerHubHost.cs` | A server's host token (overrides `hostToken` in `meitou.server.json`), and on a client the token it proves itself the host with ([host and join](replication.md#host-and-join)). Never on the command line, which the log records. |
 | `MEITOU_ADMIN_PASSWORD` | `src/Meitou.Game/Host/ServerHubHost.cs` | A server's admin password: a player who types it into the F10 menu's login may use the cheats ([host and join](replication.md#host-and-join)), and `--admin-port` uses it for web administration. Overrides `adminPassword` in `meitou.server.json`; unset/empty with neither set: nobody logs in. Never on the command line; the Multiplayer window's Host page sets it from its admin password field. |

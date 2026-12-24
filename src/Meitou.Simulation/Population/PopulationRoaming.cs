@@ -64,8 +64,39 @@ public sealed partial class PopulationSystem
     /// <c>FUN_1404febd0</c>), or (a town's own saved squad, <see cref="TownBound"/>) its town's zone is, as the town's fresh squads are made with the
     /// town.
     /// </summary>
-    bool Wanted(World world, Platoon p) =>
-        ZoneActivation.InLoadedBox(p.Position.X, p.Position.Y, _active) || TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone);
+    bool Wanted(World world, Platoon p)
+    {
+        if (RemoteAnchor(world, p) is { } point)
+        {
+            var table = world.Characters;
+            for (int i = 0; i < table.HighWater; i++)
+            {
+                if (!table.Next[i].Alive || table.Cold(i) is not { IsPlayer: true }) continue;
+                if (PlanetSurface.Distance(table.Next[i].Surface, point) <= WorldLayout.ZoneSize) return true;
+            }
+
+            return false;
+        }
+
+        return ZoneActivation.InLoadedBox(p.Position.X, p.Position.Y, _active) || TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone);
+    }
+
+    /// <summary>
+    /// A saved remote squad follows planetary player proximity, independent of home-map zone activation.
+    /// </summary>
+    static SurfacePosition? RemoteAnchor(World world, Platoon p)
+    {
+        if (world.Planet is null || p.Saved is not { } saved) return null;
+
+        foreach (var member in saved.Members)
+        {
+            if (member.Gone) continue;
+            var point = world.Characters.TryResolveNext(member.Live, out int slot) ? world.Characters.Next[slot].Surface : member.Surface;
+            if (point is { Face: not PlanetFace.PositiveY }) return point;
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Whether a wanted platoon may be made now: the host's <see cref="ZoneGate"/> holds it back until the navmesh is ready, in its town's zones for
@@ -74,6 +105,8 @@ public sealed partial class PopulationSystem
     /// </summary>
     bool Ready(World world, Platoon p)
     {
+        if (RemoteAnchor(world, p) is { } at) return world.Planet!.LoadedZones?.Contains(at.Zone) ?? true;
+
         if (TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone)) return TownZonesReady(_data.Sites[p.Origin]);
 
         return ZoneGate is not { } gate || gate(WorldLayout.ZoneOf(p.Position.X, p.Position.Y));
@@ -95,6 +128,10 @@ public sealed partial class PopulationSystem
     bool Dwelt(World world, Platoon p, float dt)
     {
         if (!Ready(world, p)) return false;
+
+        // Remote zones use the surface streaming set. The trimmed box only describes Kenshi's flat activation grid.
+        if (world.Planet is not null && RemoteAnchor(world, p) is not null) return true;
+
         var zone = WorldLayout.ZoneOf(p.Position.X, p.Position.Y);   // the zone at the platoon's own position, as the original
         var (minX, minZ, maxX, maxZ) = ZoneActivation.TrimmedBox(zone, _active, ZoneActivation.ActivationTrim);
         if (p.Position.X < minX || p.Position.X > maxX || p.Position.Y < minZ || p.Position.Y > maxZ) p.DwellLeft = 2;
@@ -154,6 +191,7 @@ public sealed partial class PopulationSystem
         foreach (var p in _platoonBuffer)
         {
             // a campaign's are moved by it (they follow their leader, StandIn); its orphan timer counts here; a town's own moves only when hired
+            if (RemoteAnchor(world, p) is not null) continue;
             if (p.State == PlatoonState.Unloaded && (!p.Pinned || PlatoonContracts.ContractOf(world, p) is not null)) _movers.Add(p);
         }
 

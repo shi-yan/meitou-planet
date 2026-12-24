@@ -1754,7 +1754,7 @@ static partial class WorldFrame
             StageClock.Sub("characters");
 
             long t2 = Stopwatch.GetTimestamp();
-            if (gpu.Foliage is { } f)
+            if (gpu.Foliage is { Enabled: true } f)
             {
                 f.DrawDepth(worldToClip, lodEye, planes, render, terrain, maxRange: shadow.EffectiveRange * 1.2f,
                     minSize: shadow.MinFoliageCaster(cascade),

@@ -1,8 +1,10 @@
 using System.Numerics;
 using Meitou.Game.Host.Cameras;
+using Meitou.Data.World;
 using Meitou.Game.Host.Input;
 using Meitou.Simulation;
 using Meitou.Simulation.Session;
+using Meitou.Simulation.Planet;
 
 namespace Meitou.Game.Host;
 
@@ -31,12 +33,28 @@ public sealed class WorldSession : ClientSession
     readonly IWalkability _worldWalkability;
 
     /// <summary>
+    /// Optional planetary sources retained when replacing the session's world.
+    /// </summary>
+    readonly PlanetWorldSource? _planet;
+
+    /// <summary>
     /// Makes the session: the clocks (the world's tick must be the simulation clock's), the game clock, the bindings, the camera rig over the ground
     /// or the sea, and the world with its systems and walkability.
     /// </summary>
     public WorldSession(Vector3 focus, (double X0, double Z0, double X1, double Z1) region, Func<float, float, float> ground,
         double startHour = GameClock.DefaultStartHour, double tickRate = FixedStepClock.DefaultTickRate, InputBindings? bindings = null,
         GameClock? clock = null, WorldSettings? simulation = null, IEnumerable<ITickSystem>? systems = null,
+        IWalkability? walkability = null)
+        : this(null, focus, region, ground, startHour, tickRate, bindings, clock, simulation, systems, walkability)
+    {
+    }
+
+    /// <summary>
+    /// A session over a planetary source uses its native building service and surface movement throughout the session.
+    /// </summary>
+    public WorldSession(PlanetWorldSource? planet, Vector3 focus, (double X0, double Z0, double X1, double Z1) region,
+        Func<float, float, float> ground, double startHour = GameClock.DefaultStartHour, double tickRate = FixedStepClock.DefaultTickRate,
+        InputBindings? bindings = null, GameClock? clock = null, WorldSettings? simulation = null, IEnumerable<ITickSystem>? systems = null,
         IWalkability? walkability = null)
         : base(focus, region, ground, tickRate, bindings)
     {
@@ -47,13 +65,30 @@ public sealed class WorldSession : ClientSession
                 $"the world ticks {settings.TickSeconds} s but the simulation clock {Simulation.TickSeconds} s", nameof(simulation));
         Clock = clock ?? new GameClock(startHour);
         _worldSettings = settings;
-        _worldWalkability = walkability ?? new OpenGroundWalkability(ground);
-        World = new World(settings, _worldWalkability, systems);
+        _planet = planet;
+        _worldWalkability = planet?.Walkability ?? walkability ?? new OpenGroundWalkability(ground);
+        World = CreateWorld(systems);
         Events = new WorldSessionEvents(() => World);
         _epoch = SessionEpochs.Next();
-        World.Terrain.PublishTo(Data.World.TerrainEditLayer.Shared);
-        World.Maps.PublishTo(Data.World.TerrainEditLayer.Shared);
+        PublishTerrain(World);
         World.Fixtures.Doors = _worldWalkability as Simulation.Locks.IDoorGate;
+    }
+
+    /// <summary>
+    /// Initial boot and world replacement must agree on the coordinate system.
+    /// </summary>
+    World CreateWorld(IEnumerable<ITickSystem>? systems) =>
+        _planet?.Create(_worldSettings, systems) ?? new World(_worldSettings, _worldWalkability, systems);
+
+    /// <summary>
+    /// A planet owns separate edit snapshots per face. Only a flat session publishes to the global terrain layer.
+    /// </summary>
+    static void PublishTerrain(World world)
+    {
+        if (world.Planet is not null) return;
+
+        world.Terrain.PublishTo(Data.World.TerrainEditLayer.Shared);
+        world.Maps.PublishTo(Data.World.TerrainEditLayer.Shared);
     }
 
     /// <inheritdoc/>
@@ -68,11 +103,48 @@ public sealed class WorldSession : ClientSession
     /// ahead (<see cref="BeginTickAhead"/>) or wait to fall due, the pair from before them: the picture moves on only when the clock reaches the last
     /// of them.
     /// </summary>
-    public override WorldSnapshot CurrentSnapshot => _held ? _heldCurrent! : World.Snapshot;
+    public override WorldSnapshot CurrentSnapshot => Visible(Published, ref _currentView);
+
+    /// <summary>
+    /// Complete snapshot used to find a tracked actor even after it leaves the displayed face.
+    /// </summary>
+    internal WorldSnapshot Published => _held ? _heldCurrent! : World.Snapshot;
     /// <summary>
     /// The snapshot before <see cref="CurrentSnapshot"/> (held while ticks run ahead).
     /// </summary>
-    public override WorldSnapshot PreviousSnapshot => _held ? _heldPrevious! : World.PreviousSnapshot;
+    public override WorldSnapshot PreviousSnapshot => Visible(_held ? _heldPrevious! : World.PreviousSnapshot, ref _previousView);
+
+    /// <summary>
+    /// Local character lists for the renderer and hit tests, retaining the original tick's other data.
+    /// </summary>
+    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _currentView, _previousView;
+
+    /// <summary>
+    /// Never interpolate or pick two characters from unrelated charts in the same local space.
+    /// </summary>
+    WorldSnapshot Visible(WorldSnapshot source, ref (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) cache)
+    {
+        if (_planet is null) return source;
+        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
+
+        var view = ViewFace == PlanetFace.PositiveY ? source : source with
+        {
+            Buildings = [], NestBuildings = [], GroundItems = [], WorkSites = [], Machines = [], Towns = [], OwnedTowns = [],
+        };
+        if (source.Projectiles.Count > 0)
+            view = view with { Projectiles = source.Projectiles.Where(p => p.Face == ViewFace).ToArray() };
+
+        foreach (var actor in source.Characters)
+        {
+            if (actor.Face == ViewFace) continue;
+
+            view = view with { Characters = source.Characters.Where(c => c.Face == ViewFace).ToArray() };
+            break;
+        }
+
+        cache = (source, ViewFace, view);
+        return view;
+    }
 
     /// <summary>
     /// Whether multi-tick frames also publish the second-to-last tick for renderer interpolation; headless loops set this false.
@@ -102,7 +174,7 @@ public sealed class WorldSession : ClientSession
     {
         EnsureNotRunning();
         var list = systems.ToList();
-        var next = new World(_worldSettings, _worldWalkability, list);
+        var next = _planet?.Replacement(_worldSettings, list) ?? CreateWorld(list);
         next.Floaters = World.Floaters;   // the events keep their floater queue across the swap (setup raises some before it is plugged again)
         (next.NearRadius, next.GiganticNearRadius) = (World.NearRadius, World.GiganticNearRadius);   // the host's (NearReach)
         next.FormationDrag = World.FormationDrag;
@@ -124,8 +196,7 @@ public sealed class WorldSession : ClientSession
         _epoch = SessionEpochs.Next();
         old.Terrain.PublishTo(null);
         old.Maps.PublishTo(null);
-        next.Terrain.PublishTo(Data.World.TerrainEditLayer.Shared);   // the save's patches, already published under the loading screen
-        next.Maps.PublishTo(Data.World.TerrainEditLayer.Shared);
+        PublishTerrain(next);
         Camera.Bounds = null;
         // Ticks the old world ran ahead go with it, and so does its loading pause.
         (_aheadTicks, _held, _heldPrevious, _heldCurrent) = (0, false, null, null);
@@ -194,7 +265,57 @@ public sealed class WorldSession : ClientSession
     public override long CommandTick => World.Tick;
 
     /// <inheritdoc/>
-    public override void Enqueue(SimCommand command) => World.Commands.Enqueue(command);
+    public override void Enqueue(SimCommand command)
+    {
+        if (_planet is not null)
+        {
+            if (command is MoveOrder { TargetFace: null } move)
+            {
+                var target = move.Target;
+                if (!(Math.Max(Math.Abs(target.X), Math.Abs(target.Z)) < WorldLayout.WorldSize)) return;
+
+                var at = PlanetSurface.Resolve(ViewFace, target.X, target.Z);
+                command = move with
+                {
+                    TargetFace = at.Face,
+                    Target = new((float)at.X, target.Y, (float)at.Z),
+                    Points = at.Face == ViewFace ? move.Points : null
+                };
+            }
+
+            if (command is DebugSpawn spawn) command = spawn with { Face = ViewFace };
+            if (command is FocusCommand focus) command = focus with { Face = ViewFace };
+        }
+
+        World.Commands.Enqueue(command);
+    }
+
+    /// <summary>
+    /// The chart whose coordinates the camera and local picks currently use.
+    /// </summary>
+    internal PlanetFace ViewFace { get; private set; } = PlanetFace.PositiveY;
+
+    /// <summary>
+    /// Follow the lead player across a chart transition without interpolating over an entire continent.
+    /// </summary>
+    internal bool FollowPlanet()
+    {
+        CharacterSnapshot? lead = null;
+        foreach (var actor in Published.Characters)
+        {
+            if (!actor.IsPlayer) continue;
+            if (lead is null || actor.Selected) lead = actor;
+            if (actor.FirstSelected) break;
+        }
+
+        if (lead is null || lead.Face == ViewFace) return false;
+
+        var view = Camera.Current;
+        var at = lead.Position;
+        ViewFace = lead.Face;
+        Camera.Place(new(at.X, at.Z), view.Yaw, view.Pitch, view.Distance, at.Y);
+        return true;
+    }
 
     /// <inheritdoc/>
     public override void RequestSpeed(double speed) => Simulation.SetSpeed(speed);

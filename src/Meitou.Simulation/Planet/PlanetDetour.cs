@@ -1,0 +1,158 @@
+using Meitou.Data.World;
+using static Meitou.Simulation.Planet.PlanetNavigation;
+
+namespace Meitou.Simulation.Planet;
+
+/// <summary>
+/// Bounded A* on the tangent plane at an obstruction. Project lattice nodes onto the sphere before testing any edge.
+/// </summary>
+internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition start, double radius)
+{
+    /// <summary>
+    /// Bound work for an enclosed actor. Search at a quarter of a navigation terrain cell.
+    /// </summary>
+    const int Budget = 1024, Spacing = WorldLayout.SampleSpacing / 2;
+
+    /// <summary>
+    /// Coordinates are relative to the starting frame, independent of chart orientation.
+    /// </summary>
+    readonly record struct Cell(int X, int Z);
+
+    /// <summary>
+    /// Shortest known route to a cell.
+    /// </summary>
+    sealed record Node(Cell Cell, SurfacePosition Point, double Cost, Node? Previous);
+
+    /// <summary>
+    /// Stable insertion order breaks ties.
+    /// </summary>
+    readonly PriorityQueue<Node, (double Estimate, int Serial)> _open = new();
+
+    /// <summary>
+    /// Cheapest arrival at each lattice point.
+    /// </summary>
+    readonly Dictionary<Cell, Node> _best = [];
+
+    /// <summary>
+    /// Project each candidate relative to this fixed frame, including candidates beyond an edge.
+    /// </summary>
+    readonly SurfaceFrame _frame = PlanetSurface.Frame(start);
+
+    /// <summary>
+    /// An incomplete search at a streaming boundary must not consume the move order.
+    /// </summary>
+    internal bool Pending { get; private set; }
+
+    /// <summary>
+    /// Record missing terrain even when another candidate may still give a complete path.
+    /// </summary>
+    Passage Check(SurfacePosition from, SurfacePosition to)
+    {
+        var result = navigation.Sweep(from, to, radius);
+        if (result == Passage.Pending) Pending = true;
+
+        return result;
+    }
+
+    /// <summary>
+    /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
+    /// </summary>
+    internal Queue<SurfacePosition>? Find(SurfacePosition goal)
+    {
+        const int horizon = 16 * Spacing;
+        var aim = SurfaceMotion.Towards(start, goal);
+        double distance = PlanetSurface.Distance(start, goal);
+        var target = goal;
+        for (double d = horizon; d < distance; d += horizon)
+        {
+            target = navigation.Destination(start, aim.Advance(d).Position);
+            if (Check(target, target) != Passage.Blocked) break;
+            if (d >= 4 * horizon) return null;
+
+            target = goal;
+        }
+
+        target = navigation.Destination(start, target);
+        if (Check(target, target) != Passage.Clear) return null;
+        if (Corridor(target) is { } path) return path;
+
+        var root = new Node(default, start, 0, null);
+        _best.Add(default, root);
+        _open.Enqueue(root, default);
+        int serial = 0;
+        for (int i = 0; i < Budget && _open.TryDequeue(out var node, out _); i++)
+        {
+            if (!ReferenceEquals(_best[node.Cell], node)) continue;
+            if (Check(node.Point, target) == Passage.Clear) return Trace(node, target);
+
+            for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                if (dx == 0 && dz == 0) continue;
+
+                Visit(node, new(node.Cell.X + dx, node.Cell.Z + dz), target, serial++);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Native corridors still have to clear the planetary footprint, additional walls and streaming gate.
+    /// </summary>
+    Queue<SurfacePosition>? Corridor(SurfacePosition target)
+    {
+        if (navigation.Kenshi is not { } native) return null;
+
+        var previous = start;
+        var route = new Queue<SurfacePosition>();
+        foreach (var point in native.Corridor(start, target))
+        {
+            if (Check(previous, point) != Passage.Clear) return null;
+
+            route.Enqueue(point);
+            previous = point;
+        }
+
+        if (route.Count == 0 || Check(previous, target) != Passage.Clear) return null;
+
+        route.Enqueue(target);
+        return route;
+    }
+
+    /// <summary>
+    /// Price each edge by its actual surface length. A diagonal must pass the same swept test as a cardinal step.
+    /// </summary>
+    void Visit(Node parent, Cell cell, SurfacePosition target, int serial)
+    {
+        var offset = _frame.X * (cell.X * Spacing) + _frame.Z * (cell.Z * Spacing);
+        var point = PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset) with { Height = WorldWater.Height };
+        double cost = parent.Cost + PlanetSurface.Distance(parent.Point, point);
+        if (_best.TryGetValue(cell, out var known) && known.Cost <= cost) return;
+        var passage = navigation.Sweep(parent.Point, point, radius, out double height);
+        if (passage == Passage.Pending) Pending = true;
+        if (passage != Passage.Clear) return;
+
+        point = point with { Height = height };
+
+        var node = new Node(cell, point, cost, parent);
+        _best[cell] = node;
+        _open.Enqueue(node, (cost + PlanetSurface.Distance(point, target), serial));
+    }
+
+    /// <summary>
+    /// Convert predecessor links to a forward route without the starting point.
+    /// </summary>
+    static Queue<SurfacePosition> Trace(Node node, SurfacePosition target)
+    {
+        var points = new Stack<SurfacePosition>();
+        points.Push(target);
+        while (node.Previous is { } parent)
+        {
+            points.Push(node.Point);
+            node = parent;
+        }
+
+        return new(points);
+    }
+}

@@ -590,6 +590,12 @@ public sealed class CharacterSnapshot
     /// </summary>
     public CharacterAppearance? DrawnLook() => OwnAppearance ?? Appearance;
     /// <summary>
+    /// Chart containing the published local position.
+    /// </summary>
+    [SnapshotBucket(SnapshotBucket.Public)]
+    public Meitou.Data.World.PlanetFace Face { get; internal set; }
+
+    /// <summary>
     /// Where it stands.
     /// </summary>
     [SnapshotBucket(SnapshotBucket.Public)]
@@ -2123,6 +2129,11 @@ public sealed record WorldSnapshot(
 /// </summary>
 public readonly record struct ProjectileSnapshot(int Id, Vector3 Position, Vector3 Direction, float Stretch, bool Stuck, string Mesh)
 {
+    /// <summary>
+    /// Current chart of the projectile, independent of its shooter.
+    /// </summary>
+    public Data.World.PlanetFace Face { get; init; } = Data.World.PlanetFace.PositiveY;
+
     /// <summary>
     /// Who fired it (the renderer starts the drawn bolt at that character's crossbow).
     /// </summary>

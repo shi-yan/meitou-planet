@@ -908,6 +908,9 @@ values; trajectory, aim timing and obstruction uncertainties remain labelled.
 
 ## Turrets
 
+**Observed** in the base game data loaded for a Wanderer start. Filtering BUILDING records by base name containing “Mounted Crossbow” and reading
+non-powered guns with `TurretGun.From` returned `2881-gamedata.base`.
+
 **Observed** (decompile of `kenshi_x64.exe`; functions cited) unless marked. A turret is fired through its gunner's ranged controller (`Character +0x2f0`), the same one a crossbow uses.
 
 - **Building and gun.** `TurretBuilding` constructor `FUN_14043cdb0` builds a `GunClassTurret` from the BUILDING's `gun turret` GUN_DATA ("Error: turret … has no gun data"

@@ -38,6 +38,15 @@ public sealed partial class NavmeshWalkability : IWalkability
     }
 
     /// <summary>
+    /// A tick-local reader with independent mesh publication and the same door state as the building service.
+    /// </summary>
+    internal NavmeshWalkability(NavmeshWalkability source) : this(source._ground)
+    {
+        Doors = source.Doors;
+        DoorGeometry = source.DoorGeometry;
+    }
+
+    /// <summary>
     /// The navmesh walkability behind <paramref name="walk"/> (the simulation holds it through <see cref="NavAdapter"/>); null for a stand-in.
     /// </summary>
     internal static NavmeshWalkability? Of(IWalkability walk) => walk switch { NavmeshWalkability n => n, NavAdapter a => a.Navmesh, _ => null };
@@ -58,7 +67,7 @@ public sealed partial class NavmeshWalkability : IWalkability
     public NavWorld World => _world;
 
     /// <summary>
-    /// Replaces the loaded meshes; only <see cref="NavMeshService"/> calls it, under its publish lock. The goals remembered as unreachable go with
+    /// Replaces the loaded meshes; under the service publish lock or at a planetary tick boundary. The goals remembered as unreachable go with
     /// the old world.
     /// </summary>
     internal void SetWorld(NavWorld value)

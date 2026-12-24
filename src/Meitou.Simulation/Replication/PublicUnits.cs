@@ -221,6 +221,7 @@ internal static class PublicUnits
     /// </summary>
     static CharacterUnit[] Generic() =>
     [
+        CharacterUnit.Value("Face", static c => c.Face, static (c, v) => c.Face = v),
         CharacterUnit.Value("Faction", static c => c.Faction, static (c, v) => c.Faction = v),
         CharacterUnit.Value("SquadId", static c => c.SquadId, static (c, v) => c.SquadId = v),
         CharacterUnit.Value("Orders", static c => c.Orders, static (c, v) => c.Orders = v),

@@ -30,6 +30,11 @@ public abstract record SimCommand
 public sealed record MoveOrder(IReadOnlyList<CharacterId> Characters, Vector3 Target) : OrderCommand
 {
     /// <summary>
+    /// Destination chart. Required for planetary movement, absent on planar orders.
+    /// </summary>
+    public PlanetFace? TargetFace { get; init; }
+
+    /// <summary>
     /// Points of their own for some of the characters (a formation): each listed character walks to its point and draws no scatter; the others
     /// scatter around <see cref="Target"/> as without it. One order keeps them in one speed group. <b>Engine</b>, not in the original.
     /// </summary>
@@ -236,7 +241,13 @@ public sealed record TreatyCommand(string A, string B, Meitou.Data.Gameplay.Fact
 /// Tells the world where the player is looking (the camera focus), which zones to keep active and whose town residents to load
 /// (docs/game/game-loop.md "Zones": the game activates zones around the player's characters; until there is a player, the camera).
 /// </summary>
-public sealed record FocusCommand(Vector3 Position) : SimCommand;
+public sealed record FocusCommand(Vector3 Position) : SimCommand
+{
+    /// <summary>
+    /// Local camera chart for planetary population streaming.
+    /// </summary>
+    public PlanetFace Face { get; init; } = PlanetFace.PositiveY;
+}
 
 /// <summary>
 /// Selects the player's own characters. No valid targets retains the selection; otherwise non-additive replaces it and additive (shift) adds to it.

@@ -141,9 +141,11 @@ internal sealed class ReplicationCapture
         {
             foreach (var member in squad.Members)
             {
-                if (Parts.Character(member.Slot) is { } c) centres.Add(ZoneKeys.KeyAt(c.Position.X, c.Position.Z));
+                if (Parts.Character(member.Slot) is { } c) centres.Add(Parts.CharacterZone(c));
             }
         }
+
+        if (Parts.Planetary) return [.. centres.SelectMany(ZoneKeys.AroundSurface).Distinct()];
 
         return [.. centres.SelectMany(ZoneKeys.Around).Distinct()];
     }

@@ -1,0 +1,19 @@
+# Gallowmaw for Meitou
+
+Enable **Gallowmaw** in the Meitou launcher. For a separate install, extract `Gallowmaw.zip` into the game's `mods` directory.
+`--mods-cfg Worm/Gallowmaw.cfg` from the project root loads just this mod over the base data. The bite uses Meitou's
+[weapon classes](../docs/modding.md), so leave this mod disabled when running the original executable.
+
+The Great Desert's roaming list includes a solitary Gallowmaw with weight 4. It patrols aggressively and scavenges corpses and loose food.
+A debug session can place one with `spawn-at <x> <z> Gallowmaw --faction Gallowmaws` near the position from `observe --brief`.
+
+## Editing
+
+- [Gallowmaw.cs](Gallowmaw.cs) defines the records, including anatomy, growth, damage, loot and encounter weight. Keep record IDs stable.
+- [Grub.blend](Grub.blend) supplies the rig and six actions. [export_ogre.py](export_ogre.py) exports at 60 world units per Blender unit,
+  with the walk advancing 12.09 world units per cycle at adult size. The exporter centers the body, lowers the soles 1.2 units and
+  adds four pairs of support chains for Meitou's Full-body IK. Keep that setting on for terrain alignment.
+- The exporter packs gloss into color alpha. It modulates the original roughness map with two scales of 3D noise and a belly-to-back gradient.
+- Combat spacing uses a circular footprint. Tune its radius and mandible length together since both affect effective bite reach.
+- After building Meitou, run `Worm/build.sh` with Blender 5 and FFmpeg on PATH, or set `BLENDER` to the Blender executable.
+  Use `Worm/build.sh --data-only` for record changes. Both update `mods/Gallowmaw` and the zip.

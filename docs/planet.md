@@ -1,0 +1,176 @@
+# Planetary surface simulation
+
+## Local planetary client
+
+**Observed** with the installed game on Vulkan. From the repository root run `./planet.sh` with one
+`Mars-*.tif` (16,385²) or set `MEITOU_PLANET_MARS` to its absolute path. The script runs the Release
+client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG data directory under
+`Meitou-Planet`) and initially empty mod list. Rebuild after source changes. This is a local playtest.
+The client runs population, player orders, AI packages, production, bodies, animation, surface movement
+and combat. Kenshi settlements, their jobs and mounted emplacements belong to +Y.
+The original biome and weather lookups still use local X/Z. The camera draws one chart at a time and switches at a crossing.
+
+**Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
+A move beyond the eastern edge of +Y continues on +X and changes the camera chart without changing zoom.
+Kenshi town activation ignores player boxes and camera focus on other faces. The renderer applies
+the same coast taper to the fine and coarse height windows.
+
+**Observed** through the [control channel](agent-playtest.md). To exercise a short crossing from the Hub,
+select the Wanderer, use `tp 147446 0` to reach the coast and `order move 147482 0` to cross it.
+On Mars use `tp -79884 57024` and `camera set --pos -79884 57024` to inspect land.
+For the return use `tp -147446 0` and `order move -147482 0`. The two coast crossings are swimming.
+
+**Observed** with the 88° MOLA crop centred near 266.50° E, 16.41° S, sea +2,856 m, gain 0.50.
+On +X, use `tp -17656 -28500`, `spawn-at -18324 -28682 Drifter` and
+`camera set --pos -18324 -28682 --zoom 78 --pitch 17 --yaw 36` for the western rim.
+The Drifter is a session spawn. To inspect the dry branch, use `tp -22464 -33750` then
+`camera set --pos -22464 -35100 --zoom 1600 --pitch 28 --yaw 95`.
+
+## Jobs, combat and saves
+
+**Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
+A permanent follow job takes a squad member across the +Y/+X seam. Crossbows and carried turrets can
+hit a target across it while ignoring a nearer chart coordinate on −Y. Bolts keep their launch frame.
+
+**Observed** in the Vulkan client. Loading a two-member squad on +X restored both at the canyon.
+After returning to the Hub, residents ran GoTo and Rest tasks. A move order took the player back to +X.
+
+**Verified** by the disk round trip in PlanetGameplayTests. Character records carry the face, double
+coordinates and active walk. Queued moves retain their destination face. A nearby standalone NPC
+on +X activates from its saved members even without a squad template. `meitou-planet.dat` stores
+the six terrain-presence flags and per-face edits. Keep the same source maps when reloading.
+In-flight bolts are transient.
+
+## Single-world simulation
+
+**Verified** by [PlanetWorldTests](../tests/Meitou.Tests/Simulation/PlanetWorldTests.cs). Pass a `PlanetTerrain`
+to the five-argument `World` constructor for one character table, one clock and one grid across all faces.
+`CharacterHot.Surface` owns the double-precision position. `Position` reads or changes the local coordinates
+as floats on the current chart. Rebuild code mods accessing the old field.
+
+`MoveOrder.TargetFace` selects a destination. Great-circle travel keeps the character, cold state
+and lasting ID through a seam and waits outside unloaded zones. `World.Grid.QuerySurface` uses sea-level
+arc distance. The flat grid query requires a planar world. Set `MEITOU_MARS` to a Mars TIFF to run the
+installed-terrain case with Kenshi on +Y, Mars on +X and four oceans.
+
+**Verified** by `PlanetWorldTests`. Planetary replication packs the face, row and column as
+`(face * 64 + row) * 64 + column`. Every one of the 24,576 zones has reciprocal neighbours,
+including eight tiles counting the centre at a cube corner and nine elsewhere. Six characters at
+the same X/Z decode in six distinct streams with their original faces.
+
+**Verified** by [PlanetCombatTests](../tests/Meitou.Tests/Simulation/PlanetCombatTests.cs).
+Idle NPCs search by arc distance for an enemy with a clear direct approach. Pursuit, melee hit boxes,
+retaliation and animation root motion cross face edges. Actors at the same local coordinates on remote
+faces stay outside the search and hit boxes. Combat uses ordinary attack orders and body damage.
+
+**Verified** by [PlanetNavigationTests](../tests/Meitou.Tests/Simulation/PlanetNavigationTests.cs).
+Active actors pin their occupied height tiles. A move waits for missing zones along the arc. The walker
+sweeps its scaled footprint against spherical wall segments, including walls across seams. A bounded
+local A* search detours around obstructions. Each tick checks the next leg against current geometry.
+Terrain edits affect slope checks only on their own face.
+
+**Verified** by [PlanetBuildingTests](../tests/Meitou.Tests/Simulation/PlanetBuildingTests.cs) with the installed
+Kenshi levels. A `WorldSession` constructed with `PlanetWorldSource` streams the Hub on +Y. A walker
+keeps its elevated building floor. A wall blocks a sweep on +Y and leaves the same X/Z on +X clear.
+Releasing the home zone unloads its mesh while the ocean actor remains.
+
+**Observed** in the engine. Give `PlanetWorldSource` a `PlanetTerrain` with Kenshi on +Y and a dedicated
+`NavSystem` for that install. Dispose the session before the service and maps. Only one world may tick
+against a source at a time. The home mesh covers the original map outside the 2,304-unit coastal taper.
+The interactive client uses its population streamer for home navigation. In standalone simulations
+active home actors request tiles within 768 map units on each axis, subject to `LoadedZones`.
+Each tick takes one mesh snapshot. Pending geometry holds movement. In standalone mode a change
+of home terrain patches invalidates the requested meshes. Native polygon routes are checked against the same sweep as movement.
+
+Supply additional static walls through `World.Planet.Navigation.SetWalls` between ticks.
+Terrain uses sampled navigation triangles at most 4.5 units apart. Walls use continuous arc tests.
+The fallback search expands at most 1,024 queue entries on a 9-unit tangent grid. It can miss narrow passages
+or long detours. Unqualified spatial objects and events belong to +Y. Planetary
+subscriptions follow squad members. The [separate processes](#native-face-worlds) exercise a different mode.
+
+## Geometry tool
+
+**Observed** in `meitou-tools planet` with the installed Kenshi heightmap. The command runs separately from the playable world.
+Start on +Y at map X/Z, facing +Z at 0° or +X at 90°. A circuit takes four map widths (1,179,648 game units).
+
+```sh
+dotnet run -c Release --project tools/Meitou.Tools -- planet 0 0 0 73728 16
+```
+
+The command places one traveller per face and moves the +Y traveller. Each row gives its face, zone, map coordinates,
+height, local yaw and the birth faces of other travellers within 25 units. `PlanetTerrain` shares the base heightmap,
+accepts separate patch sets per face and tapers the outer half-zone to a common seabed. Steps sample land or water
+at the destination. They do not check obstacles or choose a route.
+
+**Verified** by `PlanetSurfaceTests` on synthetic data.
+
+- `SurfacePosition` uses map height (sea = 100). `PlanetSurface` projects six equiangular charts onto a sphere in double precision.
+  Local X follows increasing chart X, up is radial, Z completes the orthogonal frame.
+- `PlanetZone` pairs a face with a source zone. Each cardinal edge step has a reverse step at the same physical boundary.
+- `SurfaceMotion` transports heading along a great circle. `PlanetPopulation` copies positions and headings from a
+  `WorldSnapshot` once per face. Identity combines birth face and source character ID and survives a crossing.
+  Neighbours use sea-level arc distance regardless of elevation.
+
+**Verified** by `PlanetTileTests` with the installed heightmap. Each face has 64×64 source tiles. A tile includes 257×257
+height samples so adjoining tiles share their last grid line. Each `PlanetTerrain` caches up to nine unpinned tiles by face and zone,
+evicts the least recently used one on a miss at capacity, and invalidates a face when its terrain patches change.
+Reduced test maps use direct sampling. The face selector overload resolves one heightmap per face at construction.
+A null source gives a bed at zero and travel at water level without loading tiles.
+
+[PlanetCircuit](../mods/PlanetCircuit/README.md) provides a playable +Y/+X crossing and a separate scripted great-circle replay.
+
+## Native face worlds
+
+**Verified** by `PlanetFaceWorldTests`. The [face grid](../mods/PlanetCircuit/FaceGrid.cs) gives all 24,576 native
+zones distinct layer keys. Two Meitou worlds at the same X/Z can reuse the same slot, generation and patch id
+while their character grids and terrain edits stay independent. The face tag qualifies local character handles.
+
+**Observed** with simultaneous Vulkan sessions on +Y and +X. At X −79883, Z 57024, each world had its own
+Wanderer (slot 0, generation 0). Their ground heights were 740.3 and 335.4. Moving on +X left +Y unchanged.
+A debug teleport on +X from zone 14.44 to 17.15 streamed a new set of climate layers and the character
+walked to the requested point. These are separate Meitou processes with independent clocks and saves.
+
+**Observed** on Vulkan for −Y. The ocean launch loaded no placed buildings, map features or towns.
+`planet-location` reported NegativeY/32.32 and a movement order advanced the swimmer across the water.
+
+### Shared party checkpoints
+
+**Verified** by `PlanetTransferTests` and [coordinator tests](../mods/PlanetCircuit/coordinator/test_campaign.py).
+The [campaign controller](../mods/PlanetCircuit/README.md#shared-campaign) keeps one owner. It checks the parked files,
+closes the departing process and moves the party into a fresh copy of the destination save. Only a matching
+in-game save commits the new owner. A failed arrival leaves the departure checkpoint available for recovery.
+
+**Observed** in Vulkan sessions. A Wanderer travelled from Mars to Kenshi and back. Both saves retained
+the same persistent ID and two equipped items. The return to Mars zone 14.44 carried a 444-cat increase
+and the clock advanced from day 1 at 16:00 to 16:01.
+
+### Simultaneous multiplayer
+
+**Verified** by `test_multiplayer.py` in the [coordinator](../mods/PlanetCircuit/coordinator/). The controller
+pins each player key to one face, checks clan bindings and prefixes saved character IDs with their face.
+A lead of two or three game minutes reduces the leading server to 0.75×. Larger leads pause it until
+the other catches up. The journal advances only after both native saves succeed. A failed second save
+leaves the previous pair selected. A hash mismatch blocks a restart.
+
+**Observed** with [two local servers](../mods/PlanetCircuit/README.md#local-multiplayer) and two Vulkan clients.
+Simultaneous movement orders moved the Mars player from X −79884 to −79855 in zone 14.44 and the Kenshi
+player from −50979 to −50949 in zone 20.32. Both saves assigned the same numeric lasting ID to different
+players in local clan `clan_1`. Their authenticated keys differed.
+
+## Legacy simultaneous regions
+
+**Verified** by `PlanetAtlasTests`. Each `PlanetRegion` reserves a fixed 3×3 block of native zones and projects
+it onto one non-home face. `PlanetAtlas` routes positions in both directions without a current observer.
+The atlas rejects overlapping blocks, blocks without a buffer zone and intersecting spherical bounding circles.
+A position on +Y retains its native X/Z outside reserved blocks. Reserved home addresses and unmounted
+locations have no native inverse. Native AI and navigation still measure distances in the flat grid.
+
+**Verified** by `PlanetStreamingTests`. A streamed zone uses its original anchor's tangent frame, including
+at the shared edge. The inverse lookup uses the current ownership index. Players request the next ring
+in stable order and keep zones within two steps on either axis. Protected zones cannot be allocated or evicted.
+
+**Observed** in the Vulkan hybrid landing. The controller placed characters near the eastern boundaries
+of both landings. They walked across into separately generated zones. With one character still present
+the southern extensions stayed mounted. After both left, six tiles retired. Returning restored the
+Mars biome and the same walking height at the destination. A debug teleport before the local terrain
+finished loading briefly reported a lower height than the subsequent walk at that position.

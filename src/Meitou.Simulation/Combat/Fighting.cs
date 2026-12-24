@@ -809,7 +809,12 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
         bool fightOff = combat.FightOff(world.Characters, world.Characters.IdOf(t), tc, ranged: !melee);
         if (fightOff && !gettingUp && !(melee && world.Players.WithHuman(world, tc) && world.Characters.Next[t].Velocity.LengthSquared() > 1))
         {
-            DecisionSystem.Replan(tc);
+            if (world.Planet is not null && world.Characters.Next[t].Task == (byte)CharacterTask.Idle && CharacterFacts.Conscious(tc))
+            {
+                var table = world.Characters;
+                world.Defer(new AttackOrder([table.IdOf(t)], table.IdOf(a)) { Tick = world.Tick + 1, Defensive = true });
+            }
+            else DecisionSystem.Replan(tc);
         }
 
         // With its fight off its conversation breaks off (FUN_1406855c0) and a campaign it marches in may start (FUN_140999c30): under a melee

@@ -16,6 +16,11 @@ still load unanimated when skeleton fails. Orientation renormalization is unveri
 
 ## Binding and bone maths
 
+**Verified** in the base male and female `character/meshes/*_skeleton/*.skeleton` BONE translations. Both
+`Bip01 L Hand` and `Bip01 R Hand` lie 3.244 units along local +X from the parent (Y and Z within 0.000001 of zero).
+**Verified** with `SkeletonRig` on both files. In bind pose, `Bip01` local X points along model +Z,
+local Y along +Y. The upper arms and forearms extend down the sides.
+
 Character race/base/animation sources and worn mesh skeleton links can differ. Map intended
 bones/assignment handles and attachment transforms; a mesh link name alone does not prove the
 race skeleton has the same order. Preserve base-pose/inverse-bind, track offsets and parent

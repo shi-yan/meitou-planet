@@ -333,7 +333,8 @@ public sealed partial class CombatSystem : IProjectileSource
 
         // The terrain and the buildings only up to the first hull: whichever comes first decides.
         var solidSeg = hit >= 0 ? seg * atHull : seg;
-        float solid = ShotHit(world, from, solidSeg, RangedTuning.TerrainStep, out bool building, out bool ready);
+        float solid = ShotHit(world, from, solidSeg, RangedTuning.TerrainStep, out bool building, out bool ready,
+            origin: world.Characters.Previous[self].Surface);
 
         return solid < 0 ? new(hit, false, ready, from, solidSeg, -1) : new(-1, building, ready, from, solidSeg, solid);
     }
@@ -343,8 +344,21 @@ public sealed partial class CombatSystem : IProjectileSource
     /// (<see cref="SolidHits"/>; <paramref name="ready"/> as there), and with
     /// <see cref="GatesStopShots"/> a shut gate's leaf (<see cref="GateLeaves"/>), which counts as a building; -1 when it meets none.
     /// </summary>
-    internal float ShotHit(World world, Vector3 from, Vector3 seg, float terrainStep, out bool building, out bool ready, bool foliage = false)
+    internal float ShotHit(World world, Vector3 from, Vector3 seg, float terrainStep, out bool building, out bool ready,
+        bool foliage = false, Data.World.SurfacePosition? origin = null)
     {
+        if (world.Planet is { } planet && origin is { } anchor)
+        {
+            var start = Planet.SurfaceRay.At(anchor, from);
+            var end = Planet.SurfaceRay.At(anchor, from + seg);
+            if (planet.Navigation.Kenshi is null || !Planet.KenshiNavigation.Covers(start) || !Planet.KenshiNavigation.Covers(end)
+                || planet.Navigation.WallBetween(start, end, 0))
+                return Planet.SurfaceRay.Hit(planet, anchor, from, seg, terrainStep, out building, out ready);
+
+            from = new((float)start.X, from.Y, (float)start.Z);
+            seg = new Vector3((float)end.X, (float)end.Height, (float)end.Z) - from;
+        }
+
         float hit = SolidHits.Hit(world.Walkability, Buildings, from, seg, terrainStep, out building, out ready, foliage: foliage);
         if (!GatesStopShots) return hit;
 
@@ -372,7 +386,7 @@ public sealed partial class CombatSystem : IProjectileSource
         if (!met.Building) return 1;
 
         var at = met.From + met.Seg * met.At;
-        return Vector3.DistanceSquared(prev[self].Position, prev[target].Position) < Vector3.DistanceSquared(at, prev[self].Position) ? 1 : 0;
+        return Vector3.DistanceSquared(prev[self].Position, world.Characters.SeenFrom(self, target)) < Vector3.DistanceSquared(at, prev[self].Position) ? 1 : 0;
     }
 
     /// <summary>
@@ -387,13 +401,13 @@ public sealed partial class CombatSystem : IProjectileSource
         for (int k = 0; k < chunks; k++)
         {
             var mid = from + seg * ((k + 0.5f) / chunks);
-            world.Grid.Query(mid.X, mid.Z, length / chunks * 0.5f + RangedTuning.MaxHullReach, ref scan, static (int other, ref LineScan st) =>
+            world.Grid.QueryAround(world.Characters.Previous[self], mid.X, mid.Z, length / chunks * 0.5f + RangedTuning.MaxHullReach, ref scan, static (int other, ref LineScan st) =>
             {
                 if (other == st.Self || other == st.Hit) return;
 
                 var state = st.Table.Previous;
                 if (!Shootable(state, st.Table, other)) return;
-                if (!HitHull(st.From, st.Seg, state[other].Position, HullHalf(st.Table.Cold(other)!), out float t)) return;
+                if (!HitHull(st.From, st.Seg, st.Table.SeenFrom(st.Self, other), HullHalf(st.Table.Cold(other)!), out float t)) return;
                 if (t < st.Best || t == st.Best && other < st.Hit)
                 {
                     st.Best = t;
@@ -453,7 +467,7 @@ public sealed partial class CombatSystem : IProjectileSource
             return false;
 
         var here = prev[self].Position;
-        var at = prev[a].Position;
+        var at = table.SeenFrom(self, a);
 
         // Full 3D squared distance, strictly under the reach squared (FUN_1404378f0).
         if (Vector3.DistanceSquared(at, here) >= RetaliationSystem.ImmediateReach * RetaliationSystem.ImmediateReach) return false;
@@ -591,7 +605,7 @@ public sealed partial class CombatSystem : IProjectileSource
         var barrel = Barrel(prev[i]);
         float h = RangedFormulas.HeightFactor(barrel.Y, prev[t].Position.Y);
         var (range, _) = Flight(x, s.LoadedKind);
-        bool inRange = RangedFormulas.InRange(Vector3.DistanceSquared(prev[i].Position, prev[t].Position), range, h);
+        bool inRange = RangedFormulas.InRange(Vector3.DistanceSquared(prev[i].Position, world.Characters.SeenFrom(i, t)), range, h);
         if (s.RangedState == (byte)RangedStates.Closing)
         {
             Close(world, i, t, ref s, barrel, inRange, dt);
@@ -708,12 +722,12 @@ public sealed partial class CombatSystem : IProjectileSource
     bool ClosingRayPasses(World world, int i, int t, Vector3 barrel)
     {
         var prev = world.Characters.Previous;
-        var line = prev[t].Position - prev[i].Position;
+        var line = world.Characters.SeenFrom(i, t) - prev[i].Position;
         float length = line.Length();
         if (length < 1e-3f) return false;
 
         var seg = line * (RangedTuning.RayReach / length);
-        float hit = ShotHit(world, barrel, seg, RangedTuning.TerrainStep, out _, out bool ready);
+        float hit = ShotHit(world, barrel, seg, RangedTuning.TerrainStep, out _, out bool ready, origin: prev[i].Surface);
         if (hit < 0 || !ready) return false;
 
         return length * length < Vector3.DistanceSquared(barrel + seg * hit, prev[i].Position);
@@ -739,7 +753,7 @@ public sealed partial class CombatSystem : IProjectileSource
 
         var (range, speed) = Flight(x, s.LoadedKind);
         speed = Filtered(world, i, CombatSpeedKind.Projectile, speed);
-        var aim = AimPoint(barrel, world.Characters.Previous[t], world.Characters.Cold(t), speed);
+        var aim = AimPoint(barrel, world.Characters.RelativeActor(i, t), world.Characters.Cold(t), speed);
 
         // Meitou fix: a target hidden in another building is walked to rather than shot through its walls.
         int decision = HidesIndoorTarget(world, i, t) ? 0 : LineOfFire(world, i, t, barrel, aim, cold.Faction, range);
@@ -798,7 +812,7 @@ public sealed partial class CombatSystem : IProjectileSource
         var (_, leadSpeed) = Flight(x, ammo);
         leadSpeed = Filtered(world, a, CombatSpeedKind.Projectile, leadSpeed);
         var barrel = Barrel(prev[a]);
-        var aim = AimPoint(barrel, prev[t], table.Cold(t), leadSpeed);
+        var aim = AimPoint(barrel, table.RelativeActor(a, t), table.Cold(t), leadSpeed);
         var to = aim - barrel;
         if (to.LengthSquared() < 1e-6f) return;
 
@@ -845,6 +859,7 @@ public sealed partial class CombatSystem : IProjectileSource
 
         return new Projectile
         {
+            Origin = table.Planetary ? prev[shooter].Surface : null,
             Id = _projectiles.NextId(),
             Shooter = shooter,
             ShooterGeneration = prev[shooter].Generation,

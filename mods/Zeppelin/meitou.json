@@ -1,0 +1,6 @@
+{
+  "id": "Zeppelin",
+  "apiVersion": 10,
+  "assemblies": ["Zeppelin.dll"],
+  "entry": "Zeppelin.ScoutMod"
+}

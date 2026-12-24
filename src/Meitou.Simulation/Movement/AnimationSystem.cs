@@ -323,6 +323,17 @@ public sealed class AnimationSystem(
     #region Setup
 
     /// <summary>
+    /// Surface collision reads the streaming cache, so only the serial commit can move a fighter by a clip's root delta.
+    /// </summary>
+    public void Apply(World world, in Effect effect)
+    {
+        ref var actor = ref world.Characters.Next[effect.Source];
+        if (!actor.Alive) return;
+
+        Relocate(world, effect.Source, ref actor, new Vector2(effect.Position.X, effect.Position.Y));
+    }
+
+    /// <summary>
     /// Speed below which a character stands: the original stands only at a filtered speed of exactly 0 (docs/animation.md); this only filters float
     /// noise.
     /// </summary>
@@ -698,7 +709,13 @@ public sealed class AnimationSystem(
             var root = proxy
                 ? ActProxy(a, cold, speed, dt, world.Tick, view, task, ragdoll, approaching)
                 : Update(a, cold, speed, dt, world.Seed, Rng.Key(id), world.Tick, wantedLower, wantedUpper, view, task, ragdoll, approaching);
-            if (root != Vector2.Zero && !OnSeat(task, cold)) Relocate(world, i, ref next[i], root);
+
+            if (root != Vector2.Zero && !OnSeat(task, cold))
+            {
+                if (world.Planet is null) Relocate(world, i, ref next[i], root);
+                else effects.Emit(i, i, 0, position: new Vector3(root, 0));
+            }
+
             bool drawTurns = cold.InCombat && !approaching && cold.CarriedBy.IsNone;
             bool free = cold.CarriedBy.IsNone && cold.InSomething == Locks.HeldState.None && cold.ModHold is null
                 && cold.Medical is not { Incapacitated: true };
@@ -975,6 +992,12 @@ public sealed class AnimationSystem(
     /// </summary>
     internal static void Relocate(World world, int self, ref CharacterHot c, Vector2 root)
     {
+        if (world.Planet is { } planet)
+        {
+            planet.RootMotion(ref c, root, CombatSteering.Radius(world.Characters.Cold(self)));
+            return;
+        }
+
         float sin = StrictMathF.Sin(c.Yaw), cos = StrictMathF.Cos(c.Yaw);
         var step = new Vector2(root.X * cos + root.Y * sin, -root.X * sin + root.Y * cos);
         var block = new BodyBlock { Step = step, Radius = CombatSteering.Radius(world.Characters.Cold(self)) };

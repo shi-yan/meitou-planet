@@ -150,6 +150,14 @@ public sealed partial class CombatSystem
         if (protectee >= 0) ConsiderEngaged(world, ref q, protectee, Known);
         ConsiderEngaged(world, ref q, i, Known);
 
+        // Surface acquisition has no planar sense list. Re-score the same living target until it leaves sight.
+        int current = s.TargetSlot;
+        if (world.Planet is not null && (uint)current < (uint)prev.Length && prev[current].Generation == s.TargetGeneration
+            && Data.World.PlanetSurface.Distance(prev[i].Surface, prev[current].Surface) <= AggroSystem.RangeOf(cold, AggroSystem.OutdoorSight))
+        {
+            Consider(world, ref q, current, false);
+        }
+
         var senses = CharacterFacts.Senses(world, i);
         if (senses is not null)
             foreach (var t in senses.Threats)
@@ -355,7 +363,7 @@ public sealed partial class CombatSystem
     {
         if (ShooterReaches(world, c, tc, subject) is { } shooter) return shooter;
 
-        var gap = world.Characters.Previous[c].Position - world.Characters.Previous[subject].Position;
+        var gap = world.Characters.SeenFrom(subject, c) - world.Characters.Previous[subject].Position;
         return gap.X * gap.X + gap.Z * gap.Z <= RetaliationSystem.ProtectReach * RetaliationSystem.ProtectReach;
     }
 
@@ -414,7 +422,8 @@ public sealed partial class CombatSystem
         if (c == i || (uint)c >= (uint)prev.Length || !prev[c].Alive || _read[c].Down) return;
         if (table.Cold(c) is not { Medical.Incapacitated: false, IsImprisoned: false, CarriedBy.IsNone: true } tc) return;
 
-        if (world.BossLeash.Refuses(q.Cold, prev[i].Position, prev[c].Position)) return;
+        var candidatePosition = table.SeenFrom(i, c);
+        if (world.BossLeash.Refuses(q.Cold, prev[i].Position, candidatePosition)) return;
 
         // A carried one is dropped by Act's target test. One it found no path to lately is left out (AITaskSytem::isPathImpossible).
         if (PursuitSystem.PathImpossible(q.Cold, new CharacterId(c, prev[c].Generation), world.Tick)) return;
@@ -432,8 +441,11 @@ public sealed partial class CombatSystem
 
         ref readonly var o = ref _read[c];
         bool downed = tc.Medical is { Crawling: true } || o.AttackTech >= 0;
-        if (q.Hold && !Orders.HoldPost(prev[i].Position, q.HoldPoint, prev[c].Position, prev[c].Velocity, prev[c].Yaw, downed, o.TargetSlot >= 0))
+        if (q.Hold && !Orders.HoldPost(prev[i].Position, q.HoldPoint, candidatePosition, table.VelocityFrom(i, c), prev[c].Yaw, downed,
+            o.TargetSlot >= 0))
+        {
             return;
+        }
 
         var candidate = CandidateOf(world, in q, c, tc, protect);
         float? limit = q.Player ? PlayerLimit(world, in q, c) : null;
@@ -493,8 +505,9 @@ public sealed partial class CombatSystem
     {
         var prev = world.Characters.Previous;
         ref readonly var o = ref _read[c];
-        float dx = prev[c].Position.X - prev[chooser].Position.X;
-        float dz = prev[c].Position.Z - prev[chooser].Position.Z;
+        var offset = world.Characters.SeenFrom(chooser, c) - prev[chooser].Position;
+        float dx = offset.X;
+        float dz = offset.Z;
         return new TargetCandidate
         {
             Current = c == current,
@@ -676,6 +689,12 @@ public sealed partial class CombatSystem
         var table = world.Characters;
         if (table.Cold(a) is not { } ac || table.Cold(t) is not { } tc) return false;
 
+        if (world.Planet is not null)
+        {
+            var actors = table.Previous;
+            return Data.World.PlanetSurface.Distance(actors[a].Surface, actors[t].Surface) <= RetaliationSystem.SelfDefenceReach;
+        }
+
         ref readonly var o = ref _read[t];
         if (o.HitFrom == a) return true;
         if (!world.Players.Includes(tc) && !(world.Players.Includes(ac) && o.TargetSlot != a)) return true;
@@ -715,6 +734,8 @@ public sealed partial class CombatSystem
     /// </summary>
     public bool SteersAt(World world, int a, int t)
     {
+        if (world.Planet is { } planet) return planet.ClearForMelee(a, t);
+
         if (world.Sight.PlaceOf(a) != world.Sight.PlaceOf(t) && !AcrossOpenDoor(world, a, t)) return false;
 
         var prev = world.Characters.Previous;

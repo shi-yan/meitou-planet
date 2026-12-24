@@ -13,6 +13,12 @@ Orientation verified by road residuals; scale by building/road/town fits and Lev
 Bilinear is our interpolation; exact original interpolation remains unknown. Downsample/window
 reads stream rows/samples rather than allocating the entire537MB. Unit evidence: [pathfinding](../game/pathfinding.md).
 
+**Observed** by histogramming every unmodified `fullmap.tif` sample. 38.04% are at or below sea level (raw ≤ 668).
+Among higher samples, the 50th, 90th and 99th percentile heights are 800, 1655 and 3909 world units.
+
+**Observed** in `fullmap.tif` by reading the two outer columns at Z = 73728. The west sample is about 28 units high and
+the east sample 0, both below sea level (100).
+
 ### Holes and needles
 
 **Observed** (the 1.0.68 fullmap.tif, read sample by sample): one patch of about 1,600 samples at 0 (a few at 1-2 on its edge) sits in

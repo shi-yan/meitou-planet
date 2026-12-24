@@ -799,7 +799,7 @@ halves within 0.01), 9.3 KB/s, of which blood 8.4 KB/s (7,002 marks of 24 bytes:
 stream gets its keyframe and the hub tracks which streams a client has a baseline of.
 
 **Streams.** A send holds, each as a delta from the send before (empty bytes when nothing changed) and a keyframe written when first asked for:
-a **zone** stream per zone with public characters or spatial elements (key `ZoneKeys.KeyOf`: X in the high 16 bits, Y in the low 16); the **global** stream; a **faction** overlay per faction a
+a **zone** stream per zone with public characters or spatial elements (flat key `ZoneKeys.KeyOf`, [planet key](planet.md#single-world-simulation) `ZoneKeys.SurfaceKey`); the **global** stream; a **faction** overlay per faction a
 seat plays; a **seat** overlay per seat (`Encode(world, previous)` makes them for every seat but the host's, `Encode(world, previous, seats, newEpoch)` for the ones asked). A
 zone that had content in the send before and none now stays in `Zones` for one send, its delta saying it emptied. The send owns its bytes: it holds no snapshot object of
 the publish but as an identity token (below), and not the send before (only its number, `Sequence`). `Epoch` starts at 1. In the same world a later tick or a newer `PublishSerial` at
@@ -982,6 +982,7 @@ Version 78 adds the Thieves Guild membership byte after the `FactionInfo` answer
 Version 79 adds the host's Item rotation setting (`WorldRules.RotateItems`).
 Version 80 adds the server's equipment dye mode (`WorldRules.DyeAllGear`).
 Version 82 carries the host's Advanced combat speed setting (`WorldRules.KeepGroupSpeedInCombat`).
+Version 83 adds the public character face and movement target face ([planet](planet.md#single-world-simulation)).
 The version is the hello's first field after the magic, so a hub reads it from a hello of any version and rejects another with which side is older ("the game is older than the server's
 (protocol 11, the server's 12): update the game to the server's version"). A hello of another schema, or with no valid name, or (where the hub checks mods) with another mod hash, or with
 no key, is rejected. The frame header's flags byte (`FrameFlags`) has one bit, `Reset`: the frame is made of
@@ -1028,7 +1029,7 @@ A worker (`FanOutThreads`, 1 to 4 threads) builds each client's frame from the s
 - **Global**: its keyframe the first frame, its delta (when not empty) after. **Faction** and **seat** overlays: a keyframe when the client holds none of that faction or seat, else the delta when not empty.
 - **Zones**: the zones in the 3 x 3 block round the seat's `ViewPosition` (its first character until it sends one) and the 3 x 3 block round each zone one of its faction's squad members stands in
   (`ReplicationSend.OwnZones`, made at the encode from the faction's `PlayerSquads`; a squad sent elsewhere stays in the replica's snapshot) that the send lists: a keyframe for a zone the client does not hold, a delta (when not
-  empty) for one it does, and a `ZoneLeave` for one it holds that left the block or that the send no longer lists. Zone keys are `ZoneKeys` (X in the high 16 bits, Y in the low 16, signed).
+  empty) for one it does, and a `ZoneLeave` for one it holds that left the block or that the send no longer lists. Flat keys pack X in the high 16 bits and Y in the low 16, signed. [Planet subscriptions](planet.md#single-world-simulation) follow squads across seams.
 - **Events**: when the client's `WantedStreams` is not empty, an `Events` segment (key 0) of `WorldEventSend.Segment(EventViewer)` for each send since its last frame (`HubClient.HeldEvents`)
   when it is not empty (the zones it sees, as below).
 - **Packing**: keyframes and deltas go through `SegmentPacking` (see "Frame"); the events are not packed.

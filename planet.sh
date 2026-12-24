@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Local single-world playtest with an isolated Meitou profile.
+set -euo pipefail
+cd "$(dirname "$0")"
+export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
+export MEITOU_DATA_DIR="${MEITOU_PLANET_PROFILE:-${XDG_DATA_HOME:-$HOME/.local/share}/Meitou-Planet}"
+if [[ -z "${MEITOU_PLANET_MARS:-}" ]]; then
+    shopt -s nullglob
+    maps=(Mars-*.tif)
+    if (( ${#maps[@]} != 1 )); then
+        echo "Set MEITOU_PLANET_MARS to one 16385 × 16385 Mars heightmap." >&2
+        exit 2
+    fi
+    MEITOU_PLANET_MARS="${maps[0]}"
+fi
+export MEITOU_PLANET_MARS="$(realpath -e "$MEITOU_PLANET_MARS")"
+mkdir -p "$MEITOU_DATA_DIR"
+cfg="$MEITOU_DATA_DIR/planet-mods.cfg"
+touch "$cfg"
+client=src/Meitou.Game/bin/Release/net11.0/MeitouClient
+if [[ ! -x "$client" ]]; then
+    "$DOTNET_ROOT/dotnet" build src/Meitou.Game -c Release
+fi
+exec "$client" --windowed --size 1280x720 --new-game Wanderer --time 12 --distance 440 --pitch 32 \
+    --radius 0.6 --object-distance 6500 --range-large 9500 --shadow-range 5000 --mods-cfg "$cfg" "$@"

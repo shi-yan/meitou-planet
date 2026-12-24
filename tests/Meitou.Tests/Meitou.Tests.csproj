@@ -14,6 +14,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../../mods/PlanetCircuit/FaceGrid.cs" Link="Simulation/PlanetCircuit/FaceGrid.cs" />
+    <Compile Include="../../mods/PlanetCircuit/coordinator/PartyTransfer.cs" Link="Simulation/PlanetCircuit/PartyTransfer.cs" />
   </ItemGroup>
 
   <ItemGroup>

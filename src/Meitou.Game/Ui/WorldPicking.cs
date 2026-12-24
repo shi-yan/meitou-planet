@@ -1,5 +1,7 @@
 using System.Numerics;
 using Meitou.Game.Building;
+using Meitou.Data.World;
+using Meitou.Game.Host;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Navigation;
@@ -107,6 +109,8 @@ sealed class WorldPicking(PlayerInterface player)
     public Vector3? MoveHit(Vector3 origin, Vector3 direction)
     {
         var terrain = GroundHit(origin, direction);
+        if (OffHome) return terrain;
+
         float distance = terrain is { } hit ? Vector3.Distance(origin, hit) : 40000;
         var room = BuildingMoveHit?.Invoke(origin, direction, FloorReach(origin, direction, terrain));
         if (room is { } floor) distance = Vector3.Distance(origin, floor);
@@ -179,7 +183,7 @@ sealed class WorldPicking(PlayerInterface player)
     /// (<see cref="LevelHits"/>) and the player's sites (<see cref="SiteHits"/>).
     /// </summary>
     IEnumerable<StaticHit> StaticHits(BuildServices host, Vector3 origin, Vector3 direction, float limit) =>
-        LevelHits(host, origin, direction, limit).Concat(SiteHits(host, origin, direction, limit));
+        OffHome ? [] : LevelHits(host, origin, direction, limit).Concat(SiteHits(host, origin, direction, limit));
 
     /// <summary>
     /// The first hit of the ray within <paramref name="limit"/> on the collision of each level building without rooms it meets.
@@ -302,6 +306,20 @@ sealed class WorldPicking(PlayerInterface player)
         && top.Y > foot.Y + 5;
 
     /// <summary>
+    /// Native level meshes exist only on the home chart.
+    /// </summary>
+    bool OffHome => player.Session is WorldSession { ViewFace: not PlanetFace.PositiveY };
+
+    /// <summary>
+    /// On the planet a water click targets the surface. The seafloor is hidden and can be many units below the cursor.
+    /// </summary>
+    float PickHeight(float x, float z)
+    {
+        float height = player.Ground(x, z);
+        return player.Session is WorldSession { World.Planet: not null } ? MathF.Max(height, WorldWater.Height) : height;
+    }
+
+    /// <summary>
     /// Where the ray meets the ground: marched in growing steps, then bisected. Null when it leaves the world first.
     /// </summary>
     public Vector3? GroundHit(Vector3 origin, Vector3 direction, float maxDistance = 40000)
@@ -329,7 +347,7 @@ sealed class WorldPicking(PlayerInterface player)
     float AboveGround(Vector3 origin, Vector3 direction, float t)
     {
         var p = origin + direction * t;
-        return p.Y - player.Ground(p.X, p.Z);
+        return p.Y - PickHeight(p.X, p.Z);
     }
 
     /// <summary>
@@ -347,7 +365,7 @@ sealed class WorldPicking(PlayerInterface player)
         }
 
         var p = origin + direction * hi;
-        return new Vector3(p.X, player.Ground(p.X, p.Z), p.Z);
+        return new Vector3(p.X, PickHeight(p.X, p.Z), p.Z);
     }
 
     /// <summary>

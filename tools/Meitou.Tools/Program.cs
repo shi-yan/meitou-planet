@@ -14,6 +14,7 @@ return args switch
     ["fcs-types"] => WithInstall(FcsTypeMatcher.Run),
     ["fcs-records", var type] => WithInstall(i => FcsRecordDump.Run(i, int.Parse(type), 3)),
     ["world"] => WithInstall(WorldSurvey.Run),
+    ["planet", .. var planetArgs] => WithInstall(i => PlanetTravel.Run(i, planetArgs)),
     ["particles"] => WithInstall(i => ParticleSurvey.Run(i, effects: false)),
     ["particles", "effects"] => WithInstall(i => ParticleSurvey.Run(i, effects: true)),
     ["particles", "weathers"] => WithInstall(i => ParticleSurvey.Run(i, effects: false, weathers: true)),
@@ -63,6 +64,7 @@ static int Usage()
         meitou-tools particles weathers  every fog volume, and every WEATHER with its effects: type, how many at once, respawn times, fog volumes and lights
         meitou-tools particles warmup [weather...]  what changing to a weather costs: the schedule, the simulation of the warm-up on one thread and in parallel, and a frame
         meitou-tools world         read the heightmap, zone/level files and features.dat and cross-check them
+        meitou-tools planet <x> <z> <yaw-degrees> <step-units> <steps>  trace a surface journey over six copies of the heightmap
         meitou-tools weather [--region name | --at x,z] [--days d0 d1] [--seed n] [--list] [--extents]  print a region's season and weather timeline (--list: the regions and their calendars)
         meitou-tools audio [bank] [--media | --decode | --wav <folder> [wem id]]  survey every Wwise bank in data/audio, dump one bank's events and object tree, decode its Vorbis WEMs, or write them as WAV
         meitou-tools image-diff <a.png> <b.png> [diff.png]  compare two screenshots: mean difference, share of pixels over 12/255

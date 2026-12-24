@@ -79,8 +79,10 @@ public sealed partial class AiSystem
         var spots = home.Spots;
         for (int k = 0; k < spots.Count; k++) reach = MathF.Max(reach, Vector2.Distance(Flat(spots[k].Position), Flat(home.Position)) + 10);
         var scan = new PlayerScan { World = world, Senses = senses, Me = me, Home = home.Key, Side = side, Shooed = shooed, Found = -1 };
-        world.Grid.Query(home.Position.X, home.Position.Z, reach * 1.5f, ref scan, static (int other, ref PlayerScan st) =>
+        world.Grid.QueryHome(home.Position.X, home.Position.Z, reach * 1.5f, ref scan, static (int other, ref PlayerScan st) =>
         {
+            if (!st.World.Characters.OnHome(other)) return;
+
             var table = st.World.Characters;
             var prev = table.Previous;
             if (st.Found >= 0 && other >= st.Found || (uint)other >= (uint)prev.Length || !prev[other].Alive

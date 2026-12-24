@@ -1,0 +1,272 @@
+using System.Numerics;
+using Meitou.Data.World;
+using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Movement;
+
+namespace Meitou.Simulation.Planet;
+
+/// <summary>
+/// A world's spherical terrain and zone residency. Actors, orders, clock and identities live in the owning World.
+/// </summary>
+public sealed class PlanetSpace
+{
+    /// <summary>
+    /// Six terrain sources and their tile cache. Only the tick thread samples the cache.
+    /// </summary>
+    public PlanetTerrain Terrain { get; }
+
+    /// <summary>
+    /// Shared surface collision and terrain queries.
+    /// </summary>
+    public PlanetNavigation Navigation { get; }
+
+    /// <summary>
+    /// Occupied tiles for all active actors, regardless of player or face.
+    /// </summary>
+    readonly HashSet<PlanetZone> _active = [];
+
+    /// <summary>
+    /// Reachable pairs checked at the serial movement barrier for parallel strikes and defences.
+    /// </summary>
+    readonly HashSet<(int, int)> _clear = [];
+
+    /// <summary>
+    /// Read only during the combat phase.
+    /// </summary>
+    internal bool ClearForMelee(int attacker, int target) => _clear.Contains((attacker, target));
+
+    /// <summary>
+    /// Collision queries use the same previous positions as the attack box.
+    /// </summary>
+    internal bool CheckMelee(CharacterTable table, int attacker, int target)
+    {
+        var actors = table.Previous;
+        if (Navigation.Sweep(actors[attacker].Surface, actors[target].Surface, 0) != PlanetNavigation.Passage.Clear) return false;
+
+        _clear.Add((attacker, target));
+        return true;
+    }
+
+    /// <summary>
+    /// Navigation and movement must use the same terrain snapshots.
+    /// </summary>
+    public PlanetSpace(PlanetTerrain terrain)
+    {
+        Terrain = terrain;
+        Navigation = new(terrain);
+    }
+
+    /// <summary>
+    /// Residency across all charts. Null means no streaming gate is active.
+    /// </summary>
+    public IReadOnlySet<PlanetZone>? LoadedZones
+    {
+        get => Navigation.Loaded;
+        set => Navigation.Loaded = value;
+    }
+
+    /// <summary>
+    /// Prevent two different movement integrators writing the same actor.
+    /// </summary>
+    internal void CheckSystem(ITickSystem system)
+    {
+        if (system is MovementSystem { SurfaceOrders: false }) throw new ArgumentException("Planet movement replaces planar movement.", nameof(system));
+    }
+
+    /// <summary>
+    /// Resolve named actors through the ordinary seat and generation checks before setting a destination.
+    /// </summary>
+    internal void Inputs(World world, IReadOnlyList<SimCommand> due)
+    {
+        var table = world.Characters;
+        bool nativeOrders = world.SystemOf<MovementSystem>() is not null;
+        foreach (var command in due)
+        {
+            if (command is StopCommand stop)
+            {
+                foreach (var actor in world.Ordered(stop, stop.Characters))
+                {
+                    if (!table.TryResolveNext(actor, out int slot)) continue;
+
+                    MovementSystem.Stop(table, slot);
+                    table.Next[slot].Velocity = Vector3.Zero;
+                }
+                continue;
+            }
+
+            if (nativeOrders) continue;
+            if (command is not MoveOrder { TargetFace: { } face } order || !Enum.IsDefined(face)) continue;
+            foreach (var actor in world.Ordered(order, order.Characters))
+            {
+                if (!table.TryResolveNext(actor, out int slot)) continue;
+
+                var point = order.Points?.GetValueOrDefault(actor, order.Target) ?? order.Target;
+                const int half = WorldLayout.HalfWorldSize;
+                if (!(Math.Abs(point.X) <= half && Math.Abs(point.Z) <= half)) continue;
+
+                MovementSystem.Stop(table, slot);
+                table.Cold(slot)!.SurfaceGoal = new(face, point.X, point.Z);
+                table.Next[slot].Task = (byte)CharacterTask.GoTo;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Integrate surface travel in slot order at the movement barrier, before any action observes the new positions.
+    /// </summary>
+    internal void Move(World world)
+    {
+        var table = world.Characters;
+        var next = table.Next;
+        _active.Clear();
+        _clear.Clear();
+        foreach (ref readonly var actor in next)
+        {
+            if (actor.Alive && (LoadedZones is null || LoadedZones.Contains(actor.Surface.Zone))) _active.Add(actor.Surface.Zone);
+        }
+
+        Terrain.Stream(_active);
+        Navigation.Kenshi?.Stream(world, this);
+
+        var combat = world.SystemOf<Combat.CombatSystem>();
+        for (int i = 0; i < next.Length; i++)
+        {
+            if (!next[i].Alive || table.Previous[i].Dormant || !world.Steps(i)) continue;
+
+            var cold = table.Cold(i)!;
+            if (next[i].Task == (byte)CharacterTask.Attack && combat is not null)
+            {
+                if (CharacterFacts.Conscious(cold)) combat.Approach(world, i);
+                continue;
+            }
+
+            ref var actor = ref next[i];
+            if (actor.Task == (byte)CharacterTask.Follow)
+            {
+                Follow(world, i, cold, ref actor);
+                continue;
+            }
+
+            if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
+            {
+                cold.SurfaceGoal ??= PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
+                cold.SurfaceRoute = null;
+                actor.Flags = (ushort)((actor.Flags & ~(ushort)MoveFlags.AnyPath) | (ushort)MoveFlags.HasPath);
+            }
+
+            if (cold.SurfaceGoal is not { } target) continue;
+            if (!CharacterFacts.Conscious(cold))
+            {
+                next[i].Velocity = Vector3.Zero;
+                continue;
+            }
+
+            float speed = Math.Min(actor.MaxSpeed, SpeedMode.Cap(cold.ModeOverride ?? actor.Mode, actor.WalkSpeed));
+            if (!(speed > 0))
+            {
+                actor.Velocity = Vector3.Zero;
+                continue;
+            }
+
+            var result = Step(ref actor, cold, target, speed, world.StepSeconds(i));
+            if (result == WalkEnd.None) continue;
+
+            cold.SurfaceGoal = null;
+            cold.SurfaceRoute = null;
+            if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
+            else MovementSystem.FailWalk(world, i);
+
+            cold.WalkEnd = result;
+        }
+    }
+
+    /// <summary>
+    /// Consume the tick distance across waypoints. A blocked cached leg is replanned from the actual position.
+    /// </summary>
+    /// <summary>
+    /// Follow a live character across seams using the same target resolution as the ordinary order and job handlers.
+    /// </summary>
+    void Follow(World world, int i, CharacterCold cold, ref CharacterHot actor)
+    {
+        actor.Velocity = default;
+        if (!CharacterFacts.Conscious(cold)) return;
+
+        var table = world.Characters;
+        var leader = MovementSystem.Followed(world, world.Squads.Find(cold.SquadId), cold);
+        int slot = leader.Slot;
+        if (!table.IsAlive(leader) || slot == i)
+        {
+            MovementSystem.Stop(table, i);
+            return;
+        }
+
+        var target = table.Previous[slot].Surface;
+        double distance = PlanetSurface.Distance(actor.Surface, target) - MovementSystem.FollowSlack;
+        if (distance <= 0)
+        {
+            cold.SurfaceRoute = null;
+            return;
+        }
+
+        float speed = Math.Min(actor.MaxSpeed, SpeedMode.Cap(cold.ModeOverride ?? actor.Mode, actor.WalkSpeed));
+        if (speed > 0) Step(ref actor, cold, target, speed, Math.Min(world.StepSeconds(i), (float)(distance / speed)));
+    }
+
+    /// <summary>
+    /// A clip moves along its own local offset, carrying the actor's facing through any change of tangent frame.
+    /// </summary>
+    internal void RootMotion(ref CharacterHot actor, Vector2 root, double radius)
+    {
+        double angle = StrictMath.Atan2(root.X, root.Y);
+        var motion = new SurfaceMotion(actor.Surface, actor.Yaw + angle).Advance(root.Length());
+        if (Navigation.Sweep(actor.Surface, motion.Position, radius, out double height) != PlanetNavigation.Passage.Clear) return;
+
+        actor.Surface = motion.Position with { Height = height };
+        actor.Yaw = (float)(motion.Yaw - angle);
+    }
+
+    /// <summary>
+    /// Move one walking or pursuit step, following any outstanding detour.
+    /// </summary>
+    internal WalkEnd Step(ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds)
+    {
+        double budget = (double)speed * seconds;
+        double radius = MovementSystem.Footprint(cold);
+        bool searched = false;
+        actor.Velocity = Vector3.Zero;
+        while (budget > 0)
+        {
+            var goal = cold.SurfaceRoute is { Count: > 0 } route ? route.Peek() : target;
+            var motion = SurfaceMotion.Towards(actor.Surface, goal, actor.Yaw);
+            double remaining = PlanetSurface.Distance(actor.Surface, goal);
+            double travel = Math.Min(Math.Min(remaining, budget), WorldLayout.ZoneSize);
+            var step = motion.Advance(travel);
+            var point = travel == remaining ? goal : step.Position;
+            var passage = Navigation.Sweep(actor.Surface, point, radius, out double height);
+            if (passage == PlanetNavigation.Passage.Pending) return WalkEnd.None;
+            if (passage == PlanetNavigation.Passage.Blocked)
+            {
+                if (searched) return WalkEnd.None;
+
+                searched = true;
+                var search = new PlanetDetour(Navigation, actor.Surface, radius);
+                cold.SurfaceRoute = search.Find(target);
+                if (cold.SurfaceRoute is null) return search.Pending ? WalkEnd.None : WalkEnd.Failed;
+
+                continue;
+            }
+
+            actor.Surface = point with { Height = height };
+            actor.Yaw = (float)step.Yaw;
+            actor.Goal = new((float)target.X, (float)target.Z);
+            budget -= travel;
+            if (travel < remaining) continue;
+            if (goal == target) return WalkEnd.Finished;
+
+            cold.SurfaceRoute!.Dequeue();
+        }
+
+        actor.Velocity = new Vector3((float)StrictMath.Sin(actor.Yaw), 0, (float)StrictMath.Cos(actor.Yaw)) * speed;
+        return WalkEnd.None;
+    }
+}

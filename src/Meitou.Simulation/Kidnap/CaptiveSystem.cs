@@ -944,10 +944,13 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     internal int FreeSlaveToProcess(World world, int slot, CharacterCold me)
     {
         var scan = new FreeScan { System = this, World = world, Self = slot, Me = me, Best = -1, BestD2 = float.MaxValue };
+        if (!world.Characters.OnHome(slot)) return -1;
+
         var p = world.Characters.Next[slot].Position;
-        world.Grid.Query(p.X, p.Z, AggroSystem.RangeOf(me, AggroSystem.OutdoorSight), ref scan, static (int v, ref FreeScan st) =>
+        world.Grid.QueryHome(p.X, p.Z, AggroSystem.RangeOf(me, AggroSystem.OutdoorSight), ref scan, static (int v, ref FreeScan st) =>
         {
             var table = st.World.Characters;
+            if (!table.OnHome(v)) return;
             if (v == st.Self || !table.Next[v].Alive || table.Cold(v) is not { SlaveState: not 0, Medical: { Dead: false }, Race: not null } c
                     || !c.CarriedBy.IsNone || c.InSomething is not (HeldState.None or HeldState.Imprisoned)
                 || c.Fighter is { IsAnimal: true } || c.Appearance?.Animal is not null) return;

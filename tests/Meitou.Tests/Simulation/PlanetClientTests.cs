@@ -1,0 +1,98 @@
+using System.Numerics;
+using Meitou.Data.World;
+using Meitou.Game;
+using Meitou.Game.Host;
+using Meitou.Game.Rendering.Terrain;
+using Meitou.Simulation;
+using Meitou.Simulation.Navigation;
+using Meitou.Simulation.Planet;
+using Meitou.Simulation.Population;
+using SimWorld = Meitou.Simulation.World;
+
+namespace Meitou.Tests.Simulation;
+
+/// <summary>
+/// The client camera, orders and population share the same chart address.
+/// </summary>
+public class PlanetClientTests
+{
+    /// <summary>
+    /// Header and last sample of a full chart include the zero-height edge. The middle of the coast tapers to half height.
+    /// </summary>
+    [Fact]
+    public void Render_windows_use_the_planetary_coast()
+    {
+        const int side = WorldLayout.HeightmapSize;
+        var window = new HeightWindow(0, side / 2, 1, side, 1, Enumerable.Repeat((ushort)4000, side).ToArray());
+        PlanetWindows.Taper(window);
+        Assert.Equal(0, window.Raw[0]);
+        Assert.Equal(0, window.Raw[^1]);
+        Assert.Equal(2000, window.Raw[64]);
+        Assert.Equal(2000, window.Raw[^65]);
+        Assert.Equal(4000, window.Raw[128]);
+        Assert.Equal(4000, window.Raw[side / 2]);
+    }
+
+    /// <summary>
+    /// A camera or player on a different continent must not activate the original town at the same coordinates.
+    /// </summary>
+    [Fact]
+    public void Town_activation_only_tracks_home_viewers()
+    {
+        var data = SyntheticTown.Data(SyntheticTown.Database());
+        using var population = new PopulationSystem(data, new PopulationSettings { CheckEveryTicks = 1 });
+        using var world = new SimWorld(new WorldSettings(), new OpenGroundWalkability((_, _) => 300), [population], null, new PlanetTerrain(_ => null));
+        var town = SyntheticTown.Centre;
+        var actor = new CharacterHot { Surface = new(PlanetFace.PositiveX, town.X, town.Z) };
+        world.Characters.Spawn(actor, new CharacterCold { IsPlayer = true }, 0);
+        world.Commands.Enqueue(new FocusCommand(town) { Face = PlanetFace.PositiveX, Tick = 0 });
+        world.RunTicks(2);
+        Assert.Empty(population.PlayerZones);
+        Assert.Null(population.Focus);
+        Assert.Equal(1, world.Characters.Spawns);
+
+        world.Commands.Enqueue(new FocusCommand(town) { Tick = world.Tick });
+        world.RunTicks(2);
+        Assert.Equal(town, population.Focus);
+        Assert.True(world.Characters.Spawns > 1);
+    }
+
+    /// <summary>
+    /// The local order has no explicit face. Crossing switches the camera, filters the prior chart and preserves the zoom.
+    /// </summary>
+    [Fact]
+    [Slow]
+    public void Local_pick_across_the_edge_moves_the_lead_and_camera()
+    {
+        var install = InstallData.Install;
+        Assert.SkipWhen(install is null, "Kenshi install not found.");
+        using var map = TerrainHeightmap.OpenBase(TerrainHeightmap.PathOf(install!));
+        using var nav = new NavSystem(install!, InstallData.FullLoadOrder!, InstallData.Levels!, (x, z) => map.HeightAt(x, z));
+        var terrain = new PlanetTerrain(face => face == PlanetFace.PositiveY ? map : null);
+        const int edge = WorldLayout.HalfWorldSize;
+        var spot = new Vector3(edge - 2, 100, 0);
+        using var session = new WorldSession(new PlanetWorldSource(terrain, nav), spot, (-edge, -edge, edge, edge), (_, _) => 0);
+        session.RequestPause();
+        session.Camera.Place(new(spot.X, spot.Z), 0, .6f, 430, 100);
+        var distance = session.Camera.Current.Distance;
+        var world = session.World;
+        var actor = new CharacterHot { Surface = new(PlanetFace.PositiveY, spot.X, 0), MaxSpeed = 30, WalkSpeed = 30 };
+        var id = world.Characters.Spawn(actor, new CharacterCold { IsPlayer = true }, 0);
+        world.Characters.Spawn(actor, new CharacterCold(), 0);
+        var ui = new PlayerInterface(session, (_, _) => 0, c => c.Position);
+        var pick = ui.Picking.MoveHit(new(edge + 3, 250, 0), -Vector3.UnitY);
+        Assert.Equal(new Vector3(edge + 3, WorldWater.Height, 0), pick);
+        world.Player.Selection.Add(id);
+        ui.Move(pick!.Value, queued: false);
+        session.Step(7);
+        Assert.True(session.FollowPlanet());
+        Assert.Equal(PlanetFace.PositiveX, session.ViewFace);
+        Assert.Equal(distance, session.Camera.Current.Distance);
+        Assert.Equal(-edge + 3, session.Camera.Current.Target.X);
+        Assert.Equal(id, Assert.Single(session.CurrentSnapshot.Characters).Id);
+        Assert.Equal(2, world.Snapshot.Characters.Count);
+        session.Enqueue(new MoveOrder([id], new(-edge + 6, 0, 0)) { Tick = world.Tick });
+        session.Step(5);
+        Assert.Equal(-edge + 6, world.Characters.Previous[id.Slot].Surface.X);
+    }
+}

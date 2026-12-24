@@ -1,0 +1,68 @@
+# Zeppelin flight prototype
+
+Extract into the Kenshi mods directory so `mods/Zeppelin/meitou.json` sits beside `Zeppelin.mod`.
+Enable Zeppelin in Meitou's mod list and restart. Requires the C# client with code-mod API 10.
+Use a disposable single-player game. **Land and disembark before saving.** Only cargo persists. The scout respawns near the player.
+
+## Flying
+
+**Observed** in Flight, Crew and ScoutPlacement. Open the console with Insert. Run `zeppelin` for the craft's
+position, crew, HP, glide time, propeller angle in radians and last result. Commands apply on a simulation tick. Unpause to see motion.
+
+1. Select one or two characters by the hatch, within four metres. Run `zeppelin board`. The first available
+   character takes the helm and the second stands at the bow.
+2. Optionally use `zeppelin mount` or `zeppelin remove` while parked. The second crew member operates the separate
+   crossbow automatically when a hostile is in range and arc. Changing equipment spends no resources.
+3. Run `zeppelin up`. After the hatch closes and the scout rises 14 m, give the selected pilot a normal
+   move order. The scout turns up to 45° per second before flying level. Use `zeppelin stop` to hover.
+4. Run `zeppelin land` over dry, clear terrain. If blocked, move to another spot and retry.
+   Run `zeppelin leave` once parked to release both crew.
+
+The craft checks swept boxes against streamed collision, samples terrain, and checks for characters
+under the gondola on descent. These conservative checks can reject tight spaces. When a turn is blocked,
+order a move behind the craft to back away. An incapacitated pilot cannot steer. Single player only.
+
+## Cargo
+
+**Observed** in Cargo and Flight. Select a character and right-click any canvas pannier or run `zeppelin cargo`.
+All four open one 12 × 10 storage grid. Crew can use it in flight. Ground transfers require a nearby parked scout or wreck.
+`zeppelin` reports occupied stacks. Cargo uses ContainerSave in the mod save sidecar. Keep that file with the save.
+
+**Verified** in a headless Vulkan Wanderer start with Meitou UI. A right-click on the forward bag opened storage.
+The aft bag showed the deposited ammunition. The pilot retrieved it in flight. Reloading the parked save
+without a GPU restored one stack. The wreck retained the full envelope.
+
+## Damage
+
+**Observed** in Hull and Flight. Bolts can strike the basket or balloon, including friendly fire. The mod
+uses Harmony on ProjectileFlight.Step and CombatSystem.AimPoint. Ranged combatants targeting a crew
+member from below aim at the basket. An empty scout does not attract attacks on its own.
+
+- 300 HP when intact. Damage slows travel. At 150 HP or less, altitude falls even when stopped.
+- At 90 HP or less, steer toward clear ground and use `zeppelin land` within ten simulation seconds.
+  After that, descent accelerates and steering stops. Zero HP skips the glide.
+- A forced landing on a valid pad with HP remaining causes blunt injury. A blocked descent or zero HP
+  wrecks the craft. The balloon keeps its full shape. Survivors are placed on nearby walkable ground, with the launch area as fallback.
+- Use `zeppelin repair` while parked with a pilot or a character near the hatch. Repairs cost nothing.
+  Wrecks cannot be repaired. `zeppelin damage N` applies 1–300 damage for manual playtesting.
+
+**Verified** in isolated GPU-free Wanderer games. A ground crossbow shot reduced the parked hull from
+300 to 259.3 HP. At 85 HP a scout descended, landed and refused launch until repaired. A blocked
+descent wrecked another scout and released two injured crew. Propeller angle changed in flight and
+stabilized after touchdown.
+
+## Build
+
+**Verified** with the .NET 11 SDK. Run `bash mods/Zeppelin/build.sh` from the checkout.
+Set `MEITOU_BIN` to override the Debug client assembly directory. The default output is
+`mods/Zeppelin/bin/Zeppelin`. Regenerate missing meshes with the [Blender generator](../../ZeppelinDesign/README.md).
+
+**Verified** in a headless Vulkan Wanderer start with the Meitou UI and only Zeppelin enabled.
+One pilot boarded. The native crossbow appeared on mount and disappeared on removal.
+The scout rose, followed a move order, stopped near a wall, flew back, landed and released the pilot.
+
+**Verified** in a GPU-free Wanderer start with a spawned ally and hostile. The scout turned to its destination.
+The gunner tracked a moving target, fired, reloaded and fired again. Both crew left after landing.
+
+**Verified** in a headless Vulkan Wanderer flight with two crew. The crossbow cleared the lowered bow rail when aimed
+at a spawned ground target. After successive shots, the target's worst body part fell from full health to 18%.

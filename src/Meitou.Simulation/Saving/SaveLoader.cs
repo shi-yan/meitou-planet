@@ -99,6 +99,7 @@ public static class SaveLoader
         var loaded = new LoadedSave { Source = save, Clock = new SaveClock(camera.Day, camera.Hour, camera.Minute) };
         RestoreLastingIds(world, save, loaded);
         RestoreLootRecovery(world, save, loaded);
+        PlanetSave.Restore(world, save.Planet);
         RestoreTerrain(world, save, loaded);
 
         // The world's clock is the save's from the start: the first tick (run before the host sets it) makes the zones' saved platoons, whose
@@ -796,7 +797,7 @@ public static class SaveLoader
         string baseTown = platoon.Record.Strings.GetValueOrDefault("basetown", "");
         int origin = OriginOf(platoon, data, context, baseTown, campaignHome);
 
-        if (origin < 0 && platoon.SquadTemplate.Length > 0 && LoadWildPlatoon(world, platoon, data, loaded, context))
+        if (origin < 0 && LoadWildPlatoon(world, platoon, data, loaded, context))
             return;
 
         if (origin < 0 || platoon.SquadTemplate.Length == 0)
@@ -969,10 +970,19 @@ public static class SaveLoader
         {
             sp = new SavedPlatoon { Source = platoon, Pinned = !travels, LegacyBaseTown = context.MeitouWritten
                 && !platoon.Record.Bools.ContainsKey(SavedPlatoon.BaseTownKey), Anchor = AnchorOf(platoon) };
-            foreach (var sc in platoon.Characters) sp.Members.Add(new SavedMember { Source = sc });
+            AddMembers(sp, platoon);
         }
 
         return sp;
+    }
+
+    /// <summary>
+    /// Keep the surface address available before the population decides which platoons to activate.
+    /// </summary>
+    static void AddMembers(SavedPlatoon sp, SavePlatoon platoon)
+    {
+        foreach (var sc in platoon.Characters)
+            sp.Members.Add(new SavedMember { Source = sc, Surface = PlanetSave.Stored(sc.GameState) });
     }
 
     /// <summary>
@@ -1122,10 +1132,17 @@ public static class SaveLoader
         }
 
         if (nest is null && !home.IsNull) return false;
-        if (data.Db.Find(platoon.SquadTemplate) is not { } templateRecord || !SquadFactory.IsTemplate(templateRecord))
-            return false;
-
         bool hasCharacters = platoon.IsLoaded && platoon.Characters.Count > 0;
+        var templateRecord = data.Db.Find(platoon.SquadTemplate);
+
+        // Standalone planetary spawns have complete member records but no FCS squad to regenerate from.
+        if (templateRecord is null || !SquadFactory.IsTemplate(templateRecord))
+        {
+            if (world.Planet is null || !hasCharacters || nest is not null ||
+                PlanetSave.Stored(platoon.Characters[0].GameState) is null) return false;
+
+            templateRecord = null;
+        }
         bool unmade = !hasCharacters && UnmadeWild(platoon);
         if (!hasCharacters && !unmade)
             return true;   // nothing to make: it stays in the save as it is
@@ -1133,10 +1150,12 @@ public static class SaveLoader
         var kind = nest is null ? WildKind.Sector : WildKind.Nest;
         var sp = new SavedPlatoon { Source = platoon, Pinned = false, Wild = kind, Nest = nest,
             Anchor = new Vector2(platoon.Position.X, platoon.Position.Z) };
-        foreach (var sc in platoon.Characters) sp.Members.Add(new SavedMember { Source = sc });
+        AddMembers(sp, platoon);
 
         string? saved = platoon.Record.Strings.TryGetValue("currentPackage", out var current) && current.Length > 0 ? current : null;
-        var (package, job) = Ai.PlatoonJobs.For(data.Ai, SquadTemplate.From(templateRecord), platoon.FactionId, true, saved);
+        var (package, job) = templateRecord is null
+            ? (null, Ai.PlatoonJob.None)
+            : Ai.PlatoonJobs.For(data.Ai, SquadTemplate.From(templateRecord), platoon.FactionId, true, saved);
         int faction = data.FactionIndex(platoon.FactionId);
         var p = new Platoon
         {

@@ -248,6 +248,15 @@ public sealed partial class World : IDisposable
     /// <paramref name="characters"/> or a new table.
     /// </summary>
     public World(WorldSettings settings, IWalkability walkability, IEnumerable<ITickSystem>? systems = null, CharacterTable? characters = null)
+        : this(settings, walkability, systems, characters, null)
+    {
+    }
+
+    /// <summary>
+    /// Construct one simulation with a spherical spatial domain when terrain is supplied.
+    /// </summary>
+    public World(WorldSettings settings, IWalkability walkability, IEnumerable<ITickSystem>? systems, CharacterTable? characters,
+        Meitou.Data.World.PlanetTerrain? terrain)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(walkability);
@@ -260,6 +269,12 @@ public sealed partial class World : IDisposable
         CharacterTags = new CharacterTags(this);
         SaveFields = new Saving.CharacterSaveFields(this);
         this._systems = [.. systems ?? []];
+        if (terrain is not null)
+        {
+            Planet = new(terrain);
+            foreach (var system in _systems) Planet.CheckSystem(system);
+        }
+
         foreach (var system in this._systems) ModFaults.Add(system);
         for (int k = 0; k < this._systems.Count; k++) _phases.Add(new SystemPhases(this, this._systems[k], k));
 
@@ -293,10 +308,11 @@ public sealed partial class World : IDisposable
         for (int k = 0; k < this._systems.Count; k++) if (DecidesAfter(this._systems[k])) _decideAfter = k;
 
         Characters = characters ?? new CharacterTable();
+        Characters.Planetary = Planet is not null;
         GroundItems.Bind(this);
         WatchCharacters();
         Platoons.SetNoting(PlatoonObservers.Active);
-        Grid = new SpatialGrid(settings.GridCellSize);
+        Grid = new SpatialGrid(settings.GridCellSize, Planet is not null);
         _pool = new WorkerPool(settings.Threads);
         _buffers = new EffectBuffer[Math.Max(1, settings.Threads * settings.PartitionsPerThread)];
         for (int i = 0; i < _buffers.Length; i++) _buffers[i] = new EffectBuffer();
@@ -506,6 +522,11 @@ public sealed partial class World : IDisposable
     /// The neighbour grid of the last tick's positions (valid from the Schedule step of a tick on).
     /// </summary>
     public SpatialGrid Grid { get; }
+
+    /// <summary>
+    /// The shared surface domain, absent for a flat session.
+    /// </summary>
+    public Planet.PlanetSpace? Planet { get; }
     /// <summary>
     /// Player and test commands, applied at the tick they are stamped with.
     /// </summary>
@@ -1665,6 +1686,8 @@ public sealed partial class World : IDisposable
     {
         if (Tick != 0) throw new InvalidOperationException("systems are added before the first tick");
 
+        Planet?.CheckSystem(system);
+
         _systems.Add(system);
         _systemsByType.Clear();
         ModFaults.Add(system);
@@ -1901,6 +1924,7 @@ public sealed partial class World : IDisposable
         table.Phase = TablePhase.Inputs;
         var due = TakeDue();
         TakeTerrain(due);
+        Planet?.Inputs(this, due);
         prof?.Lap(TickProfile.Inputs);
 
         for (int k = 0; k < _systems.Count; k++)
@@ -1978,6 +2002,7 @@ public sealed partial class World : IDisposable
         foreach (var p in _phases) if (p.Think is { } think) RunParallel(think, prof, TickProfile.Think, p.Index);
         ThinkWithoutMind(prof);
         foreach (var p in _phases) if (p.Move is { } move) RunParallel(move, prof, TickProfile.Move, p.Index);
+        Planet?.Move(this);
         foreach (var b in _buffers) b.Reset();
 
         prof?.Lap(TickProfile.Act);
@@ -2100,6 +2125,13 @@ public sealed partial class World : IDisposable
         for (int i = job * MarkBlock, end = Math.Min(i + MarkBlock, alive.Length); i < end; i++)
         {
             if (alive[i] == 0) continue;
+
+            if (Planet is { } planet)
+            {
+                bool inactive = planet.LoadedZones is { } zones && !zones.Contains(table.Previous[i].Surface.Zone);
+                if ((dormant[i] != 0) != inactive) table.SetDormant(i, inactive);
+                continue;
+            }
 
             if (loaded is null)
             {
@@ -2564,6 +2596,7 @@ public sealed partial class World : IDisposable
     public void Dispose()
     {
         _pool.Dispose();
+        Planet?.Navigation.Kenshi?.Release();
 
         // a stats object kept past the world (by a mod, say) must not keep the world alive through its experience binding
         if (Characters.Watch?.Of(this) != true) return;

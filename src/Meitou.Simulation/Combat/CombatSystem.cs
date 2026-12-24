@@ -907,6 +907,12 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
 
         // The fight's first path is asked for at once: the wait an idle or wandering character was in (3 to 10 s) is not the pursuit's repath timer
         // (PursuitSystem), and left in it the fighter stood there until it ran out.
+        if (world.Planet is not null)
+        {
+            cold.SurfaceGoal = null;
+            cold.SurfaceRoute = null;
+        }
+
         if (table.Next[a].Task != (byte)CharacterTask.Attack) table.Next[a].TaskTime = 0;
         table.Next[a].Task = (byte)CharacterTask.Attack;
         cold.InCombat = true;
@@ -1130,6 +1136,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         _scheduledTick = world.Tick;
         _projectiles.Fly(world, this);
         TickTurrets(world);
+
         if (_indexedTick != world.Tick || _indexedSize != n || synced)
         {
             _index.Build(_read, world.Characters, world.Grid);
@@ -1144,67 +1151,87 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
     /// </summary>
     public void Move(World world, Partition part)
     {
+        if (world.Planet is not null) return;
+
+        foreach (int i in world.Stepping(part))
+        {
+            if (world.Characters.Next[i].Task == (byte)CharacterTask.Attack) Approach(world, i);
+        }
+    }
+
+    /// <summary>
+    /// Apply the same weapon spacing and recovery rules in parallel on the plane or at the serial surface movement barrier.
+    /// </summary>
+    internal void Approach(World world, int i)
+    {
         var table = world.Characters;
         var prev = table.Previous;
         var next = table.Next;
-        float dt = world.TickSeconds;
         int now = (int)world.Tick;
-        foreach (int i in world.Stepping(part))
+        ref readonly var s = ref _read[i];
+        int t = s.TargetSlot;
+        if (t < 0 || t >= prev.Length || !prev[t].Alive || prev[t].Generation != s.TargetGeneration) return;
+
+        var cold = table.Cold(i)!;
+        var from = new Vector2(prev[i].Position.X, prev[i].Position.Z);
+        var target = table.SeenFrom(i, t);
+        var to = new Vector2(target.X, target.Z);
+        var delta = to - from;
+        float distance = delta.Length();
+        if (distance < 1e-3f)
         {
-            if (next[i].Task != (byte)CharacterTask.Attack) continue;
+            world.Planet?.CheckMelee(table, i, t);
+            return;
+        }
 
-            ref readonly var s = ref _read[i];
-            int t = s.TargetSlot;
-            if (t < 0 || t >= prev.Length || !prev[t].Alive || prev[t].Generation != s.TargetGeneration) continue;
+        var dir = delta / distance;
+        ref var n = ref next[i];
 
-            var cold = table.Cold(i)!;
-            var from = new Vector2(prev[i].Position.X, prev[i].Position.Z);
-            var to = new Vector2(prev[t].Position.X, prev[t].Position.Z);
-            var delta = to - from;
-            float distance = delta.Length();
-            if (distance < 1e-3f) continue;
+        // Facing the target would undo a turn toward a waypoint. A walker more than 90 degrees off the waypoint cannot step
+        // (MovementSystem.Turn). Leading a runner also leaves the heading to movement, which faces the resolved step.
+        if (world.Planet is null && !Settings.SelfApproach && ((n.Flags & (ushort)MoveFlags.HasPath) != 0 || cold.Steer is { Active: true, LeadSeconds: > 0 }))
+            return;
 
-            var dir = delta / distance;
-            ref var n = ref next[i];
+        n.Yaw = StrictMathF.Atan2(dir.X, dir.Y);
+        if (world.Planet is null && !Settings.SelfApproach) return;
 
-            // Facing the target would undo a turn toward a waypoint. A walker more than 90 degrees off the waypoint cannot step
-            // (MovementSystem.Turn). Leading a runner also leaves the heading to movement, which faces the resolved step.
-            if (!Settings.SelfApproach && ((n.Flags & (ushort)MoveFlags.HasPath) != 0 || cold.Steer is { Active: true, LeadSeconds: > 0 }))
-                continue;
+        // A crossbowman stands while it aims or reloads and walks up only while closing in.
+        bool shooting = s.Ranged && s.RangedState != (byte)RangedStates.Closing;
+        bool busy = s.Down || s.AttackTech >= 0 || s.ReactTech >= 0 || now < s.StunUntil || shooting;
+        float gap = distance - CombatTuning.Footprint(cold) - CombatTuning.Footprint(table.Cold(t));
+        float stand = CombatTuning.StandGap(s.Reach, cold.Fighter?.WeaponLength ?? 0, cold.CombatRunning);
+        bool clear = world.Planet is null || distance <= RetaliationSystem.SelfDefenceReach && world.Planet.CheckMelee(table, i, t);
+        if (busy || gap <= stand && clear)
+        {
+            n.Velocity = default;
+            return;
+        }
 
-            n.Yaw = StrictMathF.Atan2(dir.X, dir.Y);
-            if (!Settings.SelfApproach) continue;
+        float speed = n.MaxSpeed > 0 ? n.MaxSpeed : Settings.ApproachSpeed;
+        if (!cold.CombatRunning) speed = MathF.Min(speed, CombatTuning.FootworkSpeed);
 
-            // A crossbowman stands while it aims or reloads and walks up only while closing in.
-            bool shooting = s.Ranged && s.RangedState != (byte)RangedStates.Closing;
-            bool busy = s.Down || s.AttackTech >= 0 || s.ReactTech >= 0 || now < s.StunUntil || shooting;
-            float gap = distance - CombatTuning.Footprint(cold) - CombatTuning.Footprint(table.Cold(t));
-            float stand = CombatTuning.StandGap(s.Reach, cold.Fighter?.WeaponLength ?? 0, cold.CombatRunning);
-            if (busy || gap <= stand)
-            {
-                n.Velocity = default;
-                continue;
-            }
+        // a far character's step covers the ticks since its last (the far cadence)
+        float dts = world.StepSeconds(i);
+        float step = MathF.Min(speed * dts, clear ? gap - stand : distance);
 
-            float speed = n.MaxSpeed > 0 ? n.MaxSpeed : Settings.ApproachSpeed;
-            if (!cold.CombatRunning) speed = MathF.Min(speed, CombatTuning.FootworkSpeed);
+        if (world.Planet is { } planet)
+        {
+            if (clear) cold.SurfaceRoute = null;
+            if (speed > 0) planet.Step(ref n, cold, prev[t].Surface, speed, step / speed);
+            return;
+        }
 
-            // a far character's step covers the ticks since its last (the far cadence)
-            float dts = world.StepSeconds(i);
-            float step = MathF.Min(speed * dts, gap - stand);
-
-            // Through the nav agent, as root motion: a wall stops the body's circle and it slides along it (docs/game/pathfinding.md "Walls").
-            var moved = world.Walkability.Slide(prev[i].Position, dir * step, CombatSteering.Radius(cold));
-            float x = prev[i].Position.X + moved.X, z = prev[i].Position.Z + moved.Y;
-            if (world.Walkability.IsWalkable(x, z, prev[i].Position.Y))
-            {
-                n.Position = new Vector3(x, world.Walkability.GroundHeight(x, z, prev[i].Position.Y), z);
-                n.Velocity = new Vector3(moved.X / dts, 0, moved.Y / dts);
-            }
-            else
-            {
-                n.Velocity = default;
-            }
+        // Through the nav agent, as root motion: a wall stops the body's circle and it slides along it (docs/game/pathfinding.md "Walls").
+        var moved = world.Walkability.Slide(prev[i].Position, dir * step, CombatSteering.Radius(cold));
+        float x = prev[i].Position.X + moved.X, z = prev[i].Position.Z + moved.Y;
+        if (world.Walkability.IsWalkable(x, z, prev[i].Position.Y))
+        {
+            n.Position = new Vector3(x, world.Walkability.GroundHeight(x, z, prev[i].Position.Y), z);
+            n.Velocity = new Vector3(moved.X / dts, 0, moved.Y / dts);
+        }
+        else
+        {
+            n.Velocity = default;
         }
     }
 

@@ -22,7 +22,7 @@ public class TurretTests
     /// <summary>
     /// A BUILDING whose <c>gun turret</c> is a GUN_DATA of three shots, 600 range: no turning parts, so it fires along its facing once aimed.
     /// </summary>
-    static GameDatabase Turret()
+    internal static GameDatabase Turret()
     {
         var gun = new FcsRecord { StringId = "1-t", Flags = 0x10, Name = "gun", RecordType = FcsRecordType.GunData };
         gun.Ints["range"] = 600;

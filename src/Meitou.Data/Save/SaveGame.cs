@@ -153,6 +153,11 @@ public sealed class SaveGame
     public byte[]? TerrainPatches { get; set; }
 
     /// <summary>
+    /// Versioned planetary terrain edits and marker for a save requiring a planetary session.
+    /// </summary>
+    public byte[]? Planet { get; set; }
+
+    /// <summary>
     /// The bytes of <c>meitou-maps.dat</c> (the map patches in force, <see cref="SaveMapPatches"/>); null when the save has none.
     /// </summary>
     public byte[]? MapPatches { get; set; }
@@ -286,6 +291,7 @@ public sealed class SaveGame
         if (folder.Exists(SaveFolder.WeaponBloodName)) WeaponBlood = folder.ReadAllBytes(SaveFolder.WeaponBloodName);
         if (folder.Exists(SaveFolder.LootRecoveryName)) LootRecovery = folder.ReadAllBytes(SaveFolder.LootRecoveryName);
         if (folder.Exists(SaveFolder.LastingIdsName)) LastingIds = folder.ReadAllBytes(SaveFolder.LastingIdsName);
+        if (folder.Exists(SaveFolder.PlanetName)) Planet = folder.ReadAllBytes(SaveFolder.PlanetName);
         if (folder.Exists(SaveFolder.TerrainPatchesName)) TerrainPatches = folder.ReadAllBytes(SaveFolder.TerrainPatchesName);
         if (folder.Exists(SaveFolder.MapPatchesName)) MapPatches = folder.ReadAllBytes(SaveFolder.MapPatchesName);
         Clans = SaveClans.Read(folder, Problems);
@@ -468,6 +474,7 @@ public sealed class SaveGame
         copy.LootRecovery = LootRecovery?.ToArray();
         copy.LastingIds = LastingIds?.ToArray();
         copy.TerrainPatches = TerrainPatches?.ToArray();
+        copy.Planet = Planet?.ToArray();
         copy.MapPatches = MapPatches?.ToArray();
         copy.Clans = Clans?.Clone();
         copy.HouseListings.AddRange(HouseListings);

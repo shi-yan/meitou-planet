@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")"
+bin="${MEITOU_BIN:-../../src/Meitou.Game/bin/Release/net11.0}"
+sdk="${DOTNET_ROOT:-$HOME/.dotnet}"
+out="${1:?Pass an output directory for the PlanetCircuit mod folder}"
+mkdir -p "$out"
+args=()
+for lib in "$sdk"/packs/Microsoft.NETCore.App.Ref/11.*/ref/net11.0/*.dll "$bin"/{MeitouClient,Meitou.Core,Meitou.Data,Meitou.Simulation,0Harmony}.dll; do
+    args+=("-r:$lib")
+done
+"$sdk/dotnet" "$sdk"/sdk/11.*/Roslyn/bincore/csc.dll -nologo -nowarn:1701 -deterministic+ -target:library -nullable:enable -optimize+ -out:"$out/PlanetCircuit.dll" "${args[@]}" *.cs
+cp meitou.json "$out/"
+# Empty V15 container. The only content is the code mod.
+printf '\017\0\0\0\001\0\0\0\0\0\0\0' > "$out/PlanetCircuit.mod"

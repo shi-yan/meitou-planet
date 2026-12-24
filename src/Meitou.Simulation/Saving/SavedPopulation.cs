@@ -24,6 +24,12 @@ public sealed class SavedMember
     /// The save's character.
     /// </summary>
     public required SaveCharacter Source { get; init; }
+
+    /// <summary>
+    /// Last chart address while this actor is unloaded.
+    /// </summary>
+    internal Data.World.SurfacePosition? Surface { get; set; }
+
     /// <summary>
     /// The character's slot in its platoon (its handle's <c>I</c>): finds it in a copy of the save.
     /// </summary>
@@ -655,7 +661,8 @@ internal static class SavedCharacters
         var medical = p.Medical;
 
         // The original seats a character on the mesh when its movement is made (docs/game/pathfinding.md "Made on the mesh").
-        float? seat = world.Walkability.SeatHeight(position.X, position.Z, position.Y);
+        var saved = PlanetSave.ReadActor(world, sc.GameState, position);
+        float? seat = saved is null ? world.Walkability.SeatHeight(position.X, position.Z, position.Y) : null;
         if (seat is { } floor) position.Y = floor;
 
         float athletics = stats?.Athletics ?? 20;
@@ -681,6 +688,16 @@ internal static class SavedCharacters
         cold.LastingId = world.LastingIds.ForSaved(sc);
 
         ReadState(world, sc, cold, ref hot, data, context, bounties);
+        if (saved is { } actor)
+        {
+            hot.Surface = actor.At;
+            if (actor.Goal is { } goal && hot.Task == (byte)CharacterTask.Idle)
+            {
+                cold.SurfaceGoal = goal;
+                hot.Task = (byte)CharacterTask.GoTo;
+            }
+        }
+
         CorpseSave.Read(sc.GameState, cold, medical, context.Clock, world.TickSeconds);
 
         // The body: the saved stats and medical state go to the body systems, the rest of the assembly (inventory, fighter) is made as for a new
@@ -963,7 +980,7 @@ internal static class SavedCharacters
             CharacterId id;
             if (m.Cold is { } kept)
             {
-                id = Respawn(world, kept, squad, at, yaw, task);
+                id = Respawn(world, kept, squad, at, yaw, task, m.Surface);
                 m.Cold = null;
             }
             else
@@ -1072,9 +1089,10 @@ internal static class SavedCharacters
     /// Puts a saved platoon member's kept <paramref name="cold"/> state back in the world at <paramref name="position"/> facing
     /// <paramref name="yaw"/>, without re-reading stale records from the loaded save.
     /// </summary>
-    static CharacterId Respawn(World world, CharacterCold cold, Squad squad, Vector3 position, float yaw, CharacterTask task)
+    static CharacterId Respawn(World world, CharacterCold cold, Squad squad, Vector3 position, float yaw, CharacterTask task,
+        Data.World.SurfacePosition? surface)
     {
-        float? seat = world.Walkability.SeatHeight(position.X, position.Z, position.Y);
+        float? seat = surface is null ? world.Walkability.SeatHeight(position.X, position.Z, position.Y) : null;
         if (seat is { } floor) position.Y = floor;
 
         cold.SquadId = squad.Id;
@@ -1090,6 +1108,8 @@ internal static class SavedCharacters
                 : CharacterAssembly.StandInMaxSpeed,
             WalkSpeed = cold.Race?.WalkSpeed ?? 15,
         };
+        if (surface is { } at) hot.Surface = at with { X = position.X, Z = position.Z, Height = position.Y };
+
         return world.Characters.Spawn(hot, cold, world.Tick);
     }
 
@@ -1146,6 +1166,7 @@ internal static class SavedCharacters
             }
 
             m.Position = hot.Position;
+            if (world.Planet is not null) m.Surface = hot.Surface;
             m.Yaw = hot.Yaw;
             m.Stats = cold.Stats;
             m.Medical = cold.Medical;

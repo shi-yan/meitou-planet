@@ -48,6 +48,43 @@ sealed class CameraSync(GameHost host)
     float NpcRange => host.ActiveCharacters?.DrawDistance ?? (_npcRange ??= GameplaySettings.NpcRange(host.Install));
 
     /// <summary>
+    /// Original object visibility restored on returning to the home chart.
+    /// </summary>
+    bool? _homeObjects;
+
+    /// <summary>
+    /// Foliage instances and their shadows come from the home level data.
+    /// </summary>
+    bool? _homeFoliage;
+
+    /// <summary>
+    /// A selected walker crossing the edge changes the camera's chart. Keep the rig distance and avoid interpolating across the map.
+    /// </summary>
+    internal void FollowPlanet()
+    {
+        if (host.Session is not WorldSession { World.Planet: not null } local) return;
+
+        if (!local.FollowPlanet()) return;
+
+        if (host.Gpu?.Streamer is { } streamer)
+        {
+            streamer.ViewFace = local.ViewFace;
+            _homeObjects ??= host.Render.Objects;
+            bool home = local.ViewFace == PlanetFace.PositiveY;
+            host.Render.Objects = home && _homeObjects.Value;
+            if (host.Gpu.Foliage is { } foliage)
+            {
+                _homeFoliage ??= foliage.Enabled;
+                foliage.Enabled = home && _homeFoliage.Value;
+            }
+        }
+
+        ResetFocusSent();
+        SendFocus();
+        Console.WriteLine("planet    camera " + local.ViewFace + " at " + local.Camera.Current.Target);
+    }
+
+    /// <summary>
     /// The drawn camera from a rig state.
     /// </summary>
     internal void ApplyCamera(CameraState s)

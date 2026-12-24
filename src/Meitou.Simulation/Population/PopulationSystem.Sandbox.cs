@@ -78,14 +78,24 @@ public sealed partial class PopulationSystem
     {
         int variant = ++_debugSpawns;
         int faction = DebugSpawnFaction(world, spawn.Faction, spawn.Record);
+        var id = world.Characters.PeekNextId();
         if (faction >= 0 && faction == _data.PlayerFaction)
         {
             SpawnPlayerDebug(world, spawn.Record, spawn.At, spawn.Race, variant, SpawnSeat(world, spawn, spawn.Faction));
-            return;
+        }
+        else
+        {
+            id = SpawnSandbox(world, spawn.Record, spawn.At, player: false, variant: variant, faction: faction >= 0 ? faction : null,
+                race: spawn.Race, aggro: spawn.Aggro);
         }
 
-        SpawnSandbox(world, spawn.Record, spawn.At, player: false, variant: variant, faction: faction >= 0 ? faction : null, race: spawn.Race,
-            aggro: spawn.Aggro);
+        var table = world.Characters;
+        if (world.Planet is not { } planet || !table.TryResolveNext(id, out int slot)) return;
+
+        ref var actor = ref table.Next[slot];
+        var point = Meitou.Data.World.PlanetSurface.Resolve(spawn.Face, spawn.At.X, spawn.At.Y);
+        actor.Surface = point with { Height = planet.Terrain.TravelHeight(point) };
+        table.Place(slot, actor.Position, actor.Yaw);
     }
 
     /// <summary>
