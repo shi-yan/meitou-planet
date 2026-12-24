@@ -2089,6 +2089,11 @@ public sealed unsafe class TerrainTextures : IDisposable
     MapPatches _biomesSeen = MapPatches.Empty(MapKind.Biome);
 
     /// <summary>
+    /// Camera-local maps. Null follows home edits. Other charts never publish into the shared simulation layer.
+    /// </summary>
+    internal GroundMaps? ChartMaps { get; set; }
+
+    /// <summary>
     /// Background biome derivation in flight, or null.
     /// </summary>
     Task<BiomeUpdate>? _biomeJob;
@@ -2152,7 +2157,7 @@ public sealed unsafe class TerrainTextures : IDisposable
         }
         if (_biomeJob is not null) return;
 
-        var patches = TerrainEditLayer.Shared.Maps.Biome;
+        var patches = (ChartMaps ?? TerrainEditLayer.Shared.Maps).Biome;
         if (ReferenceEquals(patches, _biomesSeen)) return;
 
         var before = _land;
@@ -3570,7 +3575,7 @@ public sealed unsafe class TerrainTextures : IDisposable
     /// </summary>
     bool FollowPaint()
     {
-        var paint = TerrainEditLayer.Shared.Maps.Paint;
+        var paint = (ChartMaps ?? TerrainEditLayer.Shared.Maps).Paint;
         if (ReferenceEquals(paint, _paintSeen) || _mapWindows is not { } windows) return false;
 
         var changed = paint.ChangedSince(_paintSeen);

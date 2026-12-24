@@ -15,6 +15,9 @@ if [[ -z "${MEITOU_PLANET_MARS:-}" ]]; then
 fi
 export MEITOU_PLANET_MARS="$(realpath -e "$MEITOU_PLANET_MARS")"
 mkdir -p "$MEITOU_DATA_DIR"
+# Generate both climate layers from this crop. The client reads them once at boot.
+export MEITOU_PLANET_CLIMATE="$MEITOU_DATA_DIR/mars-climate.raw"
+"${NODE:-node}" tools/MarsTerrain/landing.cjs "$MEITOU_PLANET_MARS" "$MEITOU_PLANET_CLIMATE" --climate-only
 cfg="$MEITOU_DATA_DIR/planet-mods.cfg"
 touch "$cfg"
 client=src/Meitou.Game/bin/Release/net11.0/MeitouClient

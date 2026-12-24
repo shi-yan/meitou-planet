@@ -1,0 +1,134 @@
+using System.Numerics;
+using Meitou.Data;
+using Meitou.Data.World;
+
+namespace Meitou.Game.Rendering.Terrain;
+
+/// <summary>
+/// The +X renderer's immutable inputs. Each zone uses the same tapered height samples for ground cover and roots.
+/// Workers own their height readers and never touch the simulation's terrain cache or the home layout files.
+/// </summary>
+internal sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase db)
+{
+    /// <summary>
+    /// Biome index colours from the active mod list.
+    /// </summary>
+    readonly IReadOnlyDictionary<string, uint> _colours = BiomeLand.ColoursOf(db);
+
+    /// <summary>
+    /// Unpainted margin beyond the generated zone. There are no roads on this continent.
+    /// </summary>
+    static readonly byte[] Blank = new byte[FoliageOverlay.TilePixels * FoliageOverlay.TilePixels * 4];
+
+    /// <summary>
+    /// Paint seven zones across. Retain overlapping paint tiles when moving the window.
+    /// </summary>
+    internal GroundMaps Window(ZoneCoordinate centre, GroundMaps previous)
+    {
+        const int radius = 3, side = radius * 2 + 1;
+        const int last = WorldLayout.ZoneCount - side;
+        var start = new ZoneCoordinate(Math.Clamp(centre.X - radius, 0, last), Math.Clamp(centre.Y - radius, 0, last));
+        var (x, z) = WorldLayout.ZoneOrigin(start);
+        var corner = new Vector2((float)x, (float)z);
+        var biomes = MapPatches.Empty(MapKind.Biome);
+        foreach (var patch in climate.Materials(null, corner, side * WorldLayout.ZoneSize, "Mars/"))
+            biomes = biomes.With(patch);
+
+        using var map = TerrainHeightmap.OpenUnrepaired(path);
+        var paint = MapPatches.Empty(MapKind.Paint);
+        for (int j = 0; j < side; j++)
+        for (int i = 0; i < side; i++)
+        {
+            var zone = new ZoneCoordinate(start.X + i, start.Y + j);
+            var patch = previous.Paint.Find(Key(zone)) ?? Paint(zone, Read(map, zone));
+            paint = paint.With(patch);
+        }
+
+        return new GroundMaps(paint, biomes, MapPatches.Empty(MapKind.Area));
+    }
+
+    /// <summary>
+    /// The camera and foliage workers may reach the same zone in either order.
+    /// </summary>
+    static string Key(ZoneCoordinate zone) => $"Mars/{zone.X}/{zone.Y}";
+
+    /// <summary>
+    /// One zone, including the last row and column shared with its neighbours.
+    /// </summary>
+    static HeightWindow Read(TerrainHeightmap map, ZoneCoordinate zone)
+    {
+        const int n = WorldLayout.SamplesPerZone;
+        var window = map.ReadWindow(zone.X * n, zone.Y * n, n + 1, n + 1);
+        PlanetWindows.Taper(window);
+        return window;
+    }
+
+    /// <summary>
+    /// Generate the two grass channels and the exposed soil mask.
+    /// </summary>
+    MapPatch Paint(ZoneCoordinate zone, HeightWindow window)
+    {
+        var (x, z) = WorldLayout.ZoneOrigin(zone);
+        return climate.Paint(null, new((float)x, (float)z), Key(zone), window.Raw, window.Columns);
+    }
+
+    /// <summary>
+    /// Place game and mod foliage on the new surface without reading level buildings, towns or precomputed home layouts.
+    /// </summary>
+    internal GroupedFoliageZone Layout(ZoneCoordinate zone, FoliageCatalog catalog, bool farOnly, IReadOnlyList<FoliageTown> towns)
+    {
+        using var map = TerrainHeightmap.OpenUnrepaired(path);
+        var window = Read(map, zone);
+        var ground = Ground(window);
+        var paint = MapPatches.Empty(MapKind.Paint).With(Paint(zone, window));
+        var input = new FoliageZoneInput
+        {
+            Zone = zone,
+            Ground = ground,
+            Overlay = new FoliageOverlay(zone, Blank, paint),
+            Biomes = Biomes(ground),
+            BiomeAt = Colour,
+            DryLandOnly = true,
+            NearestTown = (x, z) => FoliageWorld.NearestTown(towns, new(x, z)),
+        };
+        var placed = FoliageLayout.Place(input, catalog, farOnly);
+        return FoliageGrouping.Group(placed, ground);
+    }
+
+    /// <summary>
+    /// The native placer's 36-unit lattice samples alternate heightmap rows and columns.
+    /// </summary>
+    static FoliageGround Ground(HeightWindow window)
+    {
+        const int size = FoliageGround.Size;
+        var heights = new float[size * size];
+        for (int z = 0; z < size; z++)
+        for (int x = 0; x < size; x++)
+            heights[z * size + x] = WorldLayout.RawToHeight(window.Raw[2 * (z * window.Columns + x)]);
+
+        var (x0, z0) = window.WorldOf(0, 0);
+        return new FoliageGround((float)x0, (float)z0, heights);
+    }
+
+    /// <summary>
+    /// Water and unavailable records have no layers.
+    /// </summary>
+    uint Colour(float x, float z) => _colours.GetValueOrDefault(climate.Biome(x, z));
+
+    /// <summary>
+    /// Include water in the set so the placement filter also runs along a shore with only one land biome.
+    /// </summary>
+    List<uint> Biomes(FoliageGround ground)
+    {
+        var result = new List<uint>();
+        float step = MapPatch.SampleSize(MapKind.Biome);
+        for (float z = step / 2; z < WorldLayout.ZoneSize; z += step)
+        for (float x = step / 2; x < WorldLayout.ZoneSize; x += step)
+        {
+            uint colour = Colour(ground.X0 + x, ground.Z0 + z);
+            if (!result.Contains(colour)) result.Add(colour);
+        }
+
+        return result;
+    }
+}

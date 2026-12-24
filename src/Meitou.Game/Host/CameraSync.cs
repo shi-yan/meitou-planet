@@ -49,7 +49,7 @@ sealed class CameraSync(GameHost host)
 
 
     /// <summary>
-    /// Foliage instances and their shadows come from the home level data.
+    /// Preserve the foliage setting across ocean charts.
     /// </summary>
     bool? _homeFoliage;
 
@@ -70,7 +70,9 @@ sealed class CameraSync(GameHost host)
             if (host.Gpu.Foliage is { } foliage)
             {
                 _homeFoliage ??= foliage.Enabled;
-                foliage.Enabled = home && _homeFoliage.Value;
+                var mars = local.ViewFace == PlanetFace.PositiveX ? streamer.Mars : null;
+                foliage.ChangeLandscape(mars);
+                foliage.Enabled = (home || mars is not null) && _homeFoliage.Value;
             }
         }
 

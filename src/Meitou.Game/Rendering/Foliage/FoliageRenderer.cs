@@ -132,6 +132,11 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     readonly Dictionary<ZoneCoordinate, FoliageZoneState> _zones = [];
 
     /// <summary>
+    /// Source of the visible foliage. Null uses the home level.
+    /// </summary>
+    MarsLandscape? _mars;
+
+    /// <summary>
     /// The meshes by their record.
     /// </summary>
     readonly Dictionary<FoliageMesh, FoliageMeshAsset> _assetsByMesh = [];
@@ -949,6 +954,8 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// </summary>
     void FollowTerrain()
     {
+        if (_mars is not null) return;
+
         var current = TerrainEditLayer.Shared.Current;
         var maps = TerrainEditLayer.Shared.Maps;
         if (ReferenceEquals(current, _terrainSeen) && ReferenceEquals(maps, _mapsSeen)) return;
@@ -1129,13 +1136,16 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
                 _runningFar++;
             state.JobTier = tier;
             var towns = state.JobTowns = _playerTowns;
-            state.JobTerrain = TerrainEditLayer.Shared.Current;
-            state.JobMaps = TerrainEditLayer.Shared.Maps;
+            var mars = _mars;
+            state.JobTerrain = mars is null ? TerrainEditLayer.Shared.Current : null;
+            state.JobMaps = mars is null ? TerrainEditLayer.Shared.Maps : null;
             started++;
             if (forKept) keptWaiting--;
             bool farOnly = !whole;
             Func<GroupedFoliageZone> job = () =>
             {
+                if (mars is not null) return mars.Layout(zone, _catalog, farOnly, towns.Towns);
+
                 if (!_worlds.TryTake(out var world))
                 {
                     world = new FoliageWorld(_install, _db, _levels, _catalog, cache: LayoutCache);
@@ -1466,6 +1476,28 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             _gpuCull?.Free(g.Arena, g.ArenaGeneration);
             (g.Arena, g.ArenaGeneration) = (default, 0);
         }
+    }
+
+    /// <summary>
+    /// A local zone number has a new meaning after a crossing. Detach outstanding jobs so their old results cannot be accepted.
+    /// </summary>
+    internal void ChangeLandscape(MarsLandscape? mars)
+    {
+        if (ReferenceEquals(_mars, mars)) return;
+
+        _mars = mars;
+        foreach (var state in _zones.Values.ToArray())
+        {
+            if (state.Job is not null)
+            {
+                if (state.JobTier == FoliageZoneTier.Far) _runningFar--;
+                else _runningWhole--;
+            }
+
+            Drop(state);
+        }
+
+        _loadedZones.Reset();
     }
 
     /// <summary>

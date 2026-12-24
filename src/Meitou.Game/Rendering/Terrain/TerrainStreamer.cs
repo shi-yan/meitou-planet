@@ -122,6 +122,16 @@ public sealed class TerrainStreamer : IDisposable
     PlanetWindows? _planet;
 
     /// <summary>
+    /// The climate and relief used by terrain and foliage on +X.
+    /// </summary>
+    internal MarsLandscape? Mars { get; set; }
+
+    /// <summary>
+    /// Current material window and the next one being derived off the render thread.
+    /// </summary>
+    readonly MarsMaterialWindow _materials = new();
+
+    /// <summary>
     /// Whole-chart switch on the same worker as fine windows.
     /// </summary>
     Task<PlanetWindows.Chart>? _chart;
@@ -276,7 +286,8 @@ public sealed class TerrainStreamer : IDisposable
     /// <summary>
     /// Nothing is being read, uploaded or swapped (a standby's read is not waited for: a far squad member does not hold up the loading screen).
     /// </summary>
-    public bool Idle => (_planet is null || DrawnFace == ViewFace && _chart is null) && (_job is null || _jobStandby) && _refresh is null && _changed.Count == 0 && !_swapping && _uploads.Count == 0
+    public bool Idle => (_planet is null || DrawnFace == ViewFace && _chart is null && _materials.Idle)
+        && (_job is null || _jobStandby) && _refresh is null && _changed.Count == 0 && !_swapping && _uploads.Count == 0
         && (_textures?.Idle ?? true);
 
     /// <summary>
@@ -374,7 +385,10 @@ public sealed class TerrainStreamer : IDisposable
         if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) ChangeChart(_planet, eye);
         else RequestWindow(eye);
         if (_textures is not null)
+        {
+            if (_planet is not null) _textures.ChartMaps = _materials.Update(ViewFace, Mars, eye);
             (_textures.GroundUnderEye, _textures.EyeForward, _textures.Guard, _textures.Areas) = (GroundUnderEye, EyeForward, Guard, Areas);
+        }
 
         _textures?.Update(eye, MaterialDistance, _uploads, Ahead, Kept);
         _uploads.Run(budgetMs);

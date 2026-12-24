@@ -5,13 +5,24 @@ See the [Zeppelin demo and full gameplay roadmap](planet-gameplay.md) for priori
 ## Local planetary client
 
 **Observed** with the installed game on Vulkan. From the repository root run `./planet.sh` with one
-`Mars-*.tif` (16,385²) or set `MEITOU_PLANET_MARS` to its absolute path. The script runs the Release
-client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG data directory under
+`Mars-*.tif` (16,385², exported by the [terrain explorer](../tools/MarsTerrain)) or set `MEITOU_PLANET_MARS` to its absolute path.
+The script uses Node.js to generate climate and moisture grids from this crop and runs the
+Release client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG data directory under
 `Meitou-Planet`) and initially empty mod list. Rebuild after source changes. This is a local playtest.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
 construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
 The camera draws one chart at a time and switches at a crossing.
+
+**Observed** in [MarsLandscape](../src/Meitou.Game/Rendering/Terrain/MarsLandscape.cs).
+`MEITOU_PLANET_CLIMATE` points to the class grid with moisture in its `.wet` companion.
+The renderer streams a seven-by-seven zone window of blended materials and ground cover on +X.
+Foliage uses the same [climate and runoff rules](../src/Meitou.Data/World/MarsClimate.cs) and
+tapered relief. These layers are visual only. They do not supply weather, resources or navigation.
+
+**Verified** by [MarsLandscapeTests](../tests/Meitou.Tests/World/MarsLandscapeTests.cs).
+A flat woodland fixture with base-game layers produces repeatable placements at the alternate terrain
+height. Submerging the same zone removes all mesh instances. Returning to +Y selects the home maps.
 
 **Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
 A move beyond the eastern edge of +Y continues on +X and changes the camera chart without changing zoom.

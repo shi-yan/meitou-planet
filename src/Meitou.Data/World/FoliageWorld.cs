@@ -195,13 +195,21 @@ public sealed class FoliageWorld : IDisposable
     /// <summary>
     /// The town nearest to (<paramref name="x"/>, <paramref name="z"/>); null when there is none.
     /// </summary>
-    FoliageTown? NearestTown(float x, float z)
+    FoliageTown? NearestTown(float x, float z) => NearestTown(_towns!, new(x, z), ExtraTowns);
+
+    /// <summary>
+    /// The nearest town among the chart's fixed and optional player settlements.
+    /// </summary>
+    public static FoliageTown? NearestTown(IReadOnlyList<FoliageTown> towns, Vector2 at, IReadOnlyList<FoliageTown>? extra = null)
     {
-        var at = new Vector2(x, z);
         FoliageTown? best = null;
         float bestDistance = float.MaxValue;
-        foreach (var t in _towns!) Consider(t);
-        foreach (var t in ExtraTowns) Consider(t);
+        for (int i = 0; i < towns.Count; i++) Consider(towns[i]);
+        if (extra is not null)
+        {
+            for (int i = 0; i < extra.Count; i++) Consider(extra[i]);
+        }
+
         return best;
 
         void Consider(FoliageTown t)

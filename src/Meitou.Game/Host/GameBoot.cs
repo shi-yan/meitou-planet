@@ -71,7 +71,13 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         _terrainGround ??= OpenTerrainGround();
         _mars ??= TerrainHeightmap.OpenUnrepaired(_marsPath!);
-        host.Gpu?.Streamer?.EnablePlanet(_marsPath!);
+        if (host.Gpu?.Streamer is { } streamer)
+        {
+            streamer.EnablePlanet(_marsPath!);
+            if (host.Scene.Database is { } db && Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE") is { Length: > 0 } file)
+                streamer.Mars ??= new(_marsPath!, new MarsClimate(file), db);
+        }
+
         var terrain = new PlanetTerrain(_terrainGround, _mars);
         Console.WriteLine("planet    single-world session, Kenshi +Y, Mars +X, four oceans");
         return new(terrain, host.Nav!) { HostStreamsLevels = true };

@@ -103,7 +103,7 @@ internal static class Continents
         s_texture = Upload(renderer, samples.Raw, side, out s_index);
         if (Hybrid.Enabled)
         {
-            var codes = Array.ConvertAll(Hybrid.Grid, code => (ushort)(code * 8192));
+            var codes = Array.ConvertAll(Hybrid.Climate!.Classes.ToArray(), code => (ushort)(code * 8192));
             s_climate = Upload(renderer, codes, MapPatch.GridSize(MapKind.Biome), out s_climateIndex);
         }
 

@@ -20,14 +20,10 @@ is a separate check.
 
 ## Demo work in order
 
-1. **Mars ground and climate.** Give +X its own biome and moisture grids from the selected TIFF.
-   Reuse the [six climate classes and material mapping](../mods/PlanetCircuit/README.md#legacy-hybrid-mars-landing)
-   and [climate generator](../tools/MarsTerrain/climate.cjs). Stream blended ground materials
-   without writing over +Y paint or changing its weather, resources or population.
-2. **Vegetation.** Adapt [runoff and ground cover](../mods/PlanetCircuit/Vegetation.cs) to the
-   single world. Stream grass, shrubs and trees ahead of the camera. Anchor roots to local relief,
-   keep water and steep slopes clear, and share tree obstacles with navigation and flight.
-   Check stable placement across zone edges, revisits and terrain edits on Vulkan and Metal.
+1. **Mars ground and climate.** Check the [streamed climate window](planet.md#local-planetary-client)
+   along the flight corridor. Inspect distant ground and shore transitions from altitude.
+2. **Vegetation.** Share tree obstacles with navigation and flight. Check stable placement across
+   zone edges, revisits and terrain edits on Vulkan and Metal.
 3. **Planetary scout.** Carry the face, heading and destination through flight, orders, crew
    placement, collision, picking and rendering. Keep pilot, gunner and cargo together. Fly both
    ways across the seam and land on +X. Check that actors and obstacles at identical coordinates
@@ -39,7 +35,11 @@ is a separate check.
    Transform camera and craft poses together. Inspect frame times and footage for missing ground,
    stale scenery, abrupt lighting changes or a jump in heading at the seam.
 6. **Capture.** Rehearse the whole route with two crew. Record a repeatable chase-camera pass
-   and verify the landing and first build in the same session.
+   and verify the landing and first build in the same session. Let terrain, foliage and exposure
+   settle before recording. Start on a fully lit shot of the scout with no fade-in. Decode frame
+   zero of the exported MP4 and check the first half-second for a dark opening before sharing.
+   Run [`tools/check-demo-opening.sh video.mp4`](../tools/check-demo-opening.sh) to flag black
+   frames or a large rise in brightness for visual review.
 
 **Observed** in [CameraSync](../src/Meitou.Game/Host/CameraSync.cs) and
 [TerrainStreamer](../src/Meitou.Game/Rendering/Terrain/TerrainStreamer.cs). The client disables
@@ -53,8 +53,9 @@ home foliage away from +Y and requests a new terrain window after the view chang
 [landing.cjs](../tools/MarsTerrain/landing.cjs). Along Z 57024, the first west-to-east height
 sample above sea level is at X −97992. The first 32 climate cells from this shore include grassland, water
 and woodland. The landing search picks cell (235, 710) on a grassland–woodland boundary near
-X −79884, Z 57024. Use this stretch to inspect vegetation before attempting the long flight.
-These are terrain and climate samples. Check flight clearance in the client.
+X −79884, Z 57024. **Observed** in the single-world Vulkan client after a swimming
+crossing and teleport to this site. The ground view shows shrubs and grass between groves of tall
+trees. Check canopy clearance with the scout before attempting the long flight.
 
 ## Full gameplay beyond the demo
 

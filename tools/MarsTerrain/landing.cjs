@@ -31,6 +31,9 @@ const grid=hybrid(raw,wetness);
 fs.writeFileSync(process.argv[3]+'.wet',wetness);
 fs.writeFileSync(process.argv[3],grid);
 
+// The full planet needs the maps even on a crop without a matching landing.
+if(process.argv.includes("--climate-only"))process.exit(0);
+
 // Prefer a low, level grassy landing with forest to the east, away from wet ground.
 const candidates=[];
 for(let y=32;y<992;y++)for(let x=32;x<992;x++){

@@ -92,6 +92,11 @@ public sealed class FoliageZoneInput
     /// Water surface height for <c>floating</c> meshes.
     /// </summary>
     public float WaterHeight { get; init; } = WorldWater.Height;
+
+    /// <summary>
+    /// Reject submerged roots before placing any mesh, including floating resources.
+    /// </summary>
+    public bool DryLandOnly { get; init; }
 }
 
 /// <summary>
@@ -262,6 +267,7 @@ public static class FoliageLayout
             Vector2.DistanceSquared(town.At, p) < town.Range * town.Range)
             rejected = true;
         float y = input.Ground.Height(p.X, p.Y);
+        if (input.DryLandOnly && y <= input.WaterHeight) return false;
         if (y > mesh.MaxAltitude || y < mesh.MinAltitude) return false;
         if (mesh.Floating) y = Math.Max(y, input.WaterHeight);
         float scale = rng.Float(mesh.MinScale, mesh.MaxScale);
