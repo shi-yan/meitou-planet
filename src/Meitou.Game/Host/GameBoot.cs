@@ -53,6 +53,17 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     readonly string? _marsPath = Environment.GetEnvironmentVariable("MEITOU_PLANET_MARS");
 
     /// <summary>
+    /// A fresh local film set driven through the control channel. Keep ordinary sessions and save loads fully populated.
+    /// </summary>
+    internal bool Filming => _filmRequested && !string.IsNullOrWhiteSpace(_marsPath);
+
+    /// <summary>
+    /// Only the offscreen recording launcher requests a staged population.
+    /// </summary>
+    readonly bool _filmRequested = host.WorldOptions.Headless && host.GameOptions.NewGame && !host.GameOptions.Server
+        && host.GameOptions.ControlDir is not null && Environment.GetEnvironmentVariable("MEITOU_PLANET_FILM") == "1";
+
+    /// <summary>
     /// Owned independently of the render thread's terrain reader.
     /// </summary>
     TerrainHeightmap? _mars;
@@ -397,6 +408,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         new(host.Install, gameDb, heights, host.Assets)
         {
             Levels = levels,
+            StagedPopulation = Filming,
             Layouts = host.Scene.Objects?.Layouts,
             Bodies = BodyRates.Apply(host.Config, BodyOptions.Default with
             {
@@ -637,7 +649,11 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         if (start is not null)
         {
-            host.PlayerSquad = host.Population.StartPlayer(host.LocalSession.World, start);
+            // The staged population has no town list. Keep the site the new-game loader already drew with this world's seed.
+            var placement = Filming && host.WorldOptions is { X: { } x, Z: { } z }
+                ? start with { ForceStartPos = true, StartPosition = new Vector2((float)x, (float)z) }
+                : start;
+            host.PlayerSquad = host.Population.StartPlayer(host.LocalSession.World, placement);
             host.LocalSession.World.TellReady(new WorldStart(WorldStartKind.NewGame));
             var lead = host.LocalSession.World.Characters.Previous[host.PlayerSquad.Leader.Slot].Position;
             target = lead;

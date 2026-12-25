@@ -201,7 +201,8 @@ sealed class AgentChannel(GameHost host)
             ControlWrite(st.Id, true, st.Text, st.Data, ControlSnapshot() is var after
                 && (after.Screens != st.Before.Screens || after.Page != st.Before.Page));
         }
-        if (Stopwatch.GetTimestamp() < _nextControlPoll) return;
+        // The flight recorder supplies a step and a screenshot for each frame.
+        if (!host.BootHost.Filming && Stopwatch.GetTimestamp() < _nextControlPoll) return;
 
         _nextControlPoll = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 4;
         ControlTick();

@@ -37,6 +37,22 @@ The flat terrain case checks both directions and the separation of the two crew 
 3. Run `zeppelin fly mars -80100 57024` and wait for the next hover. Run `zeppelin land`.
    When parked, use `zeppelin leave`. See [scout controls](../mods/Zeppelin/README.md#flying).
 
+## Offscreen filming
+
+Run `tools/planet-record.sh artifacts/take-01` with a new [control directory](agent-playtest.md#4-the-control-channel)
+and the mixed wildlife assets. It starts paused with the squad selected. Use `hud hide`, `camera focus c:0.0`
+and the flight commands above. Let streaming settle before the first screenshot. At 30 fps pair each
+`step 1` with a `screenshot` and wait for the saved frame before issuing the next pair. Use `quit` to close.
+
+**Observed** on Vulkan with a GTX 1080 Ti. The temporary profile uses Extreme at native 1280×720 with TAA,
+full-resolution GTAO and 8× reflection samples. The device lacks inline ray queries.
+The launcher retains caches and discards the session profile on exit. This mode omits ordinary town and wild
+NPC spawns. It exercises the crew, demo wildlife and collision geometry separately from populated gameplay.
+
+**Observed** with the camera following the pilot east over water near Z 59560. The scout disappeared
+for one captured frame at the +Y to +X transition. The weather changed abruptly and the distant shore
+settled over the next frames. Both crew stayed aboard through landing and walked out into the clearing.
+
 ## Remaining demo checks
 
 1. **Flight rehearsal.** Check tree clearance along the canyon, landing near buildings, walking

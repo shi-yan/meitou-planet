@@ -27,6 +27,12 @@ public sealed record WorldBootOptions(GameInstall Install, GameDatabase Database
     public WorldLevelData? Levels { get; init; }
 
     /// <summary>
+    /// Load navigation and building collision but omit ambient towns and wild spawns for staged scenes.
+    /// The player and characters placed by the scene still use the population system.
+    /// </summary>
+    public bool StagedPopulation { get; init; }
+
+    /// <summary>
     /// The buildings' layouts when the caller has read them already (the renderer shares its own); null: read here.
     /// </summary>
     public BuildingLayouts? Layouts { get; init; }
@@ -128,8 +134,9 @@ public sealed class WorldBoot
 
         // Ragdolls land on the terrain and the buildings' collision (gathered per zone on a worker when a ragdoll comes near).
         var ragdollGeometry = nav is null ? null : new RagdollGeometry(o.Install, o.Database, levels!, o.Heights.HeightAt, nav.Runtime);
-        var towns = levels is null ? [] : levels.Towns().ToList();
-        var data = CreateData(o, levels, layouts, towns);
+        var populationLevels = o.StagedPopulation ? null : levels;
+        var towns = populationLevels is null ? [] : populationLevels.Towns().ToList();
+        var data = CreateData(o, populationLevels, layouts, towns);
 
         // One road network for both: on-screen long routes take the roads as the off-screen squads do.
         if (nav is not null)
