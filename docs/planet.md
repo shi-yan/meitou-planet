@@ -16,6 +16,19 @@ loot, rescue jobs and NPC finders in this mode. Original settlements belong to +
 The camera uses one coordinate frame with a [bounded view across neighbouring charts](render-terrain.md#planetary-gameplay-window).
 It carries the [sky and ocean](render-water.md#planetary-crossings) through the same turn.
 
+**Observed** in [planet.sh](../planet.sh) and [MarsOutpost](../src/Meitou.Game/Host/MarsOutpost.cs).
+`./planet.sh --outpost` starts a fresh Wanderer on the coordinated +X terrace at (−34848, −43200).
+The player owns a small shack, two wind turbines, an automatic well and ore drill, a water tank,
+a manual stone mine, greenfruit and wheat farms. Ordinary production, work orders and dismantling apply.
+No research is granted. Use a named save, then `./planet.sh --load NAME` or pass the folder.
+Loading uses the saved buildings and does not run the starter layout. A plain launch leaves the terrace undeveloped.
+
+**Verified** by `ConstructionTests.Mars_outpost_round_trips_as_one_player_town` and a local playtest.
+Saving on +Y, reloading and returning to +X preserved all nine IDs and positions in one player outpost.
+The drill and well continued producing while the player was on +Y.
+After loading the terrace, one worker fetched well water for both farms. If Operate ends with a dry field,
+move onto the plot and repeat the order. This started greenfruit growth in the playtest.
+
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
 The globe opens with +Z north and depicts sea ice on the northern ocean. The home chart uses the installed GUI_Map.dds.

@@ -32,6 +32,24 @@ client=src/Meitou.Game/bin/Release/net11.0/MeitouClient
 if [[ ! -x "$client" ]]; then
     "$DOTNET_ROOT/dotnet" build src/Meitou.Game -c Release
 fi
+start=(--new-game Wanderer --time 12)
+if [[ "${1:-}" == --outpost ]]; then
+    shift
+    if [[ ! -d "$MEITOU_PLANET_MARS" ]]; then
+        echo "The Mars outpost needs the coordinated terrain directory." >&2
+        exit 2
+    fi
+    export MEITOU_PLANET_OUTPOST=1
+elif [[ "${1:-}" == --load ]]; then
+    save="${2:?Supply the planet save name or folder}"
+    if [[ "$save" != */* ]]; then save="$MEITOU_DATA_DIR/save/$save"; fi
+    if [[ ! -f "$save/quick.save" ]]; then
+        echo "Missing planet save: $save/quick.save" >&2
+        exit 2
+    fi
+    start=(--load "$(realpath -e "$save")")
+    shift 2
+fi
 if [[ "${1:-}" == --zeppelin ]]; then
     shift
     source mods/isolated-install.sh
@@ -56,5 +74,5 @@ display=(--windowed)
 for option in "$@"; do
     case "$option" in --headless|--no-gpu) display=() ;; esac
 done
-"$client" "${display[@]}" --size 1280x720 --new-game Wanderer --time 12 --distance 440 --pitch 32 \
+"$client" "${display[@]}" --size 1280x720 "${start[@]}" --distance 440 --pitch 32 \
     --radius 0.6 --object-distance 6500 --range-large 9500 --shadow-range 5000 --mods-cfg "$cfg" "$@"

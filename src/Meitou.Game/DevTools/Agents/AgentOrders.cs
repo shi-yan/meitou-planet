@@ -1925,10 +1925,32 @@ sealed class AgentOrders(PlayerInterface player)
             w.WriteNumber("maxOperators", m.MaxOperators);
             w.WriteBoolean("operable", m.Operable);
             w.WriteBoolean("automatic", m.IsAutomatic);
+            if (full) WriteProduction(w, m);
             if (bs is not null) w.WriteNumber("dist", R1(area.D(bs.Position)));
             w.WriteEndObject();
         }
         w.WriteEndArray();
+    }
+
+    /// <summary>
+    /// Published production state for comparing a settlement before and after travel or reload, without reading the live machine table.
+    /// </summary>
+    static void WriteProduction(Utf8JsonWriter w, MachineSnapshot machine)
+    {
+        if (machine.Efficiency is { } efficiency) w.WriteNumber("yield", efficiency.Yield);
+        if (machine.Output is { } output)
+        {
+            w.WriteString("product", output.Item);
+            w.WriteNumber("outputCount", output.Count);
+            w.WriteNumber("progress", output.Fill);
+        }
+
+        if (machine.Farm is not { } farm) return;
+
+        w.WriteNumber("growth", farm.Growth);
+        w.WriteNumber("fertility", farm.Fertility);
+        w.WriteNumber("cropMatch", farm.CropMatch);
+        if (machine.Inputs.Count > 0) w.WriteNumber("water", machine.Inputs[0].Fill);
     }
 
     /// <summary>

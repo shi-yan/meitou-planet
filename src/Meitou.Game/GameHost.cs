@@ -748,7 +748,19 @@ sealed partial class GameHost(
     /// <summary>
     /// The ground height at a point: the fallback's, else the terrain's (0 without a renderer).
     /// </summary>
-    internal float ActiveGround(float x, float z) => _hostGround?.Invoke(x, z) ?? (Gpu is null ? 0 : Gpu.Terrain.HeightAt(x, z));
+    internal float ActiveGround(float x, float z)
+    {
+        // The no-GPU placement and camera paths have no streamer. Sample the immutable chart without touching simulation tile residency.
+        if (Gpu is null && Session is WorldSession { World.Planet: { } planet } local
+            && Math.Max(Math.Abs(x), Math.Abs(z)) < Data.World.WorldLayout.WorldSize)
+        {
+            var point = Data.World.PlanetSurface.Resolve(local.ViewFace, x, z);
+            return (float)planet.Terrain.RayHeight(point);
+        }
+
+        return _hostGround?.Invoke(x, z) ?? (Gpu is null ? 0 : Gpu.Terrain.HeightAt(x, z));
+    }
+
     /// <summary>
     /// The world's effect groups (the weather's, the placers', the buildings'): the particle renderer's, else the <c>--no-gpu</c> run's.
     /// </summary>

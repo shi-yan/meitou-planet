@@ -322,7 +322,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         var bounds = (host.Scene.X0, host.Scene.Z0, host.Scene.X1, host.Scene.Z1);
         var planet = PlanetSource();
-        if (planet is not null && host.Gpu is { } gpu) heightAt = PlanetCameraGround(gpu);
+        if (planet is not null) heightAt = host.Gpu is { } gpu ? PlanetCameraGround(gpu) : host.ActiveGround;
 
         return new WorldSession(planet, host.Scene.Focus, bounds, heightAt, host.WorldOptions.Hour, host.Config.TickRate, bindings,
             clock: clock, simulation: settings, systems: systems, walkability: walkability);
@@ -688,6 +688,9 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
                 ? start with { ForceStartPos = true, StartPosition = new Vector2((float)x, (float)z) }
                 : start;
             host.PlayerSquad = host.Population.StartPlayer(host.LocalSession.World, placement);
+            if (host.StartSave is null && Planetary && Environment.GetEnvironmentVariable("MEITOU_PLANET_OUTPOST") == "1")
+                MarsOutpost.Found(host.LocalSession.World, host.PlayerSquad.Members);
+
             host.LocalSession.World.TellReady(new WorldStart(WorldStartKind.NewGame));
             var lead = host.LocalSession.World.Characters.Previous[host.PlayerSquad.Leader.Slot].Position;
             target = lead;

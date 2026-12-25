@@ -6,6 +6,7 @@ using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.Save;
 using Meitou.Data.World;
+using Meitou.Game.Host;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Construction;
@@ -212,6 +213,45 @@ public class ConstructionTests
         Assert.Equal(mars.Face, restored.Face);
         Assert.Equal(0f, SiteReach.Floors(world, restored).GroundHeight(HutAt.X, HutAt.Z));
         Assert.Equal(300f, SiteReach.Floors(world, world.Buildings.Find(home.Id)!).GroundHeight(HutAt.X, HutAt.Z));
+    }
+
+    /// <summary>
+    /// The optional Wanderer start uses real site records. Each saved building keeps its identity and its surface, including both wind turbines.
+    /// </summary>
+    [Fact, Slow]
+    public void Mars_outpost_round_trips_as_one_player_town()
+    {
+        var db = InstallData.BaseGame;
+        Assert.SkipWhen(db is null, "Kenshi install not found.");
+        using var files = new MarsLandscapeTests();
+        using var map = TerrainHeightmap.Open(new MemoryStream(TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300))));
+        var terrain = new PlanetTerrain(map);
+        var items = new ItemFactory(db!, Constants);
+        var construction = new ConstructionSystem(db!, Constants, BodyOptions.Default, items, [], "", new ConstructionSettings());
+        using var world = new SimWorld(new WorldSettings(), new OpenGroundWalkability(SyntheticTown.Ground), [construction], null, terrain);
+        world.Player.Faction = Rig.PlayerFaction;
+        var land = new MarsLandscape("", files.TestClimate(155), db!);
+        world.Planet!.Landscapes = new Dictionary<PlanetFace, MarsLandscape> { [land.Face] = land };
+        var lead = world.Characters.Spawn(new CharacterHot(), new CharacterCold { IsPlayer = true, Faction = Rig.PlayerFaction }, 0);
+
+        MarsOutpost.Found(world, [lead]);
+
+        Assert.Equal(land.Face, world.Characters.Previous[lead.Slot].Surface.Face);
+        var town = Assert.Single(world.Buildings.Towns);
+        Assert.Equal(9, world.Buildings.Count);
+        var restored = new HashSet<string>();
+        foreach (var site in world.Buildings.All)
+        {
+            Assert.Equal(town.Number, site.Town);
+            var state = Rec("test", FcsRecordType.GamestateBuilding, "test");
+            BuildingSave.WriteSiteKeys(state, site, "player", Hand.Null, Hand.Null, world);
+            var links = new BuildingSave.SiteLinks(null, null, town.Number, null, false);
+            var copy = BuildingSave.SiteFrom(site.Id, db!.Find(site.Record)!, site.Position, site.Rotation, state, site.Owner, links, terrain: terrain);
+            Assert.True(restored.Add(copy.Id));
+            Assert.True(copy.Complete);
+            Assert.Equal(land.Face, copy.Face);
+            Assert.Equal(site.Position, copy.Position);
+        }
     }
 
     /// <summary>
