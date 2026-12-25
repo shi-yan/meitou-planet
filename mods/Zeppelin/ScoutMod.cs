@@ -163,7 +163,7 @@ internal sealed class ScoutView
         if (frame.TitleOpen || ScoutState.Visible(frame.Snapshot) is not { } state) return;
 
         Warn(frame, state);
-        var before = ScoutState.Visible(frame.PreviousSnapshot) ?? state;
+        var before = ScoutState.Visible(frame.PreviousSnapshot, state.Face) ?? state;
         float alpha = frame.Alpha;
         var pose = Matrix4x4.CreateRotationY(Interp.LerpAngle(before.Yaw, state.Yaw, alpha));
         pose.Translation = Interp.Lerp(before.Position, state.Position, alpha);

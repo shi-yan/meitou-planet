@@ -30,23 +30,33 @@ internal sealed record ScoutState(Vector3 Position, float Yaw, float Open, float
     CharacterId Gunner, string Phase, string? Weapon, string Result, int CargoStacks, PlanetFace Face)
 {
     /// <summary>
-    /// Keep the whole scout in the pilot's view when one station crosses before the skids.
+    /// Local helm marker from the same asset as the carried pilot.
     /// </summary>
-    internal static ScoutState? Visible(WorldSnapshot snapshot)
+    internal Vector3 Helm { get; init; }
+
+    /// <summary>
+    /// Keep the hull rigid around the pilot while the skids and the helm straddle an edge.
+    /// </summary>
+    internal static ScoutState? Visible(WorldSnapshot snapshot, PlanetFace? view = null)
     {
+        var face = view ?? snapshot.ViewFace;
         var state = snapshot.Extra<ScoutState>();
-        if (state is null || snapshot.ViewFace == state.Face) return state;
+        if (state is null || face == state.Face) return state;
 
         var at = state.Position;
         var point = new SurfacePosition(state.Face, at.X, at.Z, at.Y);
-        if (!PlanetSurface.TryView(snapshot.ViewFace, point, 128, out var local, out var turn)) return null;
+        if (!PlanetSurface.TryView(face, point, 128, out var local, out var turn)) return null;
 
-        return state with
+        float yaw = state.Yaw + (float)turn;
+        var position = new Vector3((float)local.X, at.Y, (float)local.Z);
+
+        // The chart projection shears offsets. Recover the origin from the tracked station after rotating the rigid offset.
+        if (!state.Pilot.IsNone && snapshot.Characters.FirstOrDefault(c => c.Id == state.Pilot) is { } pilot && pilot.Face == face)
         {
-            Position = new((float)local.X, at.Y, (float)local.Z),
-            Yaw = state.Yaw + (float)turn,
-            Face = snapshot.ViewFace
-        };
+            position = pilot.Position - Vector3.TransformNormal(state.Helm, Matrix4x4.CreateRotationY(yaw));
+        }
+
+        return state with { Position = position, Yaw = yaw, Face = face };
     }
 }
 
@@ -774,7 +784,10 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     public object? Publish(World world) => _stage == Stage.Waiting ? null :
         new ScoutState(_at, _yaw, _open, _spin, _hull.Hp, Critical && _stage is (Stage.Flying or Stage.Descending) ? _glide : 0,
-            _crew.Pilot, _crew.Gunner, _stage.ToString(), mount.Building, _result, _cargo.Items.Count, Sites.Face);
+            _crew.Pilot, _crew.Gunner, _stage.ToString(), mount.Building, _result, _cargo.Items.Count, Sites.Face)
+        {
+            Helm = _crew.Pilot.IsNone ? default : new Vector3(pivots["Pilot"])
+        };
 
     /// <summary>
     /// Include the controls and crew that determine future motion.

@@ -38,6 +38,11 @@ the scout gains height. Sweeps check the gondola and envelope separately. Pendin
 pauses travel. The scout can climb vertically at a blocked step if it has enough lift and clear
 space above. A damaged scout at 150 HP or less loses lift instead. Flat games retain level flight.
 
+**Observed** in ScoutState and a Vulkan crossing near Z 65430 in both directions. When the skids
+cross before the pilot, drawing and cargo picking locate the hull from the pilot and rotated helm
+offset. Both poses interpolate in the current view chart. The envelope held its screen position
+through the ten ticks with pilot and skids on different charts.
+
 **Verified** by [PlanetFlightTests](../../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs)
 and [MarsLandscapeTests](../../tests/Meitou.Tests/World/MarsLandscapeTests.cs). See the
 [Hub to woodland route](../../docs/planet-gameplay.md#fly-the-route) for the landing approach.
