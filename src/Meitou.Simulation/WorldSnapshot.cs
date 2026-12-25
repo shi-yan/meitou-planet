@@ -1590,7 +1590,7 @@ public sealed record WorldSnapshot(
     {
         bool home = face == Data.World.PlanetFace.PositiveY;
         var charts = Buildings.ToDictionary(b => b.Id, b => b.Face, StringComparer.Ordinal);
-        bool Visible(string id) => charts.GetValueOrDefault(id) == face;
+        bool Visible(string id) => (charts.TryGetValue(id, out var chart) ? chart : Production.ProductionSystem.NaturalFace(id)) == face;
 
         // The open inventory is a private window, including aboard a carrier whose hull can cross before its opener.
         // Its fixture key need not identify a building on this chart.

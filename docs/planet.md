@@ -103,11 +103,17 @@ for the western rim. To inspect the dry branch, use `tp -22464 -33750` then
 
 **Observed** in [MarsResources](../src/Meitou.Data/Gameplay/Construction/MarsResources.cs) and
 [MarsWeather](../src/Meitou.Data/World/MarsWeather.cs). Only +Y owns installed biome groups,
-weather regions, hazard zones and natural rocks. The home schedule advances offscreen.
+weather regions and hazard zones. The home schedule advances offscreen.
 Generated charts use the land mask and moisture for groundwater, fertility, crop mix and water
 consumption. Stone, iron, copper and carbon are underground fields for mining buildings.
 The noise uses planet coordinates, so deposits stay fixed across saves. Prospect shows its
-usual five layers with ore heatmaps on generated land. Region names remain unset there.
+usual five layers with ore heatmaps on generated land. Cyan cells mark individual rocks
+over those fields. Rendering and hand mining use the same foliage placement. A rock yields
+at least 10% even in a poor field. Region names remain unset there.
+
+**Observed** on Vulkan at +X. A skilled worker right-clicked the surveyed iron at (−34684, −42541)
+and copper at (−32014, −36897) and extracted one unit of each at 56% and 10% yield respectively.
+Both outputs and partial progress survived reload. Selecting a squadmate on +Z hid both machines.
 
 **Observed** in WorldWeather and World.WeatherAt. Wind and rain fronts move with game hours.
 The camera drives clouds, wet surfaces, water ripples and ordinary rain particles. Machines sample
@@ -137,6 +143,17 @@ three ore to five. A third member crossed from +Y to +X on a move order while bo
 at their sites. Reloading on Vulkan restored all three portraits, both plots, five ore and one
 stone with 35% progress on the next. Setup used debug supplies, research and stats for the mine
 and staged the traveller near the boundary.
+
+**Observed** with the −Y miner selected for 135,000 ticks. A stone mine at (13550, 0) produced
+three stone. The ordinary +X farmer harvested and replanted both plots, milled wheat and baked.
+Hunger rose from 2.41 to 2.70 without supplied food. Only the mine used debug materials and stats.
+On a later harvest the farmer carried one loaf at the oven. After 130 ticks with the miner selected,
+the farmer was empty-handed by the basket and the mine held five stone.
+
+**Observed** after reloading a +X hauler carrying bread at the oven. The preferred
+basket approach was blocked. The hauler reached another point in range and unloaded within 506 ticks.
+[PlanetDetour](../src/Meitou.Simulation/Planet/PlanetDetour.cs) accepts a haul stop only when
+the machine’s normal arrival check passes.
 
 **Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
 A permanent follow job takes a squad member across the +Y/+X seam. Crossbows and carried turrets can

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay.Construction;
+using Meitou.Data.World;
 using Meitou.Simulation.Construction;
 
 namespace Meitou.Simulation.Production;
@@ -105,11 +106,17 @@ public sealed partial class ProductionSystem
     /// The complete, non-destroyed <see cref="BuildSite"/> in <paramref name="world"/> that already stands at the same spot as the natural rock
     /// of <paramref name="record"/> at <paramref name="position"/>; null when none does.
     /// </summary>
-    public static BuildSite? BuildingAtRock(World world, ReadOnlySpan<char> record, Vector3 position)
+    public static BuildSite? BuildingAtRock(World world, ReadOnlySpan<char> record, Vector3 position) =>
+        BuildingAtRock(world, record, position, PlanetFace.PositiveY);
+
+    /// <summary>
+    /// Coincident sites on another chart are unrelated.
+    /// </summary>
+    static BuildSite? BuildingAtRock(World world, ReadOnlySpan<char> record, Vector3 position, PlanetFace face)
     {
         foreach (var site in world.Buildings.All)
         {
-            if (site.Complete && !site.Destroyed && MatchesRock(record, position, site.Record, site.Position))
+            if (site.Face == face && site.Complete && !site.Destroyed && MatchesRock(record, position, site.Record, site.Position))
                 return site;
         }
         return null;
@@ -125,7 +132,7 @@ public sealed partial class ProductionSystem
         if (!IsNatural(id)) return false;
 
         int at = id.LastIndexOf('@');
-        if (at <= NaturalPrefix.Length) return false;
+        if (at <= RecordStart(id)) return false;
 
         var span = id.AsSpan(at + 1);
         int c1 = span.IndexOf(',');
@@ -138,7 +145,8 @@ public sealed partial class ProductionSystem
             || !float.TryParse(rest[(c2 + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
             return false;
 
-        record = id.AsSpan(NaturalPrefix.Length, at - NaturalPrefix.Length);
+        record = id.AsSpan(RecordStart(id), at - RecordStart(id));
+        if (record.IsEmpty) return false;
         position = new Vector3(x, y, z);
         return true;
     }
@@ -160,7 +168,7 @@ public sealed partial class ProductionSystem
         if (_canonicalSites.TryGetValue(id, out var cached)) return cached;
 
         string resolved = TryParseNaturalCoords(id, out var record, out var pos)
-            ? BuildingAtRock(world, record, pos)?.Id ?? id
+            ? BuildingAtRock(world, record, pos, NaturalFace(id))?.Id ?? id
             : id;
         _canonicalSites[id] = resolved;
         return resolved;
@@ -173,6 +181,29 @@ public sealed partial class ProductionSystem
         string.Create(CultureInfo.InvariantCulture, $"{NaturalPrefix}{record}@{at.X:R},{at.Y:R},{at.Z:R}");
 
     /// <summary>
+    /// Keep existing home ids byte-for-byte. Generated sites put the chart number before the building record.
+    /// </summary>
+    public static string NaturalId(string record, Vector3 at, PlanetFace face) =>
+        face == PlanetFace.PositiveY ? NaturalId(record, at) : NaturalId(string.Create(CultureInfo.InvariantCulture, $"{(int)face}:{record}"), at);
+
+    /// <summary>
+    /// Non-rock fixture ids and unqualified natural ids belong to the home chart.
+    /// </summary>
+    internal static PlanetFace NaturalFace(string id)
+    {
+        int i = NaturalPrefix.Length;
+        if (!IsNatural(id) || id.Length <= i + 1 || id[i + 1] != ':') return PlanetFace.PositiveY;
+
+        int number = id[i] - '0';
+        return number is > 0 and <= (int)PlanetFace.NegativeZ ? (PlanetFace)number : PlanetFace.PositiveY;
+    }
+
+    /// <summary>
+    /// Skip the chart tag only for generated sites.
+    /// </summary>
+    static int RecordStart(string id) => NaturalPrefix.Length + (NaturalFace(id) == PlanetFace.PositiveY ? 0 : 2);
+
+    /// <summary>
     /// Whether a site id names a rock (<see cref="NaturalId"/>).
     /// </summary>
     public static bool IsNatural(string id) => id.StartsWith(NaturalPrefix, StringComparison.Ordinal);
@@ -183,7 +214,7 @@ public sealed partial class ProductionSystem
     public static string? NaturalRecord(string id)
     {
         int at = id.LastIndexOf('@');
-        return IsNatural(id) && at > NaturalPrefix.Length ? id[NaturalPrefix.Length..at] : null;
+        return IsNatural(id) && at > RecordStart(id) ? id[RecordStart(id)..at] : null;
     }
 
     /// <summary>
@@ -195,7 +226,7 @@ public sealed partial class ProductionSystem
     /// The site of an id the registry does not hold: the rock a natural id names, else a town seat or training dummy, else a town building's
     /// machine site; null for none.
     /// </summary>
-    BuildSite? OwnSite(World world, string id) => Seat(world, id) ?? Natural(id) ?? TownDummy(world, id) ?? TownWorkSite(id);
+    BuildSite? OwnSite(World world, string id) => Seat(world, id) ?? Natural(world, id) ?? TownDummy(world, id) ?? TownWorkSite(id);
 
     /// <summary>
     /// A machine's site as <see cref="Site(World, Machine)"/> resolved it, with the <see cref="SiteStamp"/> it was resolved at and whether it is
@@ -289,26 +320,28 @@ public sealed partial class ProductionSystem
     /// The rock a natural id names (<see cref="ParseNatural"/>); with a rock source, one of that BUILDING must stand within a unit of the position.
     /// A rock restored from a save (<see cref="RestoreRock"/>) keeps its owner and town.
     /// </summary>
-    BuildSite? Natural(string id)
+    BuildSite? Natural(World world, string id)
     {
         if (!IsNatural(id)) return null;
         if (_naturalSites.TryGetValue(id, out var known)) return known;
 
         lock (_rocksGate)
         {
-            return _naturalSites.TryGetValue(id, out known) ? known : ResolveRock(id);
+            return _naturalSites.TryGetValue(id, out known) ? known : ResolveRock(world, id);
         }
     }
 
     /// <summary>
     /// The rock of a natural id not remembered yet (<see cref="Natural"/>); the caller holds <see cref="_rocksGate"/>.
     /// </summary>
-    BuildSite? ResolveRock(string id)
+    BuildSite? ResolveRock(World world, string id)
     {
         if (ParseNatural(id) is not { } site) return RockRemembered(id, null);
 
         // No rock there is not remembered: the host's rock source may not have placed that zone yet.
-        if (_resources.Nodes is { } nodes)
+        var source = _resources.ForFace(site.Face, world.Planet?.Landscapes).Nodes;
+        if (source is null && site.Face != PlanetFace.PositiveY) return null;
+        if (source is { } nodes)
         {
             if (RockNear(nodes, site.Record, site.Position) is not { Record.Length: > 0 } rock) return null;
             _naturalBounds[id] = new RockBounds(rock.Centre ?? rock.Position, rock.Radius, rock.Shape?.Footprint(rock.Transform));
@@ -358,7 +391,7 @@ public sealed partial class ProductionSystem
         if (Data(record) is not { Operable: true }) return null;
 
         return new BuildSite { Id = id, Record = record, Name = building.Name, Position = position, Owner = -1, Materials = [],
-            Complete = true };
+            Face = NaturalFace(id), Complete = true };
     }
 
     /// <summary>
@@ -373,7 +406,7 @@ public sealed partial class ProductionSystem
     public Machine? RestoreRock(World world, string id, int owner, int town)
     {
         if (!IsNatural(id) || world.Machines.Find(id) is not null || ParseNatural(id) is not { } site) return null;
-        if (BuildingAtRock(world, site.Record, site.Position) is not null) return null;
+        if (BuildingAtRock(world, site.Record, site.Position, site.Face) is not null) return null;
         if (Create(world, site) is not { } m) return null;
 
         site.Owner = owner;
@@ -438,12 +471,13 @@ public sealed partial class ProductionSystem
         if ((world.Machines.Find(instance) ?? world.Machines.Find(TownWorkPrefix + instance)) is { } m)
         {
             return m.Data is { Function: MachineData.MineFunction or MachineData.NaturalMineFunction, Resource: not 0 and var r }
-                ? new(instance, r, m.Yield) { Owner = Natural(instance)?.Owner ?? -1, TownName = TownNameOf(world, Natural(instance)) }
+                ? new(instance, r, m.Yield) { Owner = Natural(world, instance)?.Owner ?? -1, TownName = TownNameOf(world, Natural(world, instance)) }
                 : null;
         }
 
-        if (Natural(instance) is not { } site || Data(site.Record) is not { Resource: not 0 and var resource } data) return null;
-        if (!_naturalYields.TryGetValue(instance, out float y)) _naturalYields[instance] = y = _resources.NodeYield(resource, site.Position);
+        if (Natural(world, instance) is not { } site || Data(site.Record) is not { Resource: not 0 and var resource } data) return null;
+        if (!_naturalYields.TryGetValue(instance, out float y))
+            _naturalYields[instance] = y = _resources.ForFace(site.Face, world.Planet?.Landscapes).NodeYield(resource, site.Position);
 
         // A rock nobody has mined yet: no machine, so nobody works it; whole, no power draw; research counts only for the player's
         // buildings (FUN_14082ec70).

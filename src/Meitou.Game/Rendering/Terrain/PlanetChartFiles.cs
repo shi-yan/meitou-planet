@@ -53,7 +53,7 @@ internal sealed class PlanetChartFiles(TerrainHeightmap home, string path) : IDi
     /// <summary>
     /// Each generated chart has independent climate and runoff files written by planet.sh.
     /// </summary>
-    internal Dictionary<PlanetFace, MarsLandscape> Landscapes(GameDatabase? db, string? climate)
+    internal Dictionary<PlanetFace, MarsLandscape> Landscapes(GameDatabase? db, string? climate, Func<string, string?>? findMesh = null)
     {
         var result = new Dictionary<PlanetFace, MarsLandscape>();
         if (db is null || string.IsNullOrEmpty(climate)) return result;
@@ -61,7 +61,7 @@ internal sealed class PlanetChartFiles(TerrainHeightmap home, string path) : IDi
         foreach (var face in _readers.Keys)
         {
             var file = Coordinated ? Path.Combine(climate, Names[face] + ".raw") : climate;
-            result[face] = new(FileFor(face), new MarsClimate(file), db) { Face = face, AuthoredCoast = Coordinated };
+            result[face] = new(FileFor(face), new MarsClimate(file), db, findMesh) { Face = face, AuthoredCoast = Coordinated };
         }
 
         return result;

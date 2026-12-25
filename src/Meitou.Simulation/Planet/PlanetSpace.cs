@@ -313,12 +313,28 @@ public sealed class PlanetSpace
         if (pursuing && world.Tick < cold.SurfaceSearchTick) return WalkEnd.None;
 
         var search = new PlanetDetour(Navigation, actor.Surface, radius);
-        cold.SurfaceRoute = search.Find(target);
+        cold.SurfaceRoute = search.Find(target, HaulArrival(world, actor, cold));
         if (cold.SurfaceRoute is not null || search.Pending) return WalkEnd.None;
 
         if (pursuing)
             cold.SurfaceSearchTick = world.Tick + (long)MathF.Ceiling(MovementSystem.RepathSeconds / world.TickSeconds);
 
         return WalkEnd.Failed;
+    }
+
+    /// <summary>
+    /// A machine's preferred work point can be blocked for a walker with a footprint. Accept another reachable point only if
+    /// production would stop the moving hauler there, using the same chart, floor and use range as the next work tick.
+    /// </summary>
+    static Predicate<SurfacePosition>? HaulArrival(World world, CharacterHot actor, CharacterCold cold)
+    {
+        if (actor.Task != (byte)CharacterTask.Haul || cold.HaulSite is not { } site) return null;
+        if (world.SystemOf<Production.ProductionSystem>() is not { } production) return null;
+
+        return point =>
+        {
+            actor.Surface = point;
+            return production.AtMachine(world, actor, site);
+        };
     }
 }

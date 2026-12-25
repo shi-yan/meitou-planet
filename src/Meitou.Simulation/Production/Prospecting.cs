@@ -58,9 +58,9 @@ public sealed record ProspectReport(long Serial, Vector3 Position, string Prospe
 /// <see cref="Z"/>, each taken at its cell's centre, rows from -Z.
 /// </summary>
 /// <param name="Heights">The terrain height of each sample.</param>
-/// <param name="Fields">Per resource row: the value of each sample (Water, Fertility, Stone); null for a rock resource.</param>
+/// <param name="Fields">Per resource row: sample values where a continuous field exists, including generated underground ore.</param>
 /// <param name="Rocks">Per resource row: the rocks within <see cref="RockRange"/> x <see cref="Extent"/> of the spot with their own yields (Iron,
-/// Copper); empty for a field resource.</param>
+/// Copper). Generated faces can show rocks over a field.</param>
 public sealed record ProspectMap(int Size, float X, float Z, float Extent, float[] Heights, IReadOnlyList<float[]?> Fields,
     IReadOnlyList<IReadOnlyList<ProspectRock>> Rocks)
 {

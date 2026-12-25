@@ -403,7 +403,7 @@ public sealed partial class ProductionSystem
     {
         if (KnownGrid(id, position) is { } known) return known;
 
-        int found = TownLookup.NearestKey(world, position, world.Buildings.Find(id)?.Face ?? default);
+        int found = TownLookup.NearestKey(world, position, world.Buildings.SiteFace(id));
         _powerTowns[id] = (found, _townLayout, position);
 
         return found;

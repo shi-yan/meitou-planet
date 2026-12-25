@@ -185,8 +185,41 @@ public interface IResourceNodes
 /// being that building's functionality <c>world resource mining</c>. Zones are placed once and kept (through the foliage world's layout cache when it
 /// has one), and placed again when a terrain patch changes the ground under them (the rocks follow it, docs/game/terrain-patches.md). Thread-safe.
 /// </summary>
-public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Func<string, string?>? findMesh = null) : IResourceNodes, IDisposable
+public sealed class FoliageResourceNodes : IResourceNodes, IDisposable
 {
+    /// <summary>
+    /// The home layout owns its cache and follows edits. Generated charts supply immutable placements instead.
+    /// </summary>
+    readonly FoliageWorld? _world;
+    /// <summary>
+    /// Resolve a zone using the same placement inputs as its renderer.
+    /// </summary>
+    readonly Func<ZoneCoordinate, FoliageZone> _place;
+    /// <summary>
+    /// Building records from the active load order.
+    /// </summary>
+    readonly GameDatabase _db;
+    /// <summary>
+    /// Optional mesh lookup for triangle picking.
+    /// </summary>
+    readonly Func<string, string?>? _findMesh;
+
+    /// <summary>
+    /// Own the home foliage world until disposal.
+    /// </summary>
+    public FoliageResourceNodes(FoliageWorld world, GameDatabase db, Func<string, string?>? findMesh = null)
+        : this(world.Zone, db, findMesh) => _world = world;
+
+    /// <summary>
+    /// Index only visited zones of this chart.
+    /// </summary>
+    internal FoliageResourceNodes(Func<ZoneCoordinate, FoliageZone> place, GameDatabase db, Func<string, string?>? findMesh)
+    {
+        _place = place;
+        _db = db;
+        _findMesh = findMesh;
+    }
+
     /// <summary>
     /// The smallest radius of a rock: the original takes the rock mesh's bounds and at least 25 (<c>uses_resources</c>); without the mesh file a rock
     /// is this.
@@ -225,14 +258,14 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
 
     /// <summary>
     /// A rock mesh's shape and its bounds sphere (the triangles' box middle, and its longest half-extent as the radius, before scaling); null without
-    /// <c>findMesh</c>, the file or triangles.
+    /// <c>_findMesh</c>, the file or triangles.
     /// </summary>
     (Vector3 Centre, float Radius, RockShape Shape)? Bounds(string meshPath)
     {
-        if (findMesh is null) return null;
+        if (_findMesh is null) return null;
         if (_meshBounds.TryGetValue(meshPath, out var known)) return known;
         RockShape? shape = null;
-        if ((findMesh(meshPath) ?? findMesh(Path.GetFileName(meshPath.Replace('\\', '/')))) is { } path)
+        if ((_findMesh(meshPath) ?? _findMesh(Path.GetFileName(meshPath.Replace('\\', '/')))) is { } path)
         {
             try
             {
@@ -255,8 +288,8 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
         var found = new List<ResourceNode>();
         lock (_gate)
         {
-            UseTerrain(world.Terrain?.Current ?? TerrainPatches.Empty);
-            UseMaps(world.Terrain?.Maps ?? GroundMaps.Empty);
+            UseTerrain(_world?.Terrain?.Current ?? TerrainPatches.Empty);
+            UseMaps(_world?.Terrain?.Maps ?? GroundMaps.Empty);
             var first = WorldLayout.ZoneOf(x - range, z - range);
             var last = WorldLayout.ZoneOf(x + range, z + range);
             for (int zx = first.X; zx <= last.X; zx++)
@@ -319,7 +352,7 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
         list = [];
         if (zone.IsInsideGrid)
         {
-            foreach (var instance in world.Zone(zone).Instances)
+            foreach (var instance in _place(zone).Instances)
                 if (RockBuilding(instance.Mesh) is { } building) list.Add(Rock(instance, building));
         }
 
@@ -337,7 +370,7 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
     {
         if (mesh.Record.GetReferences("building type") is not [var first, ..] || mesh.Record.GetPath("collision").Length == 0) return null;
 
-        return db.Find(first.TargetStringId) is { Type: FcsRecordType.Building } building ? building : null;
+        return _db.Find(first.TargetStringId) is { Type: FcsRecordType.Building } building ? building : null;
     }
 
     /// <summary>
@@ -365,7 +398,7 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
     {
         if (_machines.TryGetValue(building.StringId, out var known)) return known;
 
-        var data = MachineData.From(db, building);
+        var data = MachineData.From(_db, building);
         var what = (data?.Resource ?? 0, data?.Function ?? -1, data is { Operable: true });
         return _machines[building.StringId] = what;
     }
@@ -373,5 +406,5 @@ public sealed class FoliageResourceNodes(FoliageWorld world, GameDatabase db, Fu
     /// <summary>
     /// Disposes the foliage world the rocks are placed from.
     /// </summary>
-    public void Dispose() => world.Dispose();
+    public void Dispose() => _world?.Dispose();
 }

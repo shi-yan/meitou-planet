@@ -52,7 +52,7 @@ internal static class FillSources
         IEnumerable<TownBuilding> workplaces)
     {
         var face = world.Characters.WorkerFace(cold);
-        if ((world.Buildings.Find(target.Site)?.Face ?? default) != face) return null;
+        if (world.Buildings.SiteFace(target.Site) != face) return null;
         FixtureRegistry.TownArea inTown = data is null ? default : world.Fixtures.RegisteredArea(world, data, cold, at);
         foreach (var input in target.FillOrder)
         {

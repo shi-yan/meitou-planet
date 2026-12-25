@@ -57,7 +57,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
     /// </summary>
-    internal Queue<SurfacePosition>? Find(SurfacePosition goal)
+    internal Queue<SurfacePosition>? Find(SurfacePosition goal, Predicate<SurfacePosition>? arrived = null)
     {
         const int horizon = 16 * Spacing;
         var aim = SurfaceMotion.Towards(start, goal);
@@ -73,8 +73,9 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         }
 
         target = navigation.Destination(start, target);
-        if (Check(target, target) != Passage.Clear) return null;
-        if (Corridor(target) is { } path) return path;
+        bool clear = Check(target, target) == Passage.Clear;
+        if (!clear && (Pending || arrived is null)) return null;
+        if (clear && Corridor(target) is { } path) return path;
 
         var root = new Node(default, start, 0, null);
         _best.Add(default, root);
@@ -83,7 +84,8 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         for (int i = 0; i < Budget && _open.TryDequeue(out var node, out _); i++)
         {
             if (!ReferenceEquals(_best[node.Cell], node)) continue;
-            if (Check(node.Point, target) == Passage.Clear) return Trace(node, target);
+            if (node.Previous is { } parent && arrived?.Invoke(node.Point) == true) return Trace(parent, node.Point);
+            if (clear && Check(node.Point, target) == Passage.Clear) return Trace(node, target);
 
             for (int dx = -1; dx <= 1; dx++)
             for (int dz = -1; dz <= 1; dz++)

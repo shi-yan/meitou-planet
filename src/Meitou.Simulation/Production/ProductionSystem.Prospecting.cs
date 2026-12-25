@@ -137,9 +137,10 @@ public sealed partial class ProductionSystem
         for (int k = 0; k < fields.Length; k++)
         {
             int resource = ProspectResources[k].Resource;
-            if (resources.SubsurfaceOre || resource is MachineData.WaterResource or MachineData.GroundResource or ResourceField.StoneResource)
+            bool soil = resource is MachineData.WaterResource or MachineData.GroundResource or ResourceField.StoneResource;
+            if (resources.SubsurfaceOre || soil) fields[k] = new float[size * size];
+            if (soil)
             {
-                fields[k] = new float[size * size];
                 rocks[k] = [];
                 continue;
             }

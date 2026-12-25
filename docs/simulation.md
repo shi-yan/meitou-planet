@@ -3415,9 +3415,9 @@ crafting benches, generators and batteries. Facts: [production](game/buildings-p
     `FarmState.LiveHours`); facts in [unloaded zones](game/buildings-production.md#unloaded-zones).
 - **Rocks** (`ProductionSystem.Natural.cs`, UI `FurnitureUse`; facts in [resources](game/buildings-production.md#resources)). A foliage
   rock is a natural site, operated like a mine: a right click on it with characters selected is an `OperateOrder`, with Shift an Operating machine
-  job. Its site id `natural:<BUILDING>@x,y,z` (the rock's position) is all the sim needs: the site is made from it (a BUILDING
+  job. Its site id includes the rock's position and chart (see **Rock machines** in [saves](formats/save.md)). The site is made from it (a BUILDING
   whose machine is operable, whatever its `world resource mining`; with a rock source, one of it must stand there), owned by no faction, so player-only lookups skip it. Its machine
-  yields `ResourceField.NodeYield` (at least 0.1) and is kept in memory, not saved; a saved job keeps the id (`meitou pjob<i>`). The ore stays in
+  yields `ResourceField.NodeYield` (at least 0.1) and is saved on CAMERA. A saved job keeps the id (`meitou pjob<i>`). The ore stays in
   the rock's output (5) until taken: a left click selects the rock and opens its machine window once it has been mined (**Observed** by the
   owner: the base game's ore is picked up by hand); once mined, the held right-click menu adds Loot (26, [ui-input](game/ui-input.md#context-menu-verbs)),
   which walks the selection to the miner's walk point (`RockGoal`) and opens that window beside the character's inventory; or a storage within the haulers' 4.246733e7 bound takes it as for any machine. Engine choices: the rock is picked by its mesh's triangles where the instance places them (the original picks its building's collision); its radius, the longest half-extent of the mesh's bounds box scaled by the instance and at least `NodeRadius` 25, sizes its resource richness (the original takes the mesh's bounds the same way); without the mesh file a rock is picked as a sphere of 25 round its origin; the pointer over a rock is `mine` for a mine, else `use` (with characters selected, after sites and doors, as the click order is); level-placed `is foliage`

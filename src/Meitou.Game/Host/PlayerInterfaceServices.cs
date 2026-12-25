@@ -18,6 +18,17 @@ namespace Meitou.Game.Host;
 sealed class PlayerInterfaceServices(GameHost host)
 {
     /// <summary>
+    /// Hit tests use the same chart as the camera, including after switching squads.
+    /// </summary>
+    IResourceNodes? ResourceNodes()
+    {
+        if (host.OnHomeChart) return host.PopData?.ResourceNodes;
+        if (host.Session is not WorldSession { World.Planet: { } planet } local) return null;
+
+        return planet.Landscapes.GetValueOrDefault(local.ViewFace)?.Resources.Nodes;
+    }
+
+    /// <summary>
     /// The viewer's own identity and standing in the shown snapshot.
     /// </summary>
     Simulation.Player.SeatView Viewer => host.Session.CurrentSnapshot.Viewer;
@@ -42,7 +53,7 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.SquadWindows.SquadLimits = () => host.PopData?.Bodies;
         ui.ModExtensions = () => host.Modding.WorldExtensions;
         ui.GameDb = () => host.Scene.Database;
-        ui.Furniture.Rocks = () => host.OnHomeChart ? host.PopData?.ResourceNodes : null;
+        ui.Furniture.Rocks = ResourceNodes;
         ui.Frontend.RequestStartPreview = (record, kit, seed, yaw, w, h) => host.CustomStartPreview.Request(record, kit, seed, yaw, w, h);
         ui.Frontend.DiagFaultWarningPending = Rendering.Gpu.Core.DeviceFault.Tracking && InteractiveStartupDialog();
 

@@ -649,10 +649,15 @@ public enum OutpostBuildAccess : byte
 public sealed partial class BuildingRegistry
 {
     /// <summary>
-    /// Level fixtures and town work live on Kenshi. Player sites use the chart recorded at placement.
+    /// Level fixtures and town work live on Kenshi. Rocks encode their chart in the id.
+    /// </summary>
+    internal Data.World.PlanetFace SiteFace(string id) => Find(id)?.Face ?? Production.ProductionSystem.NaturalFace(id);
+
+    /// <summary>
+    /// A worker can operate a site only on its own chart.
     /// </summary>
     internal bool OnWorkerFace(World world, int slot, string id) =>
-        world.Planet is null || world.Characters.Next[slot].Surface.Face == (Find(id)?.Face ?? Data.World.PlanetFace.PositiveY);
+        world.Planet is null || world.Characters.Next[slot].Surface.Face == SiteFace(id);
 
     /// <summary>
     /// The sites in creation order.

@@ -305,9 +305,11 @@ sealed class ProspectingPanel(PlayerInterface player)
                 Put(i, (byte)((1 - a) * g + a * 255), (byte)((1 - v * v) * g + v * v * 255), shade[i]);
             }
         }
-        else if (row >= 0 && row < map.Rocks.Count)
+
+        if (row >= 0 && row < map.Rocks.Count)
         {
             float cell = map.Extent / n;
+            bool overlay = row < map.Fields.Count && map.Fields[row] is not null;
             foreach (var rock in map.Rocks[row])
             {
                 int col = (int)((rock.X - map.X) / cell);
@@ -318,6 +320,10 @@ sealed class ProspectingPanel(PlayerInterface player)
                 byte red = (byte)((1 - v) * v * 255);
                 byte green = (byte)(v * v * 255);
                 byte blue = shade[line * n + col];
+
+                // Make individual deposits stand out over the green underground yield map.
+                if (overlay) (red, green, blue) = (0, 255, 255);
+
                 Put(line * n + col, red, green, blue);
                 if (n <= 40) continue;
 

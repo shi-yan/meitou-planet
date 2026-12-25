@@ -931,7 +931,7 @@ sealed class FurnitureUse(PlayerInterface player)
                 && ProductionSystem.MatchesRock(rock.Record, rock.Position, site.Record, site.Position))
                 return site.Id;
         }
-        return ProductionSystem.NaturalId(rock.Record, rock.Position);
+        return ProductionSystem.NaturalId(rock.Record, rock.Position, player.Session.CurrentSnapshot.ViewFace);
     }
 
     /// <summary>

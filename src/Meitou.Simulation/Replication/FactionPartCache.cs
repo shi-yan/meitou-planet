@@ -65,7 +65,7 @@ internal sealed class FactionPartCache
                 var local = ZoneKeys.ZoneOf(key);
                 if (!local.IsInsideGrid) continue;
 
-                key = ZoneKeys.SurfaceKey(new(world.Buildings.Find(m.Site)?.Face ?? default, local));
+                key = ZoneKeys.SurfaceKey(new(world.Buildings.SiteFace(m.Site), local));
             }
 
             zones[m.Site] = key;

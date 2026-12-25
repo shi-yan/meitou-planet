@@ -805,10 +805,10 @@ public sealed class ResourceField
     /// <summary>
     /// Bind the climate and face used by this landscape.
     /// </summary>
-    internal ResourceField(World.MarsLandscape landscape, GameDatabase db) : this(db, null)
+    internal ResourceField(World.MarsLandscape landscape, GameDatabase db, IResourceNodes? nodes) : this(db, null, nodes)
     {
         _landscape = landscape;
-        _unmapped = new ResourceField(db, null);
+        _unmapped ??= new ResourceField(db, null);
     }
 
     /// <summary>
@@ -822,7 +822,7 @@ public sealed class ResourceField
     public bool HasMap => _map is not null || _landscape is not null;
 
     /// <summary>
-    /// Whether placed rocks are known. Generated ore uses fields instead.
+    /// Whether placed rocks are known on this chart.
     /// </summary>
     public bool HasNodes => _nodes is not null;
 
@@ -915,7 +915,7 @@ public sealed class ResourceField
     public float NodeYield(int resource, System.Numerics.Vector3 at)
     {
         float v;
-        if (resource is MachineData.WaterResource or MachineData.GroundResource or StoneResource)
+        if (SubsurfaceOre || resource is MachineData.WaterResource or MachineData.GroundResource or StoneResource)
             v = Yield(resource, at);
         else
         {

@@ -24,6 +24,11 @@ public sealed class MarsLandscape
     public Gameplay.Construction.ResourceField Resources { get; }
 
     /// <summary>
+    /// Only layers with building meshes are needed for picking. Keep each layer intact for its random sequence.
+    /// </summary>
+    readonly Lazy<FoliageCatalog> _rockLayers;
+
+    /// <summary>
     /// The terrain reader opens this file independently on each worker.
     /// </summary>
     readonly string _path;
@@ -51,12 +56,19 @@ public sealed class MarsLandscape
     /// <summary>
     /// Share the same climate across cover, resources and weather without allocating more raster maps.
     /// </summary>
-    public MarsLandscape(string path, MarsClimate climate, GameDatabase db)
+    public MarsLandscape(string path, MarsClimate climate, GameDatabase db) : this(path, climate, db, null) { }
+
+    /// <summary>
+    /// Use installed meshes for precise rock picks when the host supplies an asset locator.
+    /// </summary>
+    public MarsLandscape(string path, MarsClimate climate, GameDatabase db, Func<string, string?>? findMesh)
     {
         _path = path;
         Climate = climate;
         _colours = BiomeLand.ColoursOf(db);
-        Resources = new(this, db);
+        _rockLayers = new(() => RockLayers(db));
+        var nodes = path.Length == 0 ? null : new Gameplay.Construction.FoliageResourceNodes(RockZone, db, findMesh);
+        Resources = new(this, db, nodes);
     }
 
     /// <summary>
@@ -116,11 +128,42 @@ public sealed class MarsLandscape
     /// </summary>
     public GroupedFoliageZone Layout(ZoneCoordinate zone, FoliageCatalog catalog, bool farOnly, IReadOnlyList<FoliageTown> towns)
     {
+        var input = Placement(zone, towns);
+        return FoliageGrouping.Group(FoliageLayout.Place(input, catalog, farOnly), input.Ground);
+    }
+
+    /// <summary>
+    /// Player clearings spare resource meshes. Generated charts have no fixed towns.
+    /// </summary>
+    FoliageZone RockZone(ZoneCoordinate zone) => FoliageLayout.Place(Placement(zone, []), _rockLayers.Value, false);
+
+    /// <summary>
+    /// Mesh layers seed independently, including when a child mesh supplies the building.
+    /// </summary>
+    static FoliageCatalog RockLayers(GameDatabase db)
+    {
+        var catalog = FoliageCatalog.Load(db);
+        foreach (var layers in catalog.ByBiome.Values)
+            layers.RemoveAll(layer => !layer.Meshes.Any(entry => HasRock(entry.Mesh)));
+
+        return catalog;
+    }
+
+    /// <summary>
+    /// Whether placing this mesh can place a building.
+    /// </summary>
+    static bool HasRock(FoliageMesh mesh) => mesh.BuildingType is not null || mesh.Children.Any(HasRock);
+
+    /// <summary>
+    /// Identical ground, biome edges and paint for rendering, collision and mining.
+    /// </summary>
+    FoliageZoneInput Placement(ZoneCoordinate zone, IReadOnlyList<FoliageTown> towns)
+    {
         using var map = TerrainHeightmap.OpenUnrepaired(_path);
         var window = Read(map, zone);
         var ground = Ground(window);
         var paint = MapPatches.Empty(MapKind.Paint).With(Paint(zone, window));
-        var input = new FoliageZoneInput
+        return new FoliageZoneInput
         {
             Zone = zone,
             Ground = ground,
@@ -130,8 +173,6 @@ public sealed class MarsLandscape
             DryLandOnly = true,
             NearestTown = (x, z) => FoliageWorld.NearestTown(towns, new(x, z)),
         };
-        var placed = FoliageLayout.Place(input, catalog, farOnly);
-        return FoliageGrouping.Group(placed, ground);
     }
 
     /// <summary>

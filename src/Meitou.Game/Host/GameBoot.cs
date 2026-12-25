@@ -90,7 +90,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         _terrainGround ??= OpenTerrainGround();
         _mars ??= new(_terrainGround, _marsPath!);
         var terrain = new PlanetTerrain(_mars.Source) { AuthoredCoasts = _mars.Coordinated };
-        var landscapes = _mars.Landscapes(host.Scene.Database, Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE"));
+        var landscapes = _mars.Landscapes(host.Scene.Database, Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE"), host.Assets.Find);
 
         if (host.Gpu?.Streamer is { } streamer)
         {
