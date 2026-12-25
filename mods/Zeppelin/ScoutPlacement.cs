@@ -4,6 +4,7 @@ using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Ragdolls;
+using Meitou.Simulation.Planet;
 
 namespace Zeppelin;
 
@@ -36,29 +37,52 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
         Face == PlanetFace.PositiveY && Math.Max(Math.Abs(x), Math.Abs(z)) <= WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
 
     /// <summary>
-    /// Smoothly follow the highest terrain or foliage in a corridor ahead of the basket.
+    /// Preview a local heading from the current chart.
     /// </summary>
     internal float CruiseHeight(World world, Vector3 at, Vector3 direction, float distance)
     {
-        float height = WorldWater.Height + 90;
-        var planet = world.Planet!;
-        for (int d = 0; d <= Math.Min(720, distance + 36); d += 36)
-        {
-            var sample = at + direction * d;
-            var point = PlanetSurface.Resolve(Face, sample.X, sample.Z);
-            var centre = new Vector3((float)point.X, 0, (float)point.Z);
-            var size = new Vector3(100, 100000, 100);
-            float top = planet.Navigation.Canopy?.Top(point.Face, centre - size, centre + size) ?? float.NegativeInfinity;
-            for (int i = -1; i <= 1; i++)
-            {
-                var p = sample + new Vector3(-direction.Z, 0, direction.X) * (i * 42);
-                top = Math.Max(top, Ground(world, p.X, p.Z));
-            }
+        var start = new SurfacePosition(Face, at.X, at.Z, at.Y);
+        return CruiseHeight(world, new SurfaceMotion(start, Math.Atan2(direction.X, direction.Z)), distance);
+    }
 
-            height = Math.Max(height, top + 90 - Math.Max(0, d - 90) * .38f);
+    /// <summary>
+    /// Plan a shallow climb along the actual flight arc. Reserve the final four seconds at full speed for easing out of the climb.
+    /// </summary>
+    internal float CruiseHeight(World world, SurfaceMotion course, float distance)
+    {
+        const int reach = 2592;
+        const int interval = 36;
+        const float clearance = 90;
+        float height = WorldWater.Height + clearance;
+        float end = Math.Min(reach, distance);
+
+        for (float d = 0; ; d = Math.Min(d + interval, end))
+        {
+            float top = CorridorTop(world, course.Advance(d));
+            height = Math.Max(height, top + clearance - Math.Max(0, d - 260) * 0.16f);
+            if (d == end) return height;
+        }
+    }
+
+    /// <summary>
+    /// Resolve the cross-section in the chart reached by the route, including the ground on both sides of the basket.
+    /// </summary>
+    static float CorridorTop(World world, SurfaceMotion sample)
+    {
+        var planet = world.Planet!;
+        var point = sample.Position;
+        var centre = new Vector3((float)point.X, 0, (float)point.Z);
+        var size = new Vector3(100, 100000, 100);
+        float top = planet.Navigation.Canopy?.Top(point.Face, centre - size, centre + size) ?? float.NegativeInfinity;
+        var side = new Vector3(MathF.Cos((float)sample.Yaw), 0, -MathF.Sin((float)sample.Yaw)) * 42;
+
+        for (int i = -1; i <= 1; i++)
+        {
+            var p = centre + side * i;
+            top = Math.Max(top, (float)planet.Terrain.Ground(PlanetSurface.Resolve(point.Face, p.X, p.Z)));
         }
 
-        return height;
+        return top;
     }
 
     /// <summary>

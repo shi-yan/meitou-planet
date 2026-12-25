@@ -30,9 +30,11 @@ With the pilot selected in flight, use `zeppelin fly mars X Z` or `zeppelin fly 
 integer destination coordinates. Normal move orders use the clicked chart. `zeppelin stop`
 cancels a route. Arrival holds altitude until the pilot orders another move or landing.
 
-The scout follows a great circle, looking up to 720 units ahead. It aims to keep the skids
-90 units above water, relief and crowns, climbing at most 35 and descending at most 18 units
-per simulation second. Sweeps check the gondola and envelope separately. Pending collision
+**Observed** in Flight and ScoutPlacement. The scout looks up to 2592 units along the great circle
+and plans a shallow climb to clear terrain, crowns and water by 90 units. Cruise lift eases
+toward at most 16 units per simulation second. The scout waits three seconds above the planned
+height before easing down at up to 6 units per second. A steep rise slows forward travel while
+the scout gains height. Sweeps check the gondola and envelope separately. Pending collision
 pauses travel. The scout can climb vertically at a blocked step if it has enough lift and clear
 space above. A damaged scout at 150 HP or less loses lift instead. Flat games retain level flight.
 

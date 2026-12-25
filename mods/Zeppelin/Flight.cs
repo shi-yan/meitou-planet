@@ -178,6 +178,11 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     float _clearance, _probeRemaining;
 
     /// <summary>
+    /// Signed cruise lift rate and the time spent continuously above the planned altitude.
+    /// </summary>
+    float _verticalSpeed, _aboveSeconds;
+
+    /// <summary>
     /// Remaining pilot control after critical damage, in simulation seconds.
     /// </summary>
     float _glide = 10;
@@ -601,6 +606,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     void Course(SurfacePosition target)
     {
+        if (_destination is null) _verticalSpeed = 0;
+        _aboveSeconds = 0;
         _destination = target;
         _reverse = 0;
         _probeRemaining = 0;
@@ -626,10 +633,14 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         var direction = new Vector3(MathF.Sin(heading), 0, MathF.Cos(heading));
         if (Turn(world, direction * (float)distance)) return;
 
-        float step = Math.Min((float)distance, Cruise * world.TickSeconds);
+        float altitude = Altitude(world, course, (float)distance);
+
+        // Give lift time to catch up to a cliff beyond the normal climb gradient without snapping to a higher vertical speed.
+        float deficit = _hull.Hp > 150 ? _clearance - _at.Y : 0;
+        float speed = Cruise * (80 / Math.Max(80, deficit));
+        float step = Math.Min((float)distance, speed * world.TickSeconds);
         var motion = course.Advance(step);
         var point = motion.Position;
-        float altitude = Altitude(world, direction, (float)distance, step);
         var next = new Vector3((float)point.X, altitude, (float)point.Z);
         float yaw = Interp.WrapAngle((float)motion.Yaw - BowMount.Forward);
         if (!Sweep(world, point.Face, next, yaw))
@@ -639,25 +650,35 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
             return;
         }
 
+        _probeRemaining -= step;
         _at = _goal = next;
         _yaw = yaw;
         _result = "Cruising";
     }
 
     /// <summary>
-    /// Respect the normal lift rate. A damaged airship cannot gain height from the autopilot.
+    /// Ease toward the planned climb rate. Wait out short dips and take longer to settle over sustained lower ground.
     /// </summary>
-    float Altitude(World world, Vector3 direction, float distance, float step)
+    float Altitude(World world, SurfaceMotion course, float distance)
     {
         if (_hull.Hp <= 150) return _at.Y;
+
         if (_probeRemaining <= 0)
         {
-            _clearance = Sites.CruiseHeight(world, _at, direction, distance);
+            _clearance = Sites.CruiseHeight(world, course, distance);
             _probeRemaining = 18;
         }
 
-        _probeRemaining -= step;
-        return _at.Y + Math.Clamp(_clearance - _at.Y, -18 * world.TickSeconds, 35 * world.TickSeconds);
+        float dt = world.TickSeconds;
+        float error = _clearance - _at.Y;
+        _aboveSeconds = error < 0 ? Math.Min(3, _aboveSeconds + dt) : 0;
+
+        float desired = error >= 0 ? Math.Min(16, error * 0.22f) : 0;
+        if (_aboveSeconds >= 3) desired = Math.Max(-6, error * 0.08f);
+
+        // A first-order lag on velocity avoids a step in lift at each new terrain sample.
+        _verticalSpeed += (desired - _verticalSpeed) * (dt / (1 + dt));
+        return _at.Y + _verticalSpeed * dt;
     }
 
     /// <summary>
@@ -778,6 +799,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
 
         hasher.Add(_clearance);
         hasher.Add(_probeRemaining);
+        hasher.Add(_verticalSpeed);
+        hasher.Add(_aboveSeconds);
         hasher.Add(_reverse);
         hasher.Add(_hull.Hp);
         hasher.Add(_glide);
