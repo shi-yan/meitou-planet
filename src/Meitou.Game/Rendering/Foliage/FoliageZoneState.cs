@@ -53,6 +53,11 @@ sealed class FoliageZoneState
     public bool Ready, Complete, MeshLayers, Filtered, NeedsPrune;
 
     /// <summary>
+    /// Projected mesh subset from the previous chart. Always replace it with a full layout of the requested tier.
+    /// </summary>
+    public bool Crossing;
+
+    /// <summary>
     /// What the job in flight lays out.
     /// </summary>
     public FoliageZoneTier JobTier;

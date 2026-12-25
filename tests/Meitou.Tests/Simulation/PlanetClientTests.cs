@@ -2,6 +2,9 @@ using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Game;
 using Meitou.Game.Host;
+using Meitou.Game.Rendering.Foliage;
+using Meitou.Game.Rendering.Shadows;
+using Meitou.Simulation.Construction;
 using Meitou.Game.Rendering.Terrain;
 using Meitou.Simulation;
 using Meitou.Simulation.Navigation;
@@ -45,7 +48,13 @@ public class PlanetClientTests
         var town = SyntheticTown.Centre;
         var actor = new CharacterHot { Surface = new(PlanetFace.PositiveX, town.X, town.Z) };
         world.Characters.Spawn(actor, new CharacterCold { IsPlayer = true }, 0);
+        world.PreparePopulation(town, PlanetFace.PositiveX);
+        Assert.Null(population.Focus);
+        Assert.Empty(population.ActiveZones);
+
         world.Commands.Enqueue(new FocusCommand(town) { Face = PlanetFace.PositiveX, Tick = 0 });
+        Assert.False(world.StepLoadingPause(false, true).Held);
+        Assert.Null(population.Focus);
         world.RunTicks(2);
         Assert.Empty(population.PlayerZones);
         Assert.Null(population.Focus);
@@ -55,6 +64,54 @@ public class PlanetClientTests
         world.RunTicks(2);
         Assert.Equal(town, population.Focus);
         Assert.True(world.Characters.Spawns > 1);
+    }
+
+    /// <summary>
+    /// A run across a turning edge keeps the pose of each link and its nearby trees. Distant buildings never wrap into this chart.
+    /// </summary>
+    [Fact]
+    public void Wall_gate_and_foliage_keep_their_display_poses_on_a_rotated_seam()
+    {
+        const int edge = WorldLayout.HalfWorldSize;
+        const PlanetFace view = PlanetFace.PositiveX;
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .3f);
+        foreach (float offset in new[] { -40f, 10f, 160f })
+        {
+            var p = new Vector3(75, 300, edge + offset);
+            var plan = PlanetDisplay.Resolve(view, new PlannedBuilding("wall", p, rotation));
+            Assert.Equal(offset < 0, plan.Face == view);
+            var site = new BuildingSnapshot("1", plan.Record, plan.Position, plan.Rotation, 0, null, 1, 1, 1, [], true, false) { Face = plan.Face };
+            var projected = PlanetDisplay.Project(view, site)!;
+            Assert.InRange(Vector3.Distance(p, projected.Position), 0, .02f);
+            Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, projected.Rotation)), .99999f, 1.00001f);
+            if (offset < 0) continue;
+
+            Assert.Null(PlanetDisplay.Project(view, site with { Position = new(0, 300, 0) }));
+            var transform = Matrix4x4.CreateFromQuaternion(plan.Rotation);
+            transform.Translation = plan.Position;
+            var tree = new FoliageInstanceRecord { Transform = transform, Ground = new(plan.Position.X, plan.Position.Z, 1, 0) };
+            var root = FoliageCrossing.Project(tree, plan.Face, view)!.Value;
+            Assert.InRange(Vector3.Distance(projected.Position, root.Transform.Translation), 0, .02f);
+            Assert.True(FoliageInstanceRecord.Pack(root, new float[17]));
+            var back = FoliageCrossing.Project(root, view, plan.Face)!.Value;
+            Assert.InRange(Vector3.Distance(plan.Position, back.Transform.Translation), 0, .02f);
+        }
+    }
+
+    /// <summary>
+    /// A ridge beyond the old edge occupies its own texel in the shadow sweep, at the same spacing as the surrounding terrain.
+    /// </summary>
+    [Fact]
+    public void Projected_shadow_grid_preserves_both_sides_of_the_seam()
+    {
+        var window = new HeightWindow(WorldLayout.HeightmapSize - 9, 8192, 8, 3, 3, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        var sweep = ShadowPass.ShadowGrid(window, 5, out var origin);
+        for (int i = 0; i < 3; i++)
+        {
+            var (x, z) = window.WorldOf(i, 1);
+            var sample = (new Vector2((float)x, (float)z) - origin) / window.Spacing;
+            Assert.Equal(window.Raw[3 + i], sweep[(int)sample.Y * 5 + (int)sample.X]);
+        }
     }
 
     /// <summary>
@@ -91,6 +148,10 @@ public class PlanetClientTests
         Assert.Equal(-edge + 3, session.Camera.Current.Target.X);
         Assert.Equal(id, Assert.Single(session.CurrentSnapshot.Characters).Id);
         Assert.Equal(2, world.Snapshot.Characters.Count);
+        var neighbour = Assert.Single(session.DrawSnapshot(false).Characters, c => c.Id != id);
+        Assert.Equal(-edge - 2, neighbour.Position.X);
+        Assert.Equal(edge - 2, world.Snapshot.Characters.Single(c => c.Id != id).Position.X);
+        Assert.Equal(neighbour.Position, session.DrawSnapshot(true).Characters.Single(c => c.Id != id).Position);
         session.Enqueue(new MoveOrder([id], new(-edge + 6, 0, 0)) { Tick = world.Tick });
         session.Step(5);
         Assert.Equal(-edge + 6, world.Characters.Previous[id.Slot].Surface.X);

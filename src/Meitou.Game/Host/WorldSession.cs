@@ -136,7 +136,7 @@ public sealed class WorldSession : ClientSession
         {
             if (actor.Face == ViewFace) continue;
 
-            view = view with { Characters = VisibleCrew(source).ToArray() };
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, crewOnly: true).ToArray() };
             break;
         }
 
@@ -145,31 +145,27 @@ public sealed class WorldSession : ClientSession
     }
 
     /// <summary>
-    /// Keep passengers visible through the few frames in which their stations occupy different charts.
-    /// Ordinary actors remain strictly local. Never mutate the authoritative snapshot.
+    /// Render-only snapshots include adjacent actors. UI, jobs and picking stay on the owning chart.
     /// </summary>
-    IEnumerable<CharacterSnapshot> VisibleCrew(WorldSnapshot source)
+    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _drawNow, _drawBefore;
+
+    /// <summary>
+    /// Snapshots for colour and shadow poses, including both endpoints of interpolation during a crossing.
+    /// </summary>
+    internal WorldSnapshot DrawSnapshot(bool previous)
     {
-        foreach (var actor in source.Characters)
-        {
-            if (actor.Face == ViewFace)
-            {
-                yield return actor;
-                continue;
-            }
+        if (_planet is null) return previous ? PreviousSnapshot : CurrentSnapshot;
 
-            if (actor.HeldBy.IsNone) continue;
+        ref var cache = ref (previous ? ref _drawBefore : ref _drawNow);
+        var source = previous ? (_held ? _heldPrevious! : World.PreviousSnapshot) : Published;
+        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
 
-            var at = actor.Position;
-            var address = new SurfacePosition(actor.Face, at.X, at.Z, at.Y);
-            if (!PlanetSurface.TryView(ViewFace, address, 128, out var local, out var turn)) continue;
+        var view = previous ? PreviousSnapshot : CurrentSnapshot;
+        if (view.Characters.Count != source.Characters.Count)
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, crewOnly: false).ToArray() };
 
-            var shown = actor.Copy();
-            shown.Position = new((float)local.X, at.Y, (float)local.Z);
-            shown.Yaw += (float)turn;
-            shown.DrawYaw += (float)turn;
-            yield return shown;
-        }
+        cache = (source, ViewFace, view);
+        return view;
     }
 
     /// <summary>
@@ -310,13 +306,35 @@ public sealed class WorldSession : ClientSession
             }
 
             if (command is Meitou.Simulation.Construction.PlaceBuildings place)
-                command = place with { Plans = place.Plans.Select(plan => plan with { Face = ViewFace }).ToArray() };
+                command = place with { Plans = place.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
+
+            if (command is Meitou.Simulation.Construction.DebugPlacePlayerBuildings editor)
+                command = editor with { Plans = editor.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
 
             if (command is DebugSpawn spawn) command = spawn with { Face = ViewFace };
-            if (command is FocusCommand focus) command = focus with { Face = ViewFace };
+            if (command is FocusCommand focus) command = focus with { Face = FocusFace };
         }
 
         World.Commands.Enqueue(command);
+    }
+
+    /// <summary>
+    /// Before the first snapshot the camera has not followed the lead yet. Its initial coordinates already belong to the player's chart.
+    /// </summary>
+    internal PlanetFace FocusFace
+    {
+        get
+        {
+            if (_planet is null || World.Tick != 0) return ViewFace;
+
+            var table = World.Characters;
+            for (int i = 0; i < table.Previous.Length; i++)
+            {
+                if (table.Previous[i].Alive && table.Cold(i) is { IsPlayer: true }) return table.Previous[i].Surface.Face;
+            }
+
+            return ViewFace;
+        }
     }
 
     /// <summary>

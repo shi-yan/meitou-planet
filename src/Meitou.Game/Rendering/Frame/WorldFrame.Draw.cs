@@ -480,7 +480,7 @@ static partial class WorldFrame
         gpu.Streamer?.Update(eye);
 
         // The far terrain shadow follows the whole-world heights a terrain patch replaced.
-        gpu.Shadow?.SetTerrain(gpu.Terrain.Coarse, gpu.Terrain.CoarseSize);
+        gpu.Shadow?.SetTerrain(gpu.Terrain.Coarse, gpu.Terrain.CoarseSize, gpu.Streamer?.DrawnWindow.Surroundings);
     }
 
     /// <summary>

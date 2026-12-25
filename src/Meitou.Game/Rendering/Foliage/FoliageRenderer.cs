@@ -279,9 +279,24 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
+    /// Immutable clearing lists for layouts projected from another face.
+    /// </summary>
+    IReadOnlyDictionary<PlanetFace, PlayerFoliageTowns> _chartTowns = new Dictionary<PlanetFace, PlayerFoliageTowns>();
+
+    /// <summary>
     /// The player's towns the layouts are placed with (<see cref="SetPlayerTowns"/>); a layout started now sees them.
     /// </summary>
     volatile PlayerFoliageTowns _playerTowns = PlayerFoliageTowns.None;
+
+    /// <summary>
+    /// Neighbour layouts use their own towns. Retire outer jobs created with an older clearing list.
+    /// </summary>
+    internal void SetPlanetTowns(Dictionary<PlanetFace, FoliageTown[]> towns, float levelRange)
+    {
+        _chartTowns = towns.ToDictionary(pair => pair.Key, pair => new PlayerFoliageTowns(pair.Value, levelRange));
+        SetPlayerTowns(_chartTowns.GetValueOrDefault(_face) ?? PlayerFoliageTowns.None);
+        foreach (var state in _zones.Values.Where(s => !s.Zone.IsInsideGrid && !s.Crossing).ToArray()) Retire(state);
+    }
 
     /// <summary>
     /// The player's towns the layouts are placed with now (<see cref="SetPlayerTowns"/>).
@@ -1114,7 +1129,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             // Wanted more for a kept point than for the eye or the arrival: ranked after all of theirs.
             bool forKept = atKept && (d > farReach && !landing || TierAt(soon) != need);
             _zones.TryGetValue(z, out var state);
-            if (state is not null && Satisfies(state, need, meitou)) continue;   // has what it needs
+            if (state is { Crossing: false } && Satisfies(state, need, meitou)) continue;   // has what it needs
 
             if (d <= wholeReach && !forKept) NearestIncompleteZone = Math.Min(NearestIncompleteZone, d);
             if (state is not { Ready: true } && !forKept) NearestUnlaidZone = Math.Min(NearestUnlaidZone, d);
@@ -1164,11 +1179,13 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             bool farOnly = !whole;
             var face = _face;
             var charts = _planet?.Landscapes;
+            var clearings = _chartTowns;
             GroupedFoliageZone? Load(PlanetZone address)
             {
-                if (address.Face == PlanetFace.PositiveY) return HomeLayout(address.Local, farOnly, towns);
+                var source = clearings.GetValueOrDefault(address.Face) ?? PlayerFoliageTowns.None;
+                if (address.Face == PlanetFace.PositiveY) return HomeLayout(address.Local, farOnly, source);
 
-                return charts?.GetValueOrDefault(address.Face)?.Layout(address.Local, _catalog, farOnly, []);
+                return charts?.GetValueOrDefault(address.Face)?.Layout(address.Local, _catalog, farOnly, source.Towns);
             }
 
             GroupedFoliageZone Layout()
@@ -1390,6 +1407,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
                 false));   // start decoding now, not at the first draw
         }
         state.Ready = true;
+        state.Crossing = false;
         state.Complete = zone.Complete && !filter;
         state.MeshLayers = zone.Complete || tier != FoliageZoneTier.Far;
         state.Filtered = filter;
@@ -1517,26 +1535,39 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// <summary>
     /// A local zone number has a new meaning after a crossing. Detach outstanding jobs so their old results cannot be accepted.
     /// </summary>
-    internal void ChangeLandscape(TerrainStreamer streamer)
+    internal void ChangeLandscape(TerrainStreamer streamer, Vector2? target = null)
     {
         var mars = streamer.Landscapes.GetValueOrDefault(streamer.ViewFace);
         _planet = streamer;
         if (ReferenceEquals(_mars, mars) && _face == streamer.ViewFace) return;
 
+        var carried = target is { } focus && _face != streamer.ViewFace
+            ? FoliageCrossing.Carry(_zones.Values, _face, streamer.ViewFace, focus)
+            : null;
+
         _face = streamer.ViewFace;
         _mars = mars;
-        foreach (var state in _zones.Values.ToArray())
-        {
-            if (state.Job is not null)
-            {
-                if (state.JobTier == FoliageZoneTier.Far) _runningFar--;
-                else _runningWhole--;
-            }
+        _playerTowns = _chartTowns.GetValueOrDefault(_face) ?? PlayerFoliageTowns.None;
+        foreach (var state in _zones.Values.ToArray()) Retire(state);
 
-            Drop(state);
-        }
+        if (carried is not null)
+            foreach (var (zone, state) in carried) _zones.Add(zone, state);
 
         _loadedZones.Reset();
+    }
+
+    /// <summary>
+    /// Discard the result of any outstanding worker without leaving its slot occupied.
+    /// </summary>
+    void Retire(FoliageZoneState state)
+    {
+        if (state.Job is not null)
+        {
+            if (state.JobTier == FoliageZoneTier.Far) _runningFar--;
+            else _runningWhole--;
+        }
+
+        Drop(state);
     }
 
     /// <summary>

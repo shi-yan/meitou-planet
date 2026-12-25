@@ -14,13 +14,24 @@ coarse grid outside the detail window. Moving inland removes the extra quadtree 
 **Observed** in [PlanetWindows](../src/Meitou.Game/Rendering/Terrain/PlanetWindows.cs) and the Vulkan client.
 The 1537² fine grid covers six zones across at native spacing or twelve at reduced detail. Near edges a
 1025² grid at 144 units per sample covers 32 zones across. Both grids share the view chart's axes.
-Terrain, reflections, shadow cascades and water use the same height textures. The far shadow bake
-retains the central chart. A single speculative read prepares the nearest edge within one zone.
+Terrain, reflections, shadow cascades and water use the same height textures. The far shadow sweep
+uses the projected coarse grid padded to its existing texture size. A chart change invalidates cached cascades and movers. A single speculative read prepares the nearest edge within one zone.
 An unprepared crossing can wait for the destination upload before drawing in the new frame.
 
 **Observed** in [PlanetFoliage](../src/Meitou.Game/Rendering/Foliage/PlanetFoliage.cs) and TerrainShaders.
 Complete neighbouring zones inside the fine blend band project source trees and grass coverage.
-Foliage layouts refresh when the camera changes chart.
+Each source uses its own outpost clearings. During a crossing, mesh groups within one zone of the
+camera target keep their fade ages and move into the new culling boxes until replacement layouts arrive.
+Grass pages rebuild against the new grid.
+
+**Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
+Render snapshots include nearby actors across the edge in both interpolation ticks. Building placement
+resolves each confirmed piece back to its owning face. The projected mesh root and shadow samples
+retain the terrain coordinates on a rotated crossing.
+
+**Observed** in [PlanetDisplay](../src/Meitou.Game/Host/PlanetDisplay.cs) and WorldObjects.
+The display chart extends three zones for buildings and actors. Authored buildings retain their source
+state keys. The projection does not transfer the sites, jobs, selection or inventory to the viewer's face.
 
 **Verified** by [PlanetMaterialTests](../tests/Meitou.Tests/World/PlanetMaterialTests.cs).
 [PlanetMaterials](../src/Meitou.Game/Rendering/Terrain/PlanetMaterials.cs) tracks the view and both

@@ -142,8 +142,10 @@ sealed class BuildingSync(GameHost host)
         host.FarmCrops.UpdateFarms(snapshot);
         if (host.ObjectSpace is not { } objects) return;
         _constructionLook.Clear();
-        foreach (var site in snapshot.Buildings)
-            if (!site.Complete && !site.Destroyed) _constructionLook[site.Id] = ConstructionLook(site);
+        // Adjacent scaffolds need current progress even when neither side has changed its building revision.
+        var sites = host.Session is WorldSession { World.Planet: not null } local ? local.Published.Buildings : snapshot.Buildings;
+        foreach (var site in sites)
+            if (!site.Complete && !site.Destroyed && ShownBuildings.ContainsKey(site.Id)) _constructionLook[site.Id] = ConstructionLook(site);
         objects.Construction = _constructionLook.Count == 0 ? null : _constructionLook;
     }
 
@@ -192,6 +194,12 @@ sealed class BuildingSync(GameHost host)
     {
         if (host.Nav is null || host.Scene.Database is not { } db) return;
 
+        if (host.Session is WorldSession { World.Planet: not null } local)
+        {
+            UpdateNavFoliageTowns(host.Nav, db, local.Published);
+            return;
+        }
+
         UpdateNavFoliageTowns(host.Nav, db, snapshot);
         host.ActiveFoliage?.SetPlayerTowns(host.Nav.Runtime.FoliageTowns);
     }
@@ -211,7 +219,12 @@ sealed class BuildingSync(GameHost host)
         if (sameTowns) return;
 
         float range = FoliageWorld.OutpostRange(db);
-        nav.SetPlayerTowns([.. snapshot.Outposts.Select(o => new FoliageTown(new Vector2(o.Position.X, o.Position.Z), range, Owned: true))]);
+        var towns = snapshot.Outposts.GroupBy(o => o.Face)
+            .ToDictionary(group => group.Key, group => group.Select(o => new FoliageTown(new Vector2(o.Position.X, o.Position.Z), range, Owned: true))
+                .ToArray());
+        nav.SetPlayerTowns(towns.GetValueOrDefault(PlanetFace.PositiveY) ?? []);
+        if (host.Session is WorldSession { World.Planet: not null })
+            host.ActiveFoliage?.SetPlanetTowns(towns, nav.Runtime.FoliageTowns.LevelRange);
     }
 
     /// <summary>
@@ -225,7 +238,7 @@ sealed class BuildingSync(GameHost host)
         for (int k = 0; k < now.Count; k++)
         {
             var (a, b) = (before[k], now[k]);
-            if (a.Position.X != b.Position.X || a.Position.Z != b.Position.Z) return false;
+            if (a.Face != b.Face || a.Position.X != b.Position.X || a.Position.Z != b.Position.Z) return false;
         }
 
         return true;
@@ -269,6 +282,15 @@ sealed class BuildingSync(GameHost host)
             if (site.LevelPlacement is not { } level || !site.Destroyed || !host.TownChanges.LevelDestroyed(level))
                 current[site.Id] = site;   // a ruin the level already draws as one needs no overlay
         }
+        if (host.Session is WorldSession { World.Planet: not null } local)
+        {
+            foreach (var other in local.Published.Buildings)
+            {
+                if (other.Face == Chart || other.Stowed || other.LevelPlacement is not null) continue;
+                if (PlanetDisplay.Project(Chart, other) is { } adjacent) current[other.Id] = adjacent;
+            }
+        }
+
         foreach (var site in snapshot.NestBuildings) current[site.Id] = site;   // the loaded nests' buildings, complete
         foreach (string id in ShownBuildings.Keys.Where(id => !current.ContainsKey(id)).ToArray())
         {
@@ -430,7 +452,7 @@ sealed class BuildingSync(GameHost host)
     /// </summary>
     void AddToNavmesh(BuildingSnapshot site, BuildingPlacement placement, List<BuildingPlacement> navAdds)
     {
-        if (site.Face != default || host.Nav is null || _navBuildings.Contains(site.Id) || !BuildData().TryGetValue(site.Record, out var data)) return;
+        if (Chart != default || site.Face != default || host.Nav is null || _navBuildings.Contains(site.Id) || !BuildData().TryGetValue(site.Record, out var data)) return;
         if (data.PathMode == 0 || site.LevelPlacement is null && !site.Complete && data.BuildThreshold != 0) return;
         _navBuildings.Add(site.Id);
         navAdds.Add(placement);

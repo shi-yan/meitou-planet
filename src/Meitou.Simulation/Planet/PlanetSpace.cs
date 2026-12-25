@@ -255,6 +255,7 @@ public sealed class PlanetSpace
     {
         double budget = (double)speed * seconds;
         double radius = MovementSystem.Footprint(cold);
+        var start = actor.Surface;
         bool searched = false;
         actor.Velocity = Vector3.Zero;
         while (budget > 0)
@@ -269,7 +270,9 @@ public sealed class PlanetSpace
             if (passage == PlanetNavigation.Passage.Pending) return WalkEnd.None;
             if (passage == PlanetNavigation.Passage.Blocked)
             {
-                if (searched) return WalkEnd.None;
+                // A corridor sampled at terrain spacing can fail at the walker's shorter first stride. Do not retry that same
+                // blocked stride every tick. A failed approach lets the job chooser try a different destination.
+                if (searched) return actor.Surface == start ? WalkEnd.Failed : WalkEnd.None;
 
                 searched = true;
                 var search = new PlanetDetour(Navigation, actor.Surface, radius);

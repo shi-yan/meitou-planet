@@ -98,11 +98,11 @@ as the baseline.
 
 | Area | Completion check |
 |---|---|
-| Survival and production | Add visible, hand-mineable deposits. Run a working outpost through water, farming, hauling, production and power while the player travels away. |
+| Survival and production | Add visible, hand-mineable deposits. Leave a farmer at the [starter outpost](planet.md#local-planetary-client) and verify food consumption through travel and reload. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
-| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Stream adjacent structures and actors. Measure cold crossings, tree redraw, weather changes and shadow continuity on both backends. |
+| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and shadow continuity on both backends. |
 | Navigation and views | Verify long trips, picking, camera tracking and switching between distant squads. Check terrain and vegetation streaming with multiple occupied faces. |
 | Persistence | Round-trip settlements, crew, cargo and craft through saves. Exercise replacement terrain under attached buildings, steep slopes and flooded sites. Define in-flight recovery for craft and projectiles. |
 | Multiplayer | Run a dedicated world and two remote GPU clients on different faces. Verify map agreement, independent zone subscriptions, construction, crossings, save and reconnect. |

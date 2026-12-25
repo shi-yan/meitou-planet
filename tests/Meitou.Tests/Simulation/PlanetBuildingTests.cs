@@ -41,6 +41,51 @@ public class PlanetBuildingTests
     }
 
     /// <summary>
+    /// The actual entrance has an openable leaf between its two walls, with no walkable gaps at the joints.
+    /// </summary>
+    [Fact]
+    public async Task Mars_outpost_gate_opens_between_two_solid_wall_sections()
+    {
+        var install = InstallData.Install;
+        Assert.SkipWhen(install is null, "Kenshi install not found.");
+        using var map = TerrainHeightmap.Open(new MemoryStream(World.TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300))));
+        using var nav = new NavSystem(install!, InstallData.BaseGame!, new(), (_, _) => 300);
+        using var world = new PlanetWorldSource(new PlanetTerrain(map), nav).Create(new());
+        var at = MarsOutpost.Centre with { X = MarsOutpost.Centre.X + 432, Height = 300 };
+        var navigation = world.Planet!.Navigation;
+        world.Characters.Spawn(new CharacterHot { Surface = at }, new CharacterCold(), 0);
+        var db = InstallData.BaseGame!;
+        var parts = Meitou.Data.Gameplay.Construction.BuildingBuildData.LoadAll(db).ToDictionary(b => b.Id);
+        var entrance = MarsOutpost.Entrance(world.Planet.Terrain, id => parts[id]);
+        foreach (var plan in entrance)
+        {
+            world.Buildings.Add(new BuildSite
+            {
+                Id = world.Buildings.NewId(at.Zone.Local), Record = plan.Record, Position = plan.Position, Rotation = plan.Rotation,
+                Face = plan.Face, Complete = true, Materials = []
+            });
+        }
+
+        world.RunTick();
+        var walk = navigation.Mesh(at)!.Walk;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        while (walk.AwaitsMesh((float)at.X, (float)at.Z))
+        {
+            await Task.Delay(20, timeout.Token);
+            world.RunTick();
+        }
+
+        var gate = world.Buildings.All[1];
+        CheckDoor(nav, navigation, gate);
+        foreach (var piece in world.Buildings.All.Where(b => b != gate))
+        {
+            var middle = at with { Z = piece.Position.Z + parts[piece.Record].LinkLength / 2 };
+            Assert.Equal(Passage.Blocked, navigation.Sweep(middle with { X = at.X - 45 }, middle with { X = at.X + 45 }, 4));
+        }
+    }
+
+    /// <summary>
     /// Load only the chart with the new house. Its door follows the host table and its geometry disappears on dismantling.
     /// </summary>
     [Fact]

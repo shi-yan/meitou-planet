@@ -18,16 +18,24 @@ It carries the [sky and ocean](render-water.md#planetary-crossings) through the 
 
 **Observed** in [planet.sh](../planet.sh) and [MarsOutpost](../src/Meitou.Game/Host/MarsOutpost.cs).
 `./planet.sh --outpost` starts a fresh Wanderer on the coordinated +X terrace at (−34848, −43200).
-The player owns a small shack, two wind turbines, an automatic well and ore drill, a water tank,
-a manual stone mine, greenfruit and wheat farms. Ordinary production, work orders and dismantling apply.
-No research is granted. Use a named save, then `./planet.sh --load NAME` or pass the folder.
-Loading uses the saved buildings and does not run the starter layout. A plain launch leaves the terrace undeveloped.
+The sixteen sites form one player town. A makeshift gate joins two wall sections east of the fields.
+The shack, mine, automatic drill, two turbines and well support greenfruit and wheat farms, a water tank,
+greenfruit storage, an automatic grain silo, a bread oven and a basket. The lead gets ordinary removable
+farm and hauling jobs. Water goes directly from the well to the fields and oven. The tank is available
+for separate storage orders. No research or ingredients are granted. Use `./planet.sh --load NAME` or pass a folder.
+Loads preserve the saved layout and jobs. A plain launch leaves the terrace undeveloped.
 
-**Verified** by `ConstructionTests.Mars_outpost_round_trips_as_one_player_town` and a local playtest.
-Saving on +Y, reloading and returning to +X preserved all nine IDs and positions in one player outpost.
-The drill and well continued producing while the player was on +Y.
-After loading the terrace, one worker fetched well water for both farms. If Operate ends with a dry field,
-move onto the plot and repeat the order. This started greenfruit growth in the playtest.
+**Verified** by `PlanetClientTests.Town_activation_only_tracks_home_viewers` and a saved outpost playtest.
+The initial focus uses the player’s chart before the first snapshot. Preparing the view and pausing for
+loading on Mars leave Kenshi towns at the same coordinates inactive.
+
+**Verified** by `ConstructionTests.Mars_outpost_round_trips_as_one_player_town` and
+`PlanetBuildingTests.Mars_outpost_gate_opens_between_two_solid_wall_sections`. Both wall links
+meet the gate. Sweeps through the opening follow the live door state and the two wall spans block movement.
+`ProductionTests.Mars_outpost_jobs_deliver_bread_after_a_full_harvest` checks a skilled farmer starting
+empty, harvesting a full wheat crop, replanting and delivering bread. Supply the coordinated terrain
+and climate directories as `MEITOU_PLANET_MARS` and `MEITOU_PLANET_CLIMATE` to include terrain,
+tree collision and building navigation. Without them the test uses flat terrain and synthetic climate.
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.

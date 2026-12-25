@@ -597,7 +597,7 @@ public sealed unsafe partial class ShadowPass
     /// <summary>
     /// Every cascade drawn again, none kept waiting: a new array holds nothing, and a stored cascade of another layout covers other depths.
     /// </summary>
-    void ForgetCascades()
+    internal void ForgetCascades()
     {
         _meitouValid = false;
         Array.Clear(_stored);
@@ -749,6 +749,50 @@ public sealed unsafe partial class ShadowPass
     double SearchRadius(ShadowCascade c) => Math.Max(MaxPenumbra, FilterTexels * 1.5 * c.Texel);
 
     /// <summary>
+    /// Projected terrain the last shadow sweep used. Its sample spacing is identical to the global coarse map.
+    /// </summary>
+    HeightWindow? _shadowWindow;
+
+    /// <summary>
+    /// Lower corner of the active shadow grid in display space.
+    /// </summary>
+    Vector2 _shadowOrigin = new(-WorldLayout.HalfWorldSize);
+
+    /// <summary>
+    /// Follow the same neighbouring ridges the terrain draws. Keep the existing GPU map dimensions and sweep spacing across chart changes.
+    /// </summary>
+    internal void SetTerrain(ushort[] heights, int size, HeightWindow? window)
+    {
+        if (window is null)
+        {
+            SetTerrain(heights, size);
+            return;
+        }
+
+        if (ReferenceEquals(window, _shadowWindow)) return;
+
+        var projected = ShadowGrid(window, size, out var origin);
+        SetTerrain(projected, size);
+        _shadowWindow = window;
+        _shadowOrigin = origin;
+    }
+
+    /// <summary>
+    /// Pad the bounded view with sea floor. The receiver and sweep use the original coarse spacing, with no resampling at the seam.
+    /// </summary>
+    internal static ushort[] ShadowGrid(HeightWindow window, int size, out Vector2 origin)
+    {
+        var raw = new ushort[size * size];
+        int left = (size - window.Columns) / 2, top = (size - window.Rows) / 2;
+        var (x, z) = window.WorldOf(-left, -top);
+        origin = new((float)x, (float)z);
+        for (int j = 0; j < window.Rows; j++)
+            Array.Copy(window.Raw, j * window.Columns, raw, (j + top) * size + left, window.Columns);
+
+        return raw;
+    }
+
+    /// <summary>
     /// The whole-world height grid (WorldScene.Coarse, or the terrain renderer's once a terrain patch replaced it) for the terrain shadow beyond the
     /// range; uploaded when first needed, and again when another grid is set.
     /// </summary>
@@ -756,6 +800,8 @@ public sealed unsafe partial class ShadowPass
     {
         if (ReferenceEquals(heights, _coarse)) return;
 
+        _shadowOrigin = new(-WorldLayout.HalfWorldSize);
+        _shadowWindow = null;
         (_coarse, _coarseSize) = (heights, size);
         _terrainMap?.HeightsChanged(heights);
     }
@@ -851,12 +897,11 @@ public sealed unsafe partial class ShadowPass
         float noise = Temporal ? _meitouFrame % 64 * 5.588238f : 0;
         Put(ms, p, new Vector4(noise, range, range * 0.85f, range * 0.55f));
         bool terrain = _terrainMap?.Sampled is not null;
-        float half = WorldLayout.HalfWorldSize;
         if (_terrainMap is { } map)
         {
             float horizontal = MathF.Sqrt(toSun.X * toSun.X + toSun.Z * toSun.Z);
             float cosElevation = Math.Max(horizontal, 0.05f);
-            Put(ms, p + 4, new Vector4(-half, -half, 1 / map.Spacing, terrain ? 1 : 0));
+            Put(ms, p + 4, new Vector4(_shadowOrigin, 1 / map.Spacing, terrain ? 1 : 0));
 
             // The penumbra's height across: occluder distance × the sun's angular radius over the cosine of its height.
             Put(ms, p + 8, new Vector4(map.Size, 20, 6, sunTan / cosElevation));

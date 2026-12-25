@@ -392,7 +392,49 @@ sealed class WorldObjects : IDisposable
     internal bool IsFixed(ZoneCoordinate zone, string key) => _buildingsByZone.GetValueOrDefault(zone)?.Any(b => b.Key == key) == true;
 
     /// <summary>
-    /// Only player placements are available outside the chart containing the original level files.
+    /// Authored buildings near a visible +Y boundary. Each worker sees a complete immutable chart index.
+    /// </summary>
+    volatile IReadOnlyDictionary<ZoneCoordinate, BuildingPlacement[]> _across = new Dictionary<ZoneCoordinate, BuildingPlacement[]>();
+
+    /// <summary>
+    /// Retain the source key and state zone for doors and layouts. Resolve the absolute height on the source grid before projection.
+    /// </summary>
+    internal IEnumerable<ZoneCoordinate> ProjectLevel(PlanetFace view)
+    {
+        var projected = new List<BuildingPlacement>();
+        if (view != PlanetFace.PositiveY && _heights?.Value is { } map)
+        {
+            foreach (var (zone, placements) in _buildingsByZone)
+            {
+                var (x, z) = WorldLayout.ZoneOrigin(zone);
+                const int inner = WorldLayout.HalfWorldSize - Host.PlanetDisplay.Reach - WorldLayout.ZoneSize;
+                if (Math.Max(Math.Abs(x), Math.Abs(z)) < inner) continue;
+
+                foreach (var site in placements)
+                {
+                    var p = site.Position;
+                    if (Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) > WorldLayout.HalfWorldSize) continue;
+                    var owner = new SurfacePosition(PlanetFace.PositiveY, p.X, p.Z);
+                    if (!PlanetSurface.TryView(view, owner, Host.PlanetDisplay.Reach, out var at, out double angle)) continue;
+
+                    float height = site.WorldY ?? map.HeightAt(p.X, p.Z) + p.Y;
+                    projected.Add(site with
+                    {
+                        Key = site.Key, StateZone = site.StateZone ?? site.Zone, Zone = WorldLayout.ZoneOf(at.X, at.Z),
+                        Position = new((float)at.X, height, (float)at.Z), WorldY = height,
+                        Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)angle) * site.Rotation
+                    });
+                }
+            }
+        }
+
+        _across = projected.GroupBy(b => b.Zone)
+            .ToDictionary(group => group.Key, group => group.ToArray());
+        return _across.Keys;
+    }
+
+    /// <summary>
+    /// Suppress the original level at unrelated coordinates on another chart.
     /// </summary>
     internal volatile bool RuntimeOnly;
 
@@ -401,9 +443,7 @@ sealed class WorldObjects : IDisposable
     /// </summary>
     IEnumerable<BuildingPlacement> FixedIn(ZoneCoordinate zone)
     {
-        if (RuntimeOnly) return [];
-
-        var list = _buildingsByZone.GetValueOrDefault(zone);
+        IReadOnlyList<BuildingPlacement>? list = RuntimeOnly ? _across.GetValueOrDefault(zone) : _buildingsByZone.GetValueOrDefault(zone);
         if (list is null) return [];
         var gone = _cleared;
         return gone.Count == 0 ? list : list.Where(b => !gone.Contains(b.Key));
@@ -599,7 +639,8 @@ sealed class WorldObjects : IDisposable
     /// </summary>
     public ZoneObjects BuildZone(ZoneCoordinate zone)
     {
-        if (RuntimeOnly) return Lay(zone, RuntimeIn(zone), withFeatures: false);
+        if (RuntimeOnly || !zone.IsInsideGrid)
+            return Lay(zone, BuildingPlacements.Overlay(FixedIn(zone), RuntimeIn(zone)), withFeatures: false);
 
         if (_staged is not null) return _staged.GetValueOrDefault(zone) ?? new() { Zone = zone };
         return Lay(zone, BuildingPlacements.Overlay(FixedIn(zone), RuntimeIn(zone)), withFeatures: true);

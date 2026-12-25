@@ -12,6 +12,10 @@ using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Factions;
+using Meitou.Game.Host;
+using Meitou.Game.Rendering.Terrain;
+using Meitou.Simulation.Navigation;
+using Meitou.Simulation.Planet;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Population;
@@ -309,19 +313,28 @@ public class ProductionTests
         /// </summary>
         public CharacterId Add(int site, Vector3 offset, StatsEnumerated stat, float level, params (string Item, int Count)[] carried)
         {
+            var building = World.Buildings.Find(Sites[site])!;
+            var p = building.Position + new Vector3(0, 0, 10) + offset;
+            return Spawn(new(building.Face, p.X, p.Z, p.Y), "worker" + site, stat, level, carried);
+        }
+
+        /// <summary>
+        /// Create a worker before founding a settlement or beside an existing workplace.
+        /// </summary>
+        public CharacterId Spawn(SurfacePosition at, string name, StatsEnumerated stat, float level, params (string Item, int Count)[] carried)
+        {
             var inventory = new Inventory();
             foreach (var (item, count) in carried) inventory.Add(Items.Create(item, count)!);
             var stats = new CharacterStats();
             stats[stat] = level;
-            var cold = new CharacterCold { Name = "worker" + site, Race = Human, Stats = stats, Medical = MedicalState.Create(Human, 50),
+            var cold = new CharacterCold { Name = name, Race = Human, Stats = stats, Medical = MedicalState.Create(Human, 50),
                     Inventory = inventory, IsPlayer = true, Faction = PlayerFaction };
-            var p = World.Buildings.Find(Sites[site])!.Position + new Vector3(0, 0, 10) + offset;
 
             // A character with no squad runs no chooser, so it would take no job or order (OrderStep.Runs).
             var squad = PlayerSquad();
             cold.SquadId = squad.Id;
             var hot = new CharacterHot { MaxSpeed = 40, WalkSpeed = 15, Task = (byte)CharacterTask.Idle };
-            hot.Surface = new(World.Buildings.Find(Sites[site])!.Face, p.X, p.Z, p.Y);
+            hot.Surface = at;
             var id = World.Characters.Spawn(hot, cold, 0);
             squad.Members.Add(id);
             if (squad.Leader.IsNone) squad.Leader = id;
@@ -956,6 +969,77 @@ public class ProductionTests
 
         Assert.True(stored && farm.Inputs[0].Count > 0, $"tank {tank.Items.Count}, farm {farm.Inputs[0].Count}");
         Assert.Equal((1, 0), (rig.Count(farmer, Crop), tank.Items.Count(i => i.Record == Crop)));
+    }
+
+    /// <summary>
+    /// A single worker on +X must water, harvest, mill, bake and store bread without another order or an initial stock of ingredients.
+    /// </summary>
+    [Fact, Slow]
+    public async Task Mars_outpost_jobs_deliver_bread_after_a_full_harvest()
+    {
+        var db = InstallData.BaseGame;
+        Assert.SkipWhen(db is null, "Kenshi install not found.");
+        using var map = FlatMap(300);
+        using var files = new World.MarsLandscapeTests();
+        var items = new ItemFactory(db!, Constants);
+        var construction = new ConstructionSystem(db!, Constants, BodyOptions.Default, items, [], "", new ConstructionSettings());
+        var climate = Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE");
+        var root = Environment.GetEnvironmentVariable("MEITOU_PLANET_MARS");
+        using var charts = new PlanetChartFiles(map, Directory.Exists(climate) ? root ?? "" : "");
+        var terrain = charts.Coordinated ? new PlanetTerrain(charts.Source) { AuthoredCoasts = true } : new PlanetTerrain(map);
+        using var nav = charts.Coordinated ? new NavSystem(InstallData.Install!, db!, new(), (_, _) => 300) : null;
+        using var rig = new Rig(db!, Constants, [], terrain: terrain, extra: [construction]);
+        var world = rig.World;
+        if (nav is not null)
+        {
+            world.Planet!.Landscapes = charts.Landscapes(db, climate);
+            world.Planet.Navigation.AttachKenshi(nav, false);
+            world.Planet.Navigation.Canopy = nav.CreateCanopy(null, world.Planet.Landscapes);
+        }
+        else
+        {
+            var land = new MarsLandscape("", files.TestClimate(170), db!);
+            world.Planet!.Landscapes = new Dictionary<PlanetFace, MarsLandscape> { [land.Face] = land };
+        }
+
+        var farmer = rig.Spawn(MarsOutpost.Centre, "farmer", StatsEnumerated.Farming, 90);
+        MarsOutpost.Found(world, [farmer]);
+        world.RunTick();
+        if (nav is not null) await WaitForTerrace(world);
+
+        RunBakery(world);
+    }
+
+    /// <summary>
+    /// Wait for the asynchronous building polygons before advancing the crop clock on the coordinated atlas.
+    /// </summary>
+    static async Task WaitForTerrace(SimWorld world)
+    {
+        var walk = world.Planet!.Navigation.Mesh(MarsOutpost.Centre)!.Walk;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        while (walk.AwaitsMesh((float)MarsOutpost.Centre.X, (float)MarsOutpost.Centre.Z))
+        {
+            await Task.Delay(20, timeout.Token);
+            world.RunTick();
+        }
+    }
+
+    /// <summary>
+    /// A full planting rolls once per wheat plant. A dry crop dying also resets the planting counter but cannot fill the basket.
+    /// </summary>
+    static void RunBakery(SimWorld world)
+    {
+        Machine Find(string record) => world.Machines.Find(world.Buildings.All.Single(b => b.Record == record).Id)!;
+        var wheat = Find("40548-small_changes_otto.mod").Farm!;
+        var basket = Find("868-gamedata.base").Storage!;
+        bool Stored() => basket.Items.Any(i => i.Record == "1946-gamedata.base");
+        int planted = wheat.Plantings;
+        for (int tick = 0; tick < 220000 && (!Stored() || wheat.Plantings == planted); tick++) world.RunTick();
+
+        Assert.True(Stored(), $"growth {wheat.Growth} harvested {wheat.Harvested} rolls {wheat.Rolls} planting {wheat.Plantings}");
+        Assert.True(wheat.Rolls >= wheat.Plants.Length);
+        Assert.True(wheat.Plantings > planted);
     }
 
     // ------------------------------------------------------------------ storage priorities

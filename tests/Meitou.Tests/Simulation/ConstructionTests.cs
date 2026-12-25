@@ -238,7 +238,11 @@ public class ConstructionTests
 
         Assert.Equal(land.Face, world.Characters.Previous[lead.Slot].Surface.Face);
         var town = Assert.Single(world.Buildings.Towns);
-        Assert.Equal(9, world.Buildings.Count);
+        Assert.Equal(16, world.Buildings.Count);
+        var wallLinks = Meitou.Game.Building.WallLine.Links(world.Buildings.All.Select(b => (construction.Data(b.Record)!, b.Position, b.Rotation)));
+        Assert.Equal(3, wallLinks.Count);
+        Assert.Equal(1, wallLinks[1].JoinsAtStart);
+        Assert.Equal(1, wallLinks[1].JoinsAtEnd);
         var restored = new HashSet<string>();
         foreach (var site in world.Buildings.All)
         {

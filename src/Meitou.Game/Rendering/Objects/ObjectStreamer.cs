@@ -445,11 +445,11 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     }
 
     /// <summary>
-    /// Adds a zone inside the grid to the zones laid out within range (a runtime building's zone may have had no placements).
+    /// Adds a zone (including a projected neighbour) to the zones laid out within range (a runtime building's zone may have had no placements).
     /// </summary>
     void EnsurePopulated(ZoneCoordinate zone)
     {
-        if (!zone.IsInsideGrid || _populated.Any(p => p.Coordinate == zone)) return;
+        if (_populated.Any(p => p.Coordinate == zone)) return;
         var (x, z) = WorldLayout.ZoneOrigin(zone);
         _populated.Add((zone, x, z));
     }
@@ -468,8 +468,9 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     /// <summary>
     /// Forget all resident or pending layouts before switching between level data and player placements alone.
     /// </summary>
-    internal void ChangeChart()
+    internal void ChangeChart(IEnumerable<ZoneCoordinate> projected)
     {
+        foreach (var zone in projected) EnsurePopulated(zone);
         var zones = _zones.Keys.Concat(_jobs.Keys).Concat(_runtimeJobs.Select(job => job.Zone)).Distinct().ToArray();
         Reload(zones);
     }

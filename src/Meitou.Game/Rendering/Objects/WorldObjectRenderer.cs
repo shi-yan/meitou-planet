@@ -413,12 +413,10 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// <summary>
     /// Keep normal building rendering active on every chart while streaming the original settlements only on Kenshi.
     /// </summary>
-    internal void ShowLevel(bool home)
+    internal void ShowLevel(PlanetFace face)
     {
-        if (_objects.RuntimeOnly == !home) return;
-
-        _objects.RuntimeOnly = !home;
-        _streamer.ChangeChart();
+        _objects.RuntimeOnly = face != PlanetFace.PositiveY;
+        _streamer.ChangeChart(_objects.ProjectLevel(face));
     }
 
     /// <summary>

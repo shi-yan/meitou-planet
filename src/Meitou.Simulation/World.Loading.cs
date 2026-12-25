@@ -11,7 +11,12 @@ public sealed partial class World
     /// <summary>
     /// Prepares nearby population at a frame boundary and publishes it without running AI, movement, combat or game time.
     /// </summary>
-    public bool PreparePopulation(Vector3 cameraFocus)
+    public bool PreparePopulation(Vector3 cameraFocus) => PreparePopulation(cameraFocus, Data.World.PlanetFace.PositiveY);
+
+    /// <summary>
+    /// A camera on Mars cannot activate an original town at matching coordinates. Players on the home chart still request their own zones.
+    /// </summary>
+    internal bool PreparePopulation(Vector3 cameraFocus, Data.World.PlanetFace face)
     {
         if (Characters.Phase != TablePhase.Outside)
             throw new InvalidOperationException("population loading requires a tick boundary");
@@ -28,7 +33,7 @@ public sealed partial class World
         Characters.Phase = TablePhase.SlowWorld;
         try
         {
-            ready = population.PrepareLoading(this, cameraFocus);
+            ready = population.PrepareLoading(this, Planet is null || face == Data.World.PlanetFace.PositiveY ? cameraFocus : null);
         }
         finally
         {
@@ -57,7 +62,9 @@ public sealed partial class World
             throw new InvalidOperationException("the loading pause requires a tick boundary");
 
         var population = _systems.OfType<PopulationSystem>().FirstOrDefault();
-        if (population is null || (Commands.LastDue<FocusCommand>(Tick)?.Position ?? population.Focus) is not { } focus) return (false, false);
+        var pending = Commands.LastDue<FocusCommand>(Tick);
+        if (Planet is not null && pending is { Face: not Data.World.PlanetFace.PositiveY }) return (false, false);
+        if (population is null || (pending?.Position ?? population.Focus) is not { } focus) return (false, false);
 
         held = LoadingPause.Step(this, population, focus, held, paused);
         return (held, population.CameraLoading);

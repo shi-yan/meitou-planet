@@ -38,7 +38,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     internal void IndexPrevious()
     {
-        var previous = host.Session.PreviousSnapshot;
+        var previous = host.Session is WorldSession local ? local.DrawSnapshot(previous: true) : host.Session.PreviousSnapshot;
         if (ReferenceEquals(IndexedFor, previous)) return;
         PreviousById.Clear();
         foreach (var c in previous.Characters) PreviousById[c.Id] = c;
@@ -428,7 +428,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     internal void FillWorldDrawList(CharacterDrawList list)
     {
-        var current = host.Session.CurrentSnapshot;
+        var current = host.Session is WorldSession local ? local.DrawSnapshot(previous: false) : host.Session.CurrentSnapshot;
         IndexPrevious();
         float alpha = host.Session.SimulationAlpha;
         GatherPortraitKeys(host.ActiveCharacters);
@@ -566,7 +566,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     void FillDrawListCore(CharacterDrawList list)
     {
-        var current = host.Session.CurrentSnapshot;
+        var current = host.Session is WorldSession local ? local.DrawSnapshot(previous: false) : host.Session.CurrentSnapshot;
         IndexPrevious();
         float alpha = host.Session.SimulationAlpha;
         // The character editor is a scene of its own (CharacterEditorHost): only the character being edited is posed and drawn.

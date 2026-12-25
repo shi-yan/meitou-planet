@@ -23,7 +23,7 @@ public sealed partial class PopulationSystem
     /// <summary>
     /// Queues nearby population and applies completed builds during loading, without moving squads or advancing their timers.
     /// </summary>
-    internal bool PrepareLoading(World world, Vector3 cameraFocus)
+    internal bool PrepareLoading(World world, Vector3? cameraFocus)
     {
         _preparingLoad = true;
         try
@@ -39,7 +39,7 @@ public sealed partial class PopulationSystem
     /// <summary>
     /// One step of <see cref="PrepareLoading"/>: whether the nearby population is all in.
     /// </summary>
-    bool PrepareLoadingStep(World world, Vector3 cameraFocus)
+    bool PrepareLoadingStep(World world, Vector3? cameraFocus)
     {
         _focus = cameraFocus;
         world.Uniques.SeedPrisoners(_data.Db);

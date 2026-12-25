@@ -69,11 +69,13 @@ sealed class CameraSync(GameHost host)
 
         if (host.Gpu?.Streamer is { } streamer)
         {
+            // The cached shadow boxes and mover histories refer to the previous chart, even for a stationary sun.
+            host.Gpu.Shadow?.ForgetCascades();
             streamer.ViewFace = local.ViewFace;
             streamer.LightFrame = local.LightFrame;
-            bool home = local.ViewFace == PlanetFace.PositiveY;
-            host.ActiveObjects?.ShowLevel(home);
-            host.Gpu.Foliage?.ChangeLandscape(streamer);
+            host.ActiveObjects?.ShowLevel(local.ViewFace);
+            var target = local.Camera.Current.Target;
+            host.Gpu.Foliage?.ChangeLandscape(streamer, new(target.X, target.Z));
         }
 
         ResetFocusSent();
