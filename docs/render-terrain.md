@@ -13,10 +13,22 @@ coarse grid outside the detail window. Moving inland removes the extra quadtree 
 
 **Observed** in [PlanetWindows](../src/Meitou.Game/Rendering/Terrain/PlanetWindows.cs) and the Vulkan client.
 The 1537² fine grid covers six zones across at native spacing or twelve at reduced detail. Near edges a
-1025² grid at 144 units per sample covers 32 zones across. Both grids share the view chart's axes.
+1537² grid at 144 units per sample covers 48 zones across to include oblique views. Both grids share the view chart's axes.
 Terrain, reflections, shadow cascades and water use the same height textures. The far shadow sweep
 uses the projected coarse grid padded to its existing texture size. A chart change invalidates cached cascades and movers. A single speculative read prepares the nearest edge within one zone.
 An unprepared crossing can wait for the destination upload before drawing in the new frame.
+
+**Observed** in [PlanetHorizon](../src/Meitou.Game/Rendering/Terrain/PlanetHorizon.cs) and TerrainShaders.
+The camera turns between tangent frames at a crossing. The chart grids have different skew, so
+sampling them at the same camera-relative offset can move distant ridges. Within eight zones of
+an edge, terrain patches gradually switch to sampling along the camera target's tangent plane.
+The first half zone around the target keeps gameplay coordinates. The next half blends in the projection.
+Colour, reflection and cascade passes share the target and allow the full height range on projected patches.
+At the edge the outer terrain slopes to seabed from 12 to 16 zones out, keeping the visible radius
+independent of where a ray reaches the end of either grid. Projected ground blends toward height tint
+lit by its displayed slope, sun and sky, avoiding a switch between chart shadow and material maps.
+Foliage meshes keep their chart coordinates.
+Their draw ranges shorten over the preceding inland zone to keep them on unprojected ground.
 
 **Observed** in [PlanetFoliage](../src/Meitou.Game/Rendering/Foliage/PlanetFoliage.cs) and TerrainShaders.
 Complete neighbouring zones inside the fine blend band project source trees and grass coverage.

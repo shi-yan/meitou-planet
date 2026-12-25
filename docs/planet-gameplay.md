@@ -41,7 +41,6 @@ The flat terrain case checks both directions and the separation of the two crew 
 beside the pilot and load one supplied building material into the hold. Following the route above without
 teleports, all 538 scout samples through landing retained both crew, the cargo stack and 300 HP.
 At Z 65431 the scout crossed onto +X. The pilot stayed in focus through 125 consecutive ticks.
-Distant land appeared abruptly when the camera switched charts.
 
 **Observed** in the same session. Unload the material after landing and disembark. Order the pilot
 toward (−80084, 57089) and place a torch post (`5437-new_furniture_otto.mod`) at (−80074, 57092).
@@ -70,9 +69,16 @@ Z 57024 on +Y, board two crew and transfer one building material to the hold. Fl
 (−79884, 57024) and then back toward +Y (142670, 57024). At Z 59560 the scout and pilot stayed
 in view across both 100-frame samples at one tick per frame. With [coastal lighting](render-water.md#planetary-crossings),
 the mean grayscale level of consecutive frames across the switch differed by 0.2/255 in both directions
-at 320×180. Distant silhouettes still appear abruptly on return. The loaded scout also reached
+at 320×180. The loaded scout also reached
 +Y (147370, 147370) and crossed
 near the corner toward +X (−146975, 147350) at automatic ocean cruise height.
+
+**Observed** in a staged single-crop Vulkan flight at Z 65430. With the pilot in focus, the
+[projected shoreline](render-terrain.md#planetary-gameplay-window) stayed in place on both crossings.
+At 1280×720 the mean absolute grayscale change across the switch in the left coast area
+(112×148 at 0,80) was 0.76/255 outbound and 4.29/255 looking toward land on return.
+Fine cliff shading still shifted on return. Each direction covered 75 consecutive ticks with two crew,
+one cargo stack and 300 HP.
 
 ## Remaining demo checks
 

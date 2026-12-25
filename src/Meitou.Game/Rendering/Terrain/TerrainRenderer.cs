@@ -375,6 +375,11 @@ public sealed unsafe class TerrainRenderer : IDisposable
     bool _planetary;
 
     /// <summary>
+    /// One tangent plane for the main view, reflected terrain and shadow casters.
+    /// </summary>
+    internal PlanetHorizon Horizon { get; set; }
+
+    /// <summary>
     /// The drawn fine window's heights.
     /// </summary>
     TerrainTexture _fineTexture;
@@ -1088,10 +1093,14 @@ public sealed unsafe class TerrainRenderer : IDisposable
         _current = secondary ? _spare : _quadtree;
         _current.SetRanges(options.TerrainLod);
         _frame = new Frame(viewProjection, eye, options, light, relative);
-        var fog = FogCull;
-        _current.Select(eye, _bounds,
-            (min, max) => max.Y >= cullBelow && WorldCamera.Intersects(frustum, min, max) &&
-            (fog is null || !fog.Hidden(min, max, FogVolumes.CullKind.Terrain)), _nodes);
+        bool Visible(Vector3 min, Vector3 max)
+        {
+            Horizon.Expand(ref min, ref max);
+            return max.Y >= cullBelow && WorldCamera.Intersects(frustum, min, max)
+                && (FogCull is null || !FogCull.Hidden(min, max, FogVolumes.CullKind.Terrain));
+        }
+
+        _current.Select(eye, _bounds, Visible, _nodes);
 
         if (defer && !secondary)
         {
@@ -1405,7 +1414,11 @@ public sealed unsafe class TerrainRenderer : IDisposable
         _quadtree.FloorLevel = ShadowLod.TerrainFloorLevel(coarseTexel, _quadtree.Spacing(0), TerrainLod.Roughness, _quadtree.LevelCount);
         try
         {
-            _quadtree.Select(eye, _bounds, (min, max) => WorldCamera.Intersects(frustum, min, max), _nodes);
+            _quadtree.Select(eye, _bounds, (min, max) =>
+            {
+                Horizon.Expand(ref min, ref max);
+                return WorldCamera.Intersects(frustum, min, max);
+            }, _nodes);
         }
         finally
         {
@@ -2127,6 +2140,8 @@ public sealed unsafe class TerrainRenderer : IDisposable
     void PrepareConstants(bool material, bool patches)
     {
         var c = HeightConstants();
+        if (patches) (c.HorizonPivot, c.HorizonX, c.HorizonZ) = (Horizon.Pivot, Horizon.X, Horizon.Z);
+
         if (material) ApplyMaterial(ref c, patches);
         if (material && patches) Trails?.Apply(ref c);
         if (patches && ResolveInputs is { } inputs

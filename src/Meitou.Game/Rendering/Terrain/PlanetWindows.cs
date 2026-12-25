@@ -120,19 +120,20 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     }
 
     /// <summary>
-    /// Project the distant landscape as well as the detailed ground. The outer grid spans 32 zones across at the normal coarse spacing.
+    /// Project the distant landscape as well as the detailed ground. The tangent plane can reach beyond the 16-zone half-width on oblique rays.
     /// At most two neighbours contribute to the view, each downsampled once instead of opening hundreds of source tiles per window.
     /// </summary>
     HeightWindow? Surroundings(PlanetFace face, HeightWindow fine)
     {
         const int stride = WorldFrame.CoarseStep;
-        const int cells = (WorldLayout.HeightmapSize - 1) / (2 * stride);
+        const int faceCells = (WorldLayout.HeightmapSize - 1) / stride;
+        const int cells = 3 * faceCells / 4;
         const int side = cells + 1;
         var (x, z) = fine.WorldOf(fine.Columns / 2, fine.Rows / 2);
         var eye = new Vector3((float)x, 0, (float)z);
         var (column, row) = Origin(eye, cells, stride);
-        int span = cells * stride;
-        if (column >= 0 && row >= 0 && column <= span && row <= span) return null;
+        const int lastOrigin = (faceCells - cells) * stride;
+        if (column >= 0 && row >= 0 && column <= lastOrigin && row <= lastOrigin) return null;
 
         var revision = home.Edits?.Current;
         if (_horizon.Face == face && _horizon.Grid is { } grid && ReferenceEquals(_horizon.Revision, revision)
@@ -147,7 +148,7 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
         {
             if (sources.TryGetValue(zone.Face, out var known)) return known;
 
-            const int extent = 2 * cells + 1;
+            const int extent = faceCells + 1;
             return sources[zone.Face] = _atlas.Source(zone.Face)?.ReadWindow(0, 0, extent, extent, stride);
         }
 

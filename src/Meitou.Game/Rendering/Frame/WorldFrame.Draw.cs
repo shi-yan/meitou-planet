@@ -502,6 +502,7 @@ static partial class WorldFrame
         gpu.Sky.SetFlightHeight(eye.Y - groundUnderEye);
 
         gpu.Streamer?.Update(eye);
+        gpu.Terrain.Horizon = gpu.Streamer?.DrawnWindow.Surroundings is null ? default : PlanetHorizon.At(camera.Target);
 
         // The far terrain shadow follows the whole-world heights a terrain patch replaced.
         gpu.Shadow?.SetTerrain(gpu.Terrain.Coarse, gpu.Terrain.CoarseSize, gpu.Streamer?.DrawnWindow.Surroundings);
@@ -538,6 +539,7 @@ static partial class WorldFrame
     {
         if (f.Gpu.Foliage is not { } foliage) return;
         foliage.LodPixelsPerRadian = f.Render.TerrainPixelScale;   // the generated mesh levels measure their deviation in rendered pixels
+        foliage.PlanetView = (f.Gpu.Terrain.Horizon, f.Eye);
         foliage.GroundUnderEye = f.GroundUnderEye;
         foliage.Update(f.Eye);
     }

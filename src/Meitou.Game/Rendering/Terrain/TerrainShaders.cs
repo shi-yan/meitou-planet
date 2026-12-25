@@ -148,10 +148,64 @@ static partial class TerrainShaders
         """;
 
     /// <summary>
+    /// Invert the tangent-plane projection only on distant vertices. The output is an address in the existing extended chart height grid.
+    /// </summary>
+    static readonly string HorizonProjection = $$"""
+
+        vec2 horizonAddress(vec2 p)
+        {
+            vec4 pivot = terrain.horizonPivot;
+            if (pivot.z == 0.0) return p;
+            vec2 delta = p - pivot.xy;
+            float d = length(delta);
+            if (d <= pivot.w) return p;
+
+            vec4 x = terrain.horizonX, z = terrain.horizonZ;
+            const float radius = {{((float)Meitou.Data.World.PlanetSurface.Radius).ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+            vec3 ray = vec3(x.w, 1.0, z.w) + (delta.x * x.xyz + delta.y * z.xyz) / radius;
+            vec2 chart = atan(ray.xz / max(ray.y, 0.0001)) * radius;
+            return mix(p, chart, pivot.z * smoothstep(pivot.w, 2.0 * pivot.w, d));
+        }
+
+        """;
+
+    /// <summary>
+    /// Both patch stages morph in display coordinates and read heights at the corresponding chart coordinates.
+    /// </summary>
+    static readonly string PatchGrid = HorizonProjection + """
+        vec3 patchPoint(vec2 grid, vec4 node, vec2 morph, vec3 eye, out vec2 source)
+        {
+            vec2 p = node.xy + grid * (node.z / node.w);
+            source = horizonAddress(p);
+            float h = terrainHeight(source);
+            float d = distance(vec3(p.x, h, p.y), eye);
+            float k = morph.x >= 1e30 ? 0.0 : clamp((d - morph.x) / (morph.y - morph.x), 0.0, 1.0);
+            vec2 off = mod(grid, 2.0);
+            if (k > 0.0 && (off.x != 0.0 || off.y != 0.0))
+            {
+                p = node.xy + (grid - off * k) * (node.z / node.w);
+                source = horizonAddress(p);
+                h = terrainHeight(source);
+            }
+            // Oblique rays can leave the coarse grid at different distances in the two charts. End both on the same seabed circle
+            // before a clamped edge texel stretches into a false ridge. The outer eight zones supply the projection margin.
+            vec4 pivot = terrain.horizonPivot;
+            if (pivot.z > 0.0)
+            {
+                float zone = 2.0 * pivot.w;
+                h *= 1.0 - pivot.z * smoothstep(12.0 * zone, 16.0 * zone, length(p - pivot.xy));
+            }
+
+            return vec3(p.x, h, p.y);
+        }
+
+        """;
+
+    /// <summary>
     /// CDLOD patch: a grid of <c>cells</c>² quads placed over one quadtree node; vertices slide onto the next coarser grid with distance
     /// (TerrainQuadtree), heights come from <see cref="HeightFunctions"/>.
     /// </summary>
-    public const string PatchVertex = "#version 330 core\n" + HeightFunctions + """
+    public static readonly string PatchVertex = "#version 330 core\n" + HeightFunctions + PatchGrid + """
 
         layout(location = 0) in vec2 aGrid;   // integer grid coordinates 0..cells
         uniform mat4 uViewProjection;
@@ -164,18 +218,10 @@ static partial class TerrainShaders
         void main()
         {
             vCliffBlend = vec2(0.5);
-            vec2 p = uNode.xy + aGrid * (uNode.z / uNode.w);
-            float h = terrainHeight(p);
-            float d = distance(vec3(p.x, h, p.y), uEye);
-            float k = uMorph.x >= 1e30 ? 0.0 : clamp((d - uMorph.x) / (uMorph.y - uMorph.x), 0.0, 1.0);
-            vec2 off = mod(aGrid, 2.0);
-            if (k > 0.0 && (off.x != 0.0 || off.y != 0.0))
-            {
-                p = uNode.xy + (aGrid - off * k) * (uNode.z / uNode.w);
-                h = terrainHeight(p);
-            }
-            vWorld = vec3(p.x, h, p.y);
-            vNormal = vWorld;   // patches: the undisplaced point (the material's coordinates, as the tessellated twin's); the normal comes from the height field
+            vec2 source;
+            vec3 point = patchPoint(aGrid, uNode, uMorph, uEye, source);
+            vWorld = point;
+            vNormal = vec3(source.x, point.y, source.y);   // the material and height normal follow the sampled terrain
             gl_Position = uViewProjection * vec4(vWorld, 1.0);
         }
         """;
@@ -465,7 +511,7 @@ static partial class TerrainShaders
     /// <see cref="PatchVertex"/> for the tessellated patches: the same morphed grid point, to the control stage (no clip position), plus a steep
     /// mountain factor (<c>vcMountain</c>) so steep walls tessellate independently of flat ground.
     /// </summary>
-    public const string PatchVertexTess = "#version 330 core\n" + HeightFunctions + ReliefFunctions + SeamFunctions + """
+    public static readonly string PatchVertexTess = "#version 330 core\n" + HeightFunctions + PatchGrid + ReliefFunctions + SeamFunctions + """
 
         layout(location = 0) in vec2 aGrid;
         uniform vec4 uNode;
@@ -475,17 +521,9 @@ static partial class TerrainShaders
         layout(location = 2) out float vcMountain;   // steep cliffside factor (0 on flat terrain, 1 on steep faces)
         void main()
         {
-            vec2 p = uNode.xy + aGrid * (uNode.z / uNode.w);
-            float h = terrainHeight(p);
-            float d = distance(vec3(p.x, h, p.y), uEye);
-            float k = uMorph.x >= 1e30 ? 0.0 : clamp((d - uMorph.x) / (uMorph.y - uMorph.x), 0.0, 1.0);
-            vec2 off = mod(aGrid, 2.0);
-            if (k > 0.0 && (off.x != 0.0 || off.y != 0.0))
-            {
-                p = uNode.xy + (aGrid - off * k) * (uNode.z / uNode.w);
-                h = terrainHeight(p);
-            }
-            vcWorld = vec3(p.x, h, p.y);
+            vec2 source;
+            vec3 point = patchPoint(aGrid, uNode, uMorph, uEye, source);
+            vcWorld = point;
             float ground, cliff, cliffCover = 0.0, absorb;
             vec3 n;
             bool ranRelief = false;
@@ -630,7 +668,8 @@ static partial class TerrainShaders
     /// plain patch's edge), moved by the ground's height near the eye and by steep cliffside relief out to <c>uCliffDisplace.y</c>. Its outputs are
     /// the patch vertex stage's, so the terrain's fragment stage is unchanged.
     /// </summary>
-    public const string PatchEvaluation = "#version 330 core\n" + HeightFunctions + PuddleHollowFunctions + AtmosphereShaders.WetNoiseFunctions + ReliefFunctions + TrailFunctions + SeamFunctions + """
+    public static readonly string PatchEvaluation = "#version 330 core\n" + HeightFunctions + HorizonProjection + PuddleHollowFunctions
+        + AtmosphereShaders.WetNoiseFunctions + ReliefFunctions + TrailFunctions + SeamFunctions + """
 
         layout(triangles, fractional_odd_spacing, ccw) in;
         layout(location = 0) in vec3 teWorld[32];   // gl_MaxPatchVertices, written out: InterfaceLocations sizes every array it reads
@@ -719,7 +758,8 @@ static partial class TerrainShaders
             }
             // The ridge refinement: the new point on the terrain, not on the flat triangle (an unsplit edge keeps its ends: the neighbours meet there).
             if (mtnActive && uCliffExtra.x > 0.0 && mW > 0.0) p.y = mix(p.y, terrainHeight(p.xz), mW);
-            vNormal = p;   // the undisplaced point: the material's coordinates are read there, so the texture stays on the moved surface (Fragment's texWorld)
+            vNormal = p;   // undisplaced material point, before relief moves the surface
+            vNormal.xz = horizonAddress(p.xz);
             float d = distance(p, uEye), fade = 1.0 - smoothstep(0.6 * uDisplaceEnd, uDisplaceEnd, d);
             bool didGround = false;
             // The mesh's spacing here (PatchControl's edge levels): the height is read no finer than it can carry.
@@ -2948,6 +2988,21 @@ static partial class TerrainShaders
                 float spec = pow(max(dot(shadingNormal, normalize(l + v)), 0.0), 8.0 + 40.0 * gloss) * gloss * 0.25;
                 colourOut = albedo.rgb * (ambient + diff * uSunColour) + spec * diff * uSunColour;
             }
+            #if defined(TERRAIN_NO_FEATURES) && !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS)
+            // Chart-local shadow and biome maps disagree across the edge. On the projected horizon use the displayed slope,
+            // the shared height palette and the same sun and sky as the water. Keep atmospheric perspective on both.
+            vec3 plane = cross(dFdx(vWorld), dFdy(vWorld));
+            vec4 pivot = terrain.horizonPivot;
+            if (pivot.z > 0.0)
+            {
+                float blend = pivot.z * smoothstep(pivot.w, 2.0 * pivot.w, length(vWorld.xz - pivot.xy));
+                vec3 up = plane * (sign(plane.y) * inversesqrt(max(dot(plane, plane), 1e-16)));
+                vec3 sky = mix(uAmbientGround, uAmbientSky, 0.5 + 0.5 * up.y);
+                vec3 tint = heightTint(vWorld.y);
+                vec3 horizon = tint * tint * (sky + max(dot(up, l), 0.0) * uSunColour);
+                colourOut = mix(colourOut, horizon, blend);
+            }
+            #endif
             if (uDebug == 3) colourOut = vec3(0.5) * (0.3 + 0.7 * diff);
             colourOut = atmoApply(colourOut, uEye, vWorld);   // aerial perspective (AtmosphereShaders)
 
@@ -3124,6 +3179,9 @@ static partial class TerrainShaders
             uint planetPaint;
             uint planetMask;
             vec4 planetSlots[6];
+            vec4 horizonPivot;
+            vec4 horizonX;
+            vec4 horizonZ;
         } terrain;
         #ifdef TERRAIN_FEEDBACK
         layout(std430, set = 2, binding = 1) buffer TerrainFeedbackBuffer
@@ -3680,6 +3738,7 @@ static partial class TerrainShaders
         f = ResolvePatch(f, "texDx = dFdxCoarse(texWorld);", "texDx = resolveWorldDx + resolveShiftDx;");
         f = ResolvePatch(f, "texDy = dFdyCoarse(texWorld);", "texDy = resolveWorldDy + resolveShiftDy;");
         f = ResolvePatch(f, "cross(dFdx(world), dFdy(world))", "cross(resolveWorldDx, resolveWorldDy)");
+        f = ResolvePatch(f, "cross(dFdx(vWorld), dFdy(vWorld))", "cross(resolveWorldDx, resolveWorldDy)");
         f = ResolvePatch(f, "vec2 w = fwidth(vWorld.xz);", "vec2 w = abs(resolveWorldDx.xz) + abs(resolveWorldDy.xz);");
         return f;
     }
@@ -3994,7 +4053,7 @@ static partial class TerrainShaders
 /// The C# side of <see cref="TerrainShaders.ConstantsBlock"/> (std140; offsets checked against the reflection by a test). GLSL bools are 32-bit (0 /
 /// 1).
 /// </summary>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 1344)]
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 1392)]
 struct TerrainConstants
 {
     /// <summary>
@@ -4409,6 +4468,18 @@ struct TerrainConstants
     /// Source and atlas origins indexed by PlanetFace.
     /// </summary>
     [System.Runtime.InteropServices.FieldOffset(1248)] public PlanetPlacements PlanetSlots;
+    /// <summary>
+    /// Camera target XZ, edge weight (zero disables projection) and unprojected detail radius.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1344)] public System.Numerics.Vector4 HorizonPivot;
+    /// <summary>
+    /// Tangent X axis and chart ray X.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1360)] public System.Numerics.Vector4 HorizonX;
+    /// <summary>
+    /// Tangent Z axis and chart ray Z.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1376)] public System.Numerics.Vector4 HorizonZ;
 }
 
 /// <summary>

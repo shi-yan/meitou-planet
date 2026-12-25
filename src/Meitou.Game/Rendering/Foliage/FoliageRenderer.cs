@@ -1769,6 +1769,11 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
+    /// Main view shared by colour, reflection and shadow draws.
+    /// </summary>
+    internal (PlanetHorizon Horizon, Vector3 Eye) PlanetView { get; set; }
+
+    /// <summary>
     /// The range a group is drawn to at the current <see cref="RangeSetting"/>, and its fade band: the game's transition is 10 units (100 for wind
     /// layers), too short to see, so a tenth of the range instead. With <see cref="MeitouRange"/> the range is the mesh's size class's (the longest
     /// class range until the mesh is decoded and its size known), or for a large mesh of a FAR layer the longer of that and the layer's; the band is
@@ -1783,6 +1788,8 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             float size = a.HasBounds ? ClassRange(a.SizeClass) : LongestClassRange;
             range = g.Far && (!a.HasBounds || a.SizeClass == FoliageSizeClass.Large) ? Math.Max(range, size) : size;
         }
+
+        range = PlanetView.Horizon.MeshRange(range, PlanetView.Eye);
         return (range, Math.Max(g.Transition, range * 0.1f));
     }
 
@@ -1932,7 +1939,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// <summary>
     /// A grass layer's range now (its data's, times the range setting and the memory guard's scale).
     /// </summary>
-    float GrassRange(FoliageGrassPatch patch) => patch.Layer.Range * GrassRangeSetting * Scale;
+    float GrassRange(FoliageGrassPatch patch) => PlanetView.Horizon.MeshRange(patch.Layer.Range * GrassRangeSetting * Scale, PlanetView.Eye);
 
     /// <summary>
     /// The original's longest "grass range" (its options slider's end, docs/formats/settings.md).
@@ -3216,7 +3223,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
                 var (full, fullBand) = RangeOf(g);
                 float range = Math.Min(full, maxRange), band = range < full ? Math.Min(fullBand,
                     range * 0.25f) : fullBand;   // maxRange: the reflection draws a shorter range
-                if (zoneDistance > range) continue;
+                if (range <= 0 || zoneDistance > range) continue;
                 if (!g.Asset.Resident)
                 {
                     Reload(g.Asset, zoneDistance);

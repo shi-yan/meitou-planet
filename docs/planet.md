@@ -4,6 +4,11 @@ See the [Zeppelin demo and full gameplay roadmap](planet-gameplay.md) for priori
 
 ## Local planetary client
 
+**Observed** in [PlanetSurface](../src/Meitou.Data/World/PlanetSurface.cs) and
+[WorldLayout](../src/Meitou.Data/World/WorldLayout.cs). At ten world units per metre the original
+29.4912 km map width spans a quarter great circle. Sea-level circumference is 117.9648 km,
+giving 4429.5 km² over six equal faces (738.25 km² each), including ocean.
+
 **Observed** in [planet.sh](../planet.sh). Run `./planet.sh` from the repository root after building Release.
 Map priority is `MEITOU_PLANET_MARS` (folder or TIFF), then the profile’s [terrain folder](../tools/MarsTerrain/README.md#planet-folder),
 then a single root `Mars-*.tif`. The profile is `MEITOU_PLANET_PROFILE`, defaulting to `Meitou-Planet` under the XDG data directory.
