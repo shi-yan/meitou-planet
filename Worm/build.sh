@@ -23,7 +23,8 @@ for lib in "$sdk"/packs/Microsoft.NETCore.App.Ref/11.*/ref/net11.0/*.dll "$bin"/
 done
 compiler=("$sdk"/sdk/11.*/Roslyn/bincore/csc.dll)
 "$sdk/dotnet" "${compiler[-1]}" -nologo -warnaserror+ "-out:$work/Gallowmaw.dll" "${refs[@]}" Worm/Gallowmaw.cs
-"$sdk/dotnet" exec --runtimeconfig "$bin/MeitouClient.runtimeconfig.json" --depsfile "$bin/MeitouClient.deps.json" "$work/Gallowmaw.dll" "${destination[@]}"
+generate=("$sdk/dotnet" exec --runtimeconfig "$bin/MeitouClient.runtimeconfig.json" --depsfile "$bin/MeitouClient.deps.json" "$work/Gallowmaw.dll")
+"${generate[@]}" "${destination[@]}"
 
 if [[ ${1:-} == --landing ]]; then
     source mods/compile-mod.sh
@@ -36,6 +37,26 @@ if [[ ${1:-} == --landing ]]; then
             cp "mods/Gallowmaw/$file" "$out/"
         fi
     done
+    if [[ ${3:-} == --wildlife ]]; then
+        stego="$(dirname "$out")/Stegodigrade"
+        mkdir "$stego"
+        "${generate[@]}" "$stego/Stegodigrade.mod" --stegodigrade
+        cp Stegodigrade/Stegodigrade.{mesh,skeleton} "$stego/"
+        "${NODE:-node}" Worm/stegodigrade.cjs "$work"
+
+        # The character shader reads gloss from diffuse alpha and normal X from normal alpha.
+        for channel in color normal; do
+            alpha=normal
+            filter=extractplanes=r
+            if [[ $channel == color ]]; then
+                alpha=roughness
+                filter=extractplanes=r,negate
+            fi
+            ffmpeg -nostdin -v error -i "$work/$channel.png" -i "$work/$alpha.png" \
+                -filter_complex "[1:v]format=rgba,$filter[a];[0:v]format=rgb24[rgb];[rgb][a]alphamerge,format=rgba" \
+                -frames:v 1 "$stego/Stegodigrade_$channel.png"
+        done
+    fi
     exit 0
 fi
 

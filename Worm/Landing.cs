@@ -19,14 +19,14 @@ public sealed class Landing : IMod
     /// <inheritdoc/>
     public void Initialize(ModContext context)
     {
-        context.AddSystem("landing", ctx => new Encounter(ctx.Find<PopulationSystem>(), ctx.Data.FactionIndex("7-Gallowmaw.mod")), SystemAnchor.End);
+        context.AddSystem("landing", ctx => new Encounter(ctx.Find<PopulationSystem>(), ctx.Data), SystemAnchor.End);
     }
 }
 
 /// <summary>
-/// Spawn once on approach, on the same chart as the landing pad. The three home ranges leave the landing and dismount corridor open.
+/// Spawn once on approach, on the same chart as the landing pad. The home ranges leave the landing and dismount corridor open.
 /// </summary>
-internal sealed class Encounter(PopulationSystem? population, int faction) : ITickSystem, IStateHashed
+internal sealed class Encounter(PopulationSystem? population, PopulationData data) : ITickSystem, IStateHashed
 {
     /// <summary>
     /// Centre of the surveyed clearing on the Mars crop.
@@ -36,20 +36,41 @@ internal sealed class Encounter(PopulationSystem? population, int faction) : ITi
     /// <summary>
     /// Non-overlapping ranges in the grassland west of the wood.
     /// </summary>
-    readonly Roamer[] _animals =
-    [
-        new(Pad + new Vector2(-275, -90), 1, 1f),
-        new(Pad + new Vector2(-40, -310), 2, 1.5f),
-        new(Pad + new Vector2(-275, -325), 3, 0.25f)
-    ];
+    readonly List<Roamer> _animals = Ranges(data);
+
+    /// <summary>
+    /// The mixed demo loads a separate data mod. Keep the original patrols and their variants stable.
+    /// </summary>
+    static List<Roamer> Ranges(PopulationData data)
+    {
+        var animals = new List<Roamer>();
+        var worms = data.FactionIndex("7-Gallowmaw.mod");
+        if (worms >= 0)
+        {
+            const string worm = "6-Gallowmaw.mod";
+            animals.Add(new(worm, worms, Pad + new Vector2(-275, -90), 1, 1f));
+            animals.Add(new(worm, worms, Pad + new Vector2(-40, -310), 2, 1.5f));
+            animals.Add(new(worm, worms, Pad + new Vector2(-275, -325), 3, 0.25f));
+        }
+
+        var herd = data.FactionIndex("7-Stegodigrade.mod");
+        if (herd >= 0)
+        {
+            const string stego = "6-Stegodigrade.mod";
+            animals.Add(new(stego, herd, Pad + new Vector2(-245, 210), 4, 1f));
+            animals.Add(new(stego, herd, Pad + new Vector2(-10, 275), 5, 0.55f));
+        }
+
+        return animals;
+    }
 
     /// <inheritdoc/>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
-        if (world.Planet is not { } planet || population is null || faction < 0 || world.Tick % 30 != 0) return;
+        if (world.Planet is not { } planet || population is null || world.Tick % 30 != 0) return;
         if (!Near(world.Characters)) return;
 
-        foreach (var animal in _animals) animal.Step(world, planet, population, faction);
+        foreach (var animal in _animals) animal.Step(world, planet, population);
     }
 
     /// <summary>
@@ -77,9 +98,9 @@ internal sealed class Encounter(PopulationSystem? population, int faction) : ITi
 }
 
 /// <summary>
-/// A solitary Gallowmaw chooses short walking legs. Only idle, conscious animals take a new destination.
+/// Each animal chooses short walking legs. Only idle, conscious animals take a new destination.
 /// </summary>
-internal sealed class Roamer(Vector2 centre, int variant, float age)
+internal sealed class Roamer(string recordId, int faction, Vector2 centre, int variant, float age)
 {
     /// <summary>
     /// Keep the original generation even after death to avoid replacement spawns.
@@ -94,10 +115,10 @@ internal sealed class Roamer(Vector2 centre, int variant, float age)
     /// <summary>
     /// Native movement handles pathfinding, body speed and animation.
     /// </summary>
-    internal void Step(World world, PlanetSpace planet, PopulationSystem population, int faction)
+    internal void Step(World world, PlanetSpace planet, PopulationSystem population)
     {
         var table = world.Characters;
-        if (_id.IsNone) Spawn(world, planet, population, faction);
+        if (_id.IsNone) Spawn(world, planet, population);
         if (!table.TryResolveNext(_id, out int slot) || table.Cold(slot) is not { } cold) return;
 
         ref readonly var actor = ref table.Next[slot];
@@ -113,13 +134,13 @@ internal sealed class Roamer(Vector2 centre, int variant, float age)
     /// <summary>
     /// Sandbox animals start as adults. Apply growth once, before the first frame, then let the animal age normally.
     /// </summary>
-    void Spawn(World world, PlanetSpace planet, PopulationSystem population, int faction)
+    void Spawn(World world, PlanetSpace planet, PopulationSystem population)
     {
         if (!Choose(planet, null, out var start)) return;
 
         var table = world.Characters;
         var at = new Vector2((float)start.X, (float)start.Z);
-        _id = population.SpawnSandbox(world, "6-Gallowmaw.mod", at, false, variant: variant, faction: faction);
+        _id = population.SpawnSandbox(world, recordId, at, false, variant: variant, faction: faction);
         if (!table.TryResolveNext(_id, out int index) || table.Cold(index) is not { } body) return;
 
         // Changing age changes capacity but leaves the adult's current health and blood in place.

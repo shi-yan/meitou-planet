@@ -9,17 +9,22 @@ A debug session can place one with `spawn-at <x> <z> Gallowmaw --faction Gallowm
 
 ## Mars landing demo
 
-Run `./planet.sh --zeppelin --gallowmaw` from the repo root with the [surveyed crop](../docs/planet-gameplay.md#fly-the-route).
+Run `./planet.sh --zeppelin --wildlife` from the repo root with the [surveyed crop](../docs/planet-gameplay.md#fly-the-route).
+For Gallowmaws alone use `./planet.sh --zeppelin --gallowmaw`.
 The temporary install uses the SoftRim export in this folder when available (requires `unzip`), otherwise the exported
 mesh, skeleton and textures in `mods/Gallowmaw`. It omits the Great Desert spawn entry. Use a fresh session.
 
-[Landing.cs](Landing.cs) places three walkers when a player comes within 3,000 units of the clearing on +X.
+The mixed demo also needs FFmpeg and the local `Stegodigrade/Stegodigrade.{mesh,skeleton,fbx}` exports.
+The build extracts the embedded colour, normal and roughness maps from the Blender FBX and packs them for Meitou.
+It generates a separate Stegodigrade data mod with its own faction, hull and gaits. Combat and loot use the worm's tuning.
+
+[Landing.cs](Landing.cs) places the animals when a player comes within 3,000 units of the clearing on +X.
 Each has a separate home range and starting age. The [growth system](../docs/game/animals.md#ageing) controls
 the drawn size, medical size and stat multiplier. The demo keeps no encounter state across saves.
 
-**Observed** in a Vulkan landing rehearsal. `animalage --id <character>` reported a pup (25), adult (100)
-and elder (150). With this species' scale range of 0.4 to 1, those correspond to 55%, 100% and 130%
-of adult size. The pup and elder patrol the same side of the clearing for side-by-side shots.
+**Observed** in Vulkan landing rehearsals. `animalage --id <character>` reported Gallowmaws at ages 25, 100
+and 150 and Stegodigrades at 55 and 100. Both use a scale range of 0.4 to 1. The three worms start at
+55%, 100% and 130% of adult size, the two Stegodigrades at 73% and 100% on the other side of the clearing.
 
 ## Editing
 

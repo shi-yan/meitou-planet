@@ -28,7 +28,7 @@ if [[ "${1:-}" == --zeppelin ]]; then
     shift
     source mods/isolated-install.sh
     locate_kenshi_source
-    work=$(mktemp -d)
+    work=$(mktemp -d "$(realpath "$MEITOU_DATA_DIR")/launch.XXXXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     export KENSHI_PATH="$work/install" MEITOU_BIN="$PWD/${client%/*}"
     mkdir -p "$KENSHI_PATH/mods"
@@ -36,10 +36,12 @@ if [[ "${1:-}" == --zeppelin ]]; then
     bash mods/Zeppelin/build.sh "$KENSHI_PATH/mods/Zeppelin"
     cfg="$work/mods.cfg"
     echo Zeppelin.mod > "$cfg"
-    if [[ "${1:-}" == --gallowmaw ]]; then
+    if [[ "${1:-}" == --gallowmaw || "${1:-}" == --wildlife ]]; then
+        wildlife=$1
         shift
-        bash Worm/build.sh --landing "$KENSHI_PATH/mods/Gallowmaw"
+        TMPDIR="$work" bash Worm/build.sh --landing "$KENSHI_PATH/mods/Gallowmaw" "$wildlife"
         echo Gallowmaw.mod >> "$cfg"
+        if [[ "$wildlife" == --wildlife ]]; then echo Stegodigrade.mod >> "$cfg"; fi
     fi
 fi
 display=(--windowed)

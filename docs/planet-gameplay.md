@@ -19,7 +19,8 @@ scout in an isolated installation and starts it at the Hub. Requires Node.js, th
 the [Mars crop](planet.md#local-planetary-client). Rebuild the Release client after engine edits.
 The mod is for local play. Only its cargo persists across saves.
 
-For optional wildlife near the landing pad, use [`./planet.sh --zeppelin --gallowmaw`](../Worm/README.md#mars-landing-demo).
+For Gallowmaws and Stegodigrades near the landing pad, use [`./planet.sh --zeppelin --wildlife`](../Worm/README.md#mars-landing-demo).
+Use `--gallowmaw` in place of `--wildlife` for worms alone.
 
 **Verified** by [PlanetFlightTests](../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs).
 On the surveyed crop, the following route takes the pilot and gunner from the Hub to the woodland

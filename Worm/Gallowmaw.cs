@@ -1,14 +1,15 @@
 using Meitou.Data.Fcs;
 using static Meitou.Data.Fcs.FcsRecordType;
 
-bool landing = args.Length == 1;
-const string name = "Gallowmaw";
-const string jaws = "gallowmaw.mandibles";
-const string assets = @".\mods\Gallowmaw\Gallowmaw";
+bool landing = args.Length > 0;
+bool stego = args.Length == 2 && args[1] == "--stegodigrade";
+string name = stego ? "Stegodigrade" : "Gallowmaw";
+string jaws = stego ? "stegodigrade.snout" : "gallowmaw.mandibles";
+string assets = @".\mods\" + name + @"\" + name;
 var mod = new FcsFile
 {
     Author = name,
-    Description = landing ? "Gallowmaws roam the Mars landing site." : "Solitary Gallowmaws hunt in the Great Desert.",
+    Description = landing ? name + "s roam the Mars landing site." : "Solitary Gallowmaws hunt in the Great Desert.",
     Merge = new FcsMergeInfo(1, 0, []),
     DeleteRequests = [],
     NextId = 10,
@@ -24,12 +25,12 @@ race.Ints["heal stat"] = 9;
 race.Ints["blood colour"] = 0x36C536;
 race.Ints["speed min skill"] = 23;
 race.Ints["speed max skill"] = 39;
-race.Floats["walk speed"] = 10;
+race.Floats["walk speed"] = stego ? 6.8f : 10;
 race.Floats["pathfind acceleration"] = 12;
-race.Floats["pathfind footprint radius"] = 27;
-race.Floats["hull size X"] = 22;
-race.Floats["hull size Y"] = 23;
-race.Floats["hull size Z"] = 72;
+race.Floats["pathfind footprint radius"] = stego ? 30 : 27;
+race.Floats["hull size X"] = stego ? 28 : 22;
+race.Floats["hull size Y"] = stego ? 42 : 23;
+race.Floats["hull size Z"] = stego ? 70 : 72;
 race.Floats["min blood"] = 90;
 race.Floats["max blood"] = 280;
 race.Floats["hunger rate"] = 1.3f;
@@ -56,7 +57,7 @@ race.References["combat anatomy"] =
 ];
 race.References["AI Goals"] = [new("43867-gamedata.base", 4, 100, 0), new("64595-rebirth.mod", 4, 100, 0)];
 
-var weapon = Add(2, Weapon, "Gallowmaw mandibles");
+var weapon = Add(2, Weapon, stego ? "Stegodigrade snout" : "Gallowmaw mandibles");
 weapon.Strings["meitou class"] = jaws;
 weapon.Ints["skill category"] = 13;
 weapon.Ints["skill category animation override"] = 21;
@@ -67,7 +68,7 @@ weapon.Floats["blunt damage multiplier"] = 0.85f;
 weapon.Floats["bleed mult"] = 1.15f;
 weapon.Floats["armour penetration"] = 0.1f;
 
-var bite = Add(3, CombatTechnique, "Gallowmaw plunging bite");
+var bite = Add(3, CombatTechnique, name + " plunging bite");
 bite.Strings["meitou class"] = jaws;
 bite.Strings["anim name"] = "attack1";
 bite.Ints["animal"] = 13;
@@ -87,9 +88,13 @@ bite.Floats["min skill"] = -100;
 bite.Floats["max encumbrance"] = 999;
 bite.Floats["acceptable end time"] = 0.95f;
 
-// Clip seconds per world unit at adult size. The walk advances 0.201441 Blender units at scale 60.
-var walk = Gait(4, "walk", -99, 10, 22, 1.2f / (0.201441f * 60));
-var run = Gait(5, "run", 12, 28, 2000, 1f / 28);
+// Clip seconds per world unit at adult size. Both exports use scale 60. Stegodigrade strides come from rig.py step().
+var walk = stego
+    ? Gait(4, "walk", -99, 6.8f, 15, 1.2f / (0.136f * 60))
+    : Gait(4, "walk", -99, 10, 22, 1.2f / (0.201441f * 60));
+var run = stego
+    ? Gait(5, "run", 8, 16.56f, 2000, (20f / 30) / (0.184f * 60))
+    : Gait(5, "run", 12, 28, 2000, 1f / 28);
 var animal = Add(6, AnimalCharacter, name);
 animal.Ints["animal strength"] = 36;
 animal.Ints["attack type"] = 13;
@@ -115,12 +120,12 @@ animal.References["animations"] =
 ];
 animal.References["death items"] = [new("42243-rebirth.mod", 5, 0, 0), new("50567-rebirth.mod", 9, 0, 0)];
 
-var faction = Add(7, Faction, "Gallowmaws");
+var faction = Add(7, Faction, name + "s");
 faction.Bools["not real"] = true;
 faction.Ints["default relation"] = 0;
 faction.Ints["enemy classification"] = -10;
 
-var patrol = Add(8, SquadTemplate, "Solitary Gallowmaw");
+var patrol = Add(8, SquadTemplate, "Solitary " + name);
 patrol.References["animals"] = [new(animal.StringId, 1, 1, 90)];
 patrol.References["AI packages"] = [new("42157-rebirth.mod", 0, 0, 0)];
 patrol.References["faction"] = [new(faction.StringId, 0, 0, 0)];
@@ -142,7 +147,7 @@ FcsWriter.WriteFile(mod, landing ? args[0] : "mods/Gallowmaw/Gallowmaw.mod");
 /// </summary>
 FcsRecord Add(int id, FcsRecordType type, string title)
 {
-    var record = new FcsRecord { RecordType = type, Name = title, StringId = id + "-Gallowmaw.mod", Flags = id == 0 ? 17u : 16u, ByteSize = 1 };
+    var record = new FcsRecord { RecordType = type, Name = title, StringId = id + "-" + name + ".mod", Flags = id == 0 ? 17u : 16u, ByteSize = 1 };
     mod.Records.Add(record);
     return record;
 }
