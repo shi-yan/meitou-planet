@@ -25,9 +25,9 @@ public sealed class PlanetCanopy : IDisposable
     /// </summary>
     readonly FoliageWorld _home;
     /// <summary>
-    /// Optional second continent.
+    /// Independent generated landscapes.
     /// </summary>
-    readonly MarsLandscape? _mars;
+    readonly IReadOnlyDictionary<PlanetFace, MarsLandscape> _landscapes;
     /// <summary>
     /// Read mesh bounds once per asset.
     /// </summary>
@@ -43,7 +43,7 @@ public sealed class PlanetCanopy : IDisposable
     /// <summary>
     /// Player-owned clearings, separated by chart.
     /// </summary>
-    readonly List<FoliageTown> _towns = [];
+    readonly Dictionary<PlanetFace, List<FoliageTown>> _towns = [];
     /// <summary>
     /// Radius used by the renderer.
     /// </summary>
@@ -64,12 +64,21 @@ public sealed class PlanetCanopy : IDisposable
     /// <summary>
     /// Use the same load order on both continents.
     /// </summary>
-    internal PlanetCanopy(GameInstall install, GameDatabase db, WorldLevelData levels, MarsLandscape? mars)
+    internal PlanetCanopy(GameInstall install, GameDatabase db, WorldLevelData levels, MarsLandscape? mars,
+        IReadOnlyDictionary<PlanetFace, MarsLandscape>? landscapes = null)
     {
         _install = install;
         _home = new(install, db, levels);
         _range = FoliageWorld.OutpostRange(db);
-        _mars = mars;
+        if (landscapes is null)
+        {
+            var single = new Dictionary<PlanetFace, MarsLandscape>();
+            if (mars is not null) single.Add(mars.Face, mars);
+            landscapes = single;
+        }
+
+        _landscapes = landscapes;
+        foreach (var face in landscapes.Keys) _towns[face] = [];
     }
 
     /// <summary>
@@ -86,13 +95,13 @@ public sealed class PlanetCanopy : IDisposable
         _maps = edits.Maps;
         _zones.Clear();
         _order.Clear();
-        _towns.Clear();
+        foreach (var towns in _towns.Values) towns.Clear();
         var home = new List<FoliageTown>();
         foreach (var town in world.Buildings.Towns)
         {
             var entry = new FoliageTown(new(town.Position.X, town.Position.Z), _range, Owned: true);
             if (town.Face == PlanetFace.PositiveY) home.Add(entry);
-            if (town.Face == PlanetFace.PositiveX) _towns.Add(entry);
+            if (_towns.TryGetValue(town.Face, out var towns)) towns.Add(entry);
         }
 
         _home.ExtraTowns = home;
@@ -118,7 +127,7 @@ public sealed class PlanetCanopy : IDisposable
     /// </summary>
     float Query(PlanetFace face, Vector3 min, Vector3 max, bool foot)
     {
-        if (face != PlanetFace.PositiveY && (face != PlanetFace.PositiveX || _mars is null)) return float.NegativeInfinity;
+        if (face != PlanetFace.PositiveY && !_landscapes.ContainsKey(face)) return float.NegativeInfinity;
 
         const float reach = ZoneGeometryGatherer.FoliageReach;
         var first = WorldLayout.ZoneOf(min.X - reach, min.Z - reach);
@@ -154,7 +163,7 @@ public sealed class PlanetCanopy : IDisposable
 
         var layout = key.Face == PlanetFace.PositiveY
             ? _home.Zone(key.Local)
-            : _mars!.Layout(key.Local, _home.Catalog, false, _towns).Zone;
+            : _landscapes[key.Face].Layout(key.Local, _home.Catalog, false, _towns[key.Face]).Zone;
         var trees = new List<Tree>();
         foreach (var item in layout.Instances)
         {

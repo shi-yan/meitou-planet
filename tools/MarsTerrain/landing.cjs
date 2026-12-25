@@ -1,35 +1,86 @@
 // Read only the single-strip format produced by the terrain explorer.
 const fs=require("node:fs");
-const {hybrid}=require("./climate.cjs");
-const {tiffHeader}=require("./terrain.js");
-const source=fs.openSync(process.argv[2],"r");
+const {hybrid,polar}=require("./climate.cjs");
+const path=require("node:path");
+const {tiffHeader,layouts,faceHeight}=require("./terrain.js");
+const side=1024;
 const header=Buffer.from(tiffHeader(16385));
-const block=Buffer.alloc(16*16385*2);
-const raw=new Uint16Array(1024*1024);
 
-function read(size){
-    let offset=0;
-    while(offset<size){
-        const length=fs.readSync(source,block,offset,size-offset);
-        if(!length)throw Error("Incomplete heightmap");
-        offset+=length;
+function readFace(file){
+    const source=fs.openSync(file,"r");
+    const block=Buffer.alloc(16*16385*2);
+    const raw=new Uint16Array(side*side);
+    function read(size){
+        let offset=0;
+        while(offset<size){
+            const length=fs.readSync(source,block,offset,size-offset);
+            if(!length)throw Error("Incomplete heightmap: "+file);
+            offset+=length;
+        }
+    }
+    try{
+        read(header.length);
+        if(!block.subarray(0,header.length).equals(header))throw Error("Expected a Mars explorer TIFF: "+file);
+        for(let y=0;y<side;y++){
+            read(block.length);
+            for(let x=0;x<side;x++){
+                let sum=0;
+                for(let j=0;j<16;j++)for(let i=0;i<16;i++)sum+=block.readUInt16LE(2*(j*16385+x*16+i));
+                raw[y*side+x]=Math.round(sum/256);
+            }
+        }
+        return raw;
+    }finally{
+        fs.closeSync(source);
     }
 }
-read(header.length);
-if(!block.subarray(0,header.length).equals(header))throw Error("Use a 16-bit TIFF exported by the Mars terrain explorer.");
-for(let y=0;y<1024;y++){
-    read(block.length);
-    for(let x=0;x<1024;x++){
-        let sum=0;
-        for(let j=0;j<16;j++)for(let i=0;i<16;i++)sum+=block.readUInt16LE(2*(j*16385+x*16+i));
-        raw[y*1024+x]=Math.round(sum/256);
+
+// Use the exporter's chart rotations in both directions. Biome pixels represent cell centres.
+function chartIndices(faces,index){
+    const width=side*faces.length;
+    const locate=faceHeight((u,v)=>Math.floor(v*side)*width+Math.floor(u*width),faces,index);
+    const indices=new Uint32Array(side*side);
+    for(let y=0;y<side;y++)for(let x=0;x<side;x++){
+        indices[y*side+x]=locate((x+.5)/side,(y+.5)/side);
+    }
+    return indices;
+}
+
+function climate(raw){
+    const wetness=new Uint8Array(raw.length);
+    return {grid:hybrid(raw,wetness),wetness};
+}
+
+function write(file,grid,wetness){
+    fs.writeFileSync(file+".wet",wetness);
+    fs.writeFileSync(file,grid);
+}
+
+function continent(input,output,faces){
+    const raw=new Uint16Array(side*side*faces.length);
+    const indices=faces.map((_,i)=>chartIndices(faces,i));
+    for(const [i,face] of faces.entries()){
+        const samples=readFace(path.join(input,face+".tif"));
+        for(let j=0;j<samples.length;j++)raw[indices[i][j]]=samples[j];
+    }
+    const {grid,wetness}=climate(raw);
+    if(faces.length===1 && faces[0]==="-Z")polar(raw,grid,wetness);
+    for(const [i,face] of faces.entries()){
+        const extract=field=>Uint8Array.from(indices[i],j=>field[j]);
+        write(path.join(output,face+".raw"),extract(grid),extract(wetness));
     }
 }
-fs.closeSync(source);
-const wetness=new Uint8Array(raw.length);
-const grid=hybrid(raw,wetness);
-fs.writeFileSync(process.argv[3]+'.wet',wetness);
-fs.writeFileSync(process.argv[3],grid);
+
+const [input,output]=process.argv.slice(2);
+if(fs.statSync(input).isDirectory()){
+    fs.mkdirSync(output,{recursive:true});
+    continent(input,output,layouts[3]);
+    continent(input,output,["-Z"]);
+    process.exit(0);
+}
+const raw=readFace(input);
+const {grid,wetness}=climate(raw);
+write(output,grid,wetness);
 
 // The full planet needs the maps even on a crop without a matching landing.
 if(process.argv.includes("--climate-only"))process.exit(0);

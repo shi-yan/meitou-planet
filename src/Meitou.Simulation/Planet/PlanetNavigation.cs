@@ -187,7 +187,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// </summary>
     Passage Segment(SurfacePosition from, SurfacePosition to, double radius, out double height)
     {
-        if (to.Face == PlanetFace.PositiveX && Canopy?.BlocksFoot(to, radius) == true)
+        if (to.Face != PlanetFace.PositiveY && Canopy?.BlocksFoot(to, radius) == true)
         {
             height = from.Height;
             return Passage.Blocked;

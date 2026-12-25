@@ -122,9 +122,9 @@ public sealed class TerrainStreamer : IDisposable
     PlanetWindows? _planet;
 
     /// <summary>
-    /// The climate and relief used by terrain and foliage on +X.
+    /// The climate and relief used by terrain and foliage on each generated chart.
     /// </summary>
-    internal MarsLandscape? Mars { get; set; }
+    internal IReadOnlyDictionary<PlanetFace, MarsLandscape> Landscapes { get; set; } = new Dictionary<PlanetFace, MarsLandscape>();
 
     /// <summary>
     /// Current material window and the next one being derived off the render thread.
@@ -391,7 +391,7 @@ public sealed class TerrainStreamer : IDisposable
 
         if (_textures is not null)
         {
-            if (_planet is not null) _textures.ChartMaps = _materials.Update(ViewFace, Mars, eye);
+            if (_planet is not null) _textures.ChartMaps = _materials.Update(ViewFace, Landscapes.GetValueOrDefault(ViewFace), eye);
             (_textures.GroundUnderEye, _textures.EyeForward, _textures.Guard, _textures.Areas) = (GroundUnderEye, EyeForward, Guard, Areas);
         }
 

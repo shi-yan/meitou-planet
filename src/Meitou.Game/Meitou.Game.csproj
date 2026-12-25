@@ -86,6 +86,7 @@
     <EmbeddedResource Include="../../assets/branding/kenshi-logo.png" LogicalName="kenshi-logo.png" Link="Assets/kenshi-logo.png" />
     <!-- The picture under the luckyren Mode setting (SettingsMenuArt). -->
     <EmbeddedResource Include="../../assets/luckyren-mode.png" LogicalName="luckyren-mode.png" Link="Assets/luckyren-mode.png" />
+    <EmbeddedResource Include="../../assets/globe/*.png" LogicalName="globe.%(Filename)%(Extension)" />
     <!-- Clans mode onboarding slide screenshots (ClansGuideSlides). -->
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-factions.jpg" LogicalName="clans-slide-factions.jpg" Link="Assets/clans-guide/clans-slide-factions.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-clans.jpg" LogicalName="clans-slide-clans.jpg" Link="Assets/clans-guide/clans-slide-clans.jpg" />

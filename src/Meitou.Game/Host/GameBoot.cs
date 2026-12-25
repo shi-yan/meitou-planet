@@ -12,8 +12,10 @@ using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Overlays;
 using Meitou.Game.Rendering.Particles;
+using Meitou.Game.Rendering.Terrain;
 using Meitou.Game.Rendering.Upscalers;
 using Meitou.Game.Settings;
+using Meitou.Game.Ui;
 using Meitou.Modding;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
@@ -48,7 +50,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     TerrainHeightmap? _terrainGround;
 
     /// <summary>
-    /// Optional local planetary game. The second chart is the user's Mars heightmap.
+    /// Optional local planetary game. A Mars crop or a coordinated directory of planetary charts.
     /// </summary>
     readonly string? _marsPath = Environment.GetEnvironmentVariable("MEITOU_PLANET_MARS");
 
@@ -66,7 +68,12 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     /// <summary>
     /// Owned independently of the render thread's terrain reader.
     /// </summary>
-    TerrainHeightmap? _mars;
+    PlanetChartFiles? _mars;
+
+    /// <summary>
+    /// Painted charts are decoded off the frame thread once for this local planet.
+    /// </summary>
+    internal GlobeMap? Globe { get; private set; }
 
     /// <summary>
     /// Planetary mode is local and requires a populated world.
@@ -81,20 +88,24 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         if (!Planetary) return null;
 
         _terrainGround ??= OpenTerrainGround();
-        _mars ??= TerrainHeightmap.OpenUnrepaired(_marsPath!);
-        MarsLandscape? mars = null;
-        if (host.Scene.Database is { } db && Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE") is { Length: > 0 } file)
-            mars = new(_marsPath!, new MarsClimate(file), db);
+        _mars ??= new(_terrainGround, _marsPath!);
+        var terrain = new PlanetTerrain(_mars.Source) { AuthoredCoasts = _mars.Coordinated };
+        var landscapes = _mars.Landscapes(host.Scene.Database, Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE"));
 
         if (host.Gpu?.Streamer is { } streamer)
         {
+            if (Globe is null && host.Assets.Find("GUI_Map.dds") is { } home)
+            {
+                var files = _mars;
+                Globe = new(Task.Run(() => new GlobeAtlas(files, home)));
+            }
+
             streamer.EnablePlanet(_marsPath!);
-            streamer.Mars = mars;
+            streamer.Landscapes = landscapes;
         }
 
-        var terrain = new PlanetTerrain(_terrainGround, _mars);
-        Console.WriteLine("planet    single-world session, Kenshi +Y, Mars +X, four oceans");
-        return new(terrain, host.Nav!) { HostStreamsLevels = true, Mars = mars };
+        Console.WriteLine("planet    terrain on " + string.Join(", ", Enum.GetValues<PlanetFace>().Where(terrain.HasTerrain)));
+        return new(terrain, host.Nav!) { HostStreamsLevels = true, Landscapes = landscapes };
     }
 
     /// <summary>

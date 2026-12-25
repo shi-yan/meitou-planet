@@ -6,6 +6,10 @@ Engine LOD/streaming rules below; GPU lifetime: [renderer-native.md](renderer-na
 
 ## Geometry and material
 
+**Verified** with `meitou-tools biomes` and `meitou-tools record` on the installed load order. BIOMES IDs ending in `-Newwworld.mod`
+include 2730 (Ashlands), 5663 (DesertMountains), 2743 (Skinner’s Roam) and 5611 (Okran’s Pride).
+Ashlands’ base, slope and dirt layers use `Ashland_Ash_DIF`, `Ashland_AshNoise_DIF` and `Ashland-snow_DIF` respectively.
+
 CDLOD chooses patches by error in rendered pixels, morphing between levels without cracks.
 Whole-world coarse heights keep the horizon; a fine moving window follows the eye. Use fine
 height directly at weight1, blend at edges. Height/normal sampling must agree between terrain,

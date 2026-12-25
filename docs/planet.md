@@ -4,21 +4,41 @@ See the [Zeppelin demo and full gameplay roadmap](planet-gameplay.md) for priori
 
 ## Local planetary client
 
-**Observed** with the installed game on Vulkan. From the repository root run `./planet.sh` with one
-`Mars-*.tif` (16,385², exported by the [terrain explorer](../tools/MarsTerrain)) or set `MEITOU_PLANET_MARS` to its absolute path.
-The script uses Node.js to generate climate and moisture grids from this crop and runs the
-Release client, Wanderer, with its own profile (`MEITOU_PLANET_PROFILE`, default XDG data directory under
-`Meitou-Planet`) and initially empty mod list. Rebuild after source changes. This is a local playtest.
+**Observed** in [planet.sh](../planet.sh). Run `./planet.sh` from the repository root after building Release.
+Map priority is `MEITOU_PLANET_MARS` (folder or TIFF), then the profile’s [terrain folder](../tools/MarsTerrain/README.md#planet-folder),
+then a single root `Mars-*.tif`. The profile is `MEITOU_PLANET_PROFILE`, defaulting to `Meitou-Planet` under the XDG data directory.
+Node.js regenerates biome and moisture grids at launch.
+
+**Observed** with the installed game on Vulkan. This local playtest starts Wanderer with an initially empty mod list.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
 construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
 The camera draws one chart at a time and switches at a crossing.
 
+**Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
+In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
+The globe opens with +Z north and depicts sea ice on the northern ocean. The home chart uses the installed GUI_Map.dds.
+The exported heights define the other coastlines and shade the
+[Tharsis and Elysium paintings](../assets/globe). X/Z-only pins and pings belong to +Y.
+**Verified** on Vulkan by rotating from home and zooming with the buttons in both UIs, placing a move flag
+on Elysium in Faithful and on Tharsis in Meitou.
+
+**Verified** by exporting the coordinated charts with [PlanetMap](../tools/Meitou.Tools/PlanetMap.cs).
+Run `dotnet run -c Release --project tools/Meitou.Tools -- planet-map <terrain-folder> world.png` for a 4096×2048
+equirectangular PNG. Optional trailing arguments set even width and centre longitude (127° by default, measured east from +Y).
+
+**Observed** in [PlanetChartFiles](../src/Meitou.Game/Rendering/Terrain/PlanetChartFiles.cs) and [planet.sh](../planet.sh).
+Generated faces use their exported heights through the seams, without the single-map taper. +Y keeps the home taper.
+[Climate generation](../tools/MarsTerrain/climate.cjs) runs across Tharsis (+X, −Y, −X) together before splitting the grids by face.
+Kenshi stays on equatorial +Y. On southern Elysium (−Z) the generator assigns 65% of land to Ashlands, 20% to exposed rock,
+10% to steppe and 5% to sheltered grassland. It scales grass and runoff moisture to 35% on steppe
+and 4% on rock and ash. This affects cover, not temperature.
+
 **Observed** in [MarsLandscape](../src/Meitou.Data/World/MarsLandscape.cs).
 `MEITOU_PLANET_CLIMATE` points to the class grid with moisture in its `.wet` companion.
-The renderer streams a seven-by-seven zone window of blended materials and ground cover on +X.
+For a folder it names the directory of per-face grids. The renderer streams a seven-by-seven zone window on each generated chart.
 Foliage uses the same [climate and runoff rules](../src/Meitou.Data/World/MarsClimate.cs) and
-tapered relief. Climate paint does not supply simulation weather or resource fields.
+terrain heights. Climate paint does not supply simulation weather or resource fields.
 
 **Observed** in [PlanetCanopy](../src/Meitou.Simulation/Planet/PlanetCanopy.cs). The simulation
 reads the same placements as the renderer. Mars foot movement checks the scaled navigation cutters.
@@ -254,8 +274,8 @@ players in local clan `clan_1`. Their authenticated keys differed.
 
 ## Legacy simultaneous regions
 
-**Verified** by `PlanetAtlasTests`. Each `PlanetRegion` reserves a fixed 3×3 block of native zones and projects
-it onto one non-home face. `PlanetAtlas` routes positions in both directions without a current observer.
+**Verified** by `PlanetChartFilesTests`. Each `PlanetRegion` reserves a fixed 3×3 block of native zones and projects
+it onto one non-home face. `PlanetChartFiles` routes positions in both directions without a current observer.
 The atlas rejects overlapping blocks, blocks without a buffer zone and intersecting spherical bounding circles.
 A position on +Y retains its native X/Z outside reserved blocks. Reserved home addresses and unmounted
 locations have no native inverse. Native AI and navigation still measure distances in the flat grid.

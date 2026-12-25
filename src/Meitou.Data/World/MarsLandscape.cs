@@ -3,11 +3,21 @@ using System.Numerics;
 namespace Meitou.Data.World;
 
 /// <summary>
-/// Shared inputs for +X rendering and collision. Each zone uses the same tapered height samples for ground cover and roots.
+/// Shared inputs for a generated chart’s rendering and collision. Each zone uses the same tapered height samples for ground cover and roots.
 /// Workers own their height readers and never touch the simulation's terrain cache or the home layout files.
 /// </summary>
 public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase db)
 {
+    /// <summary>
+    /// Chart addressed by this climate and heightmap.
+    /// </summary>
+    public PlanetFace Face { get; init; } = PlanetFace.PositiveX;
+
+    /// <summary>
+    /// Preserve heights on shared land edges in coordinated exports.
+    /// </summary>
+    public bool AuthoredCoast { get; init; }
+
     /// <summary>
     /// Biome index colours from the active mod list.
     /// </summary>
@@ -53,11 +63,11 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     /// <summary>
     /// One zone, including the last row and column shared with its neighbours.
     /// </summary>
-    static HeightWindow Read(TerrainHeightmap map, ZoneCoordinate zone)
+    HeightWindow Read(TerrainHeightmap map, ZoneCoordinate zone)
     {
         const int n = WorldLayout.SamplesPerZone;
         var window = map.ReadWindow(zone.X * n, zone.Y * n, n + 1, n + 1);
-        PlanetTerrain.Taper(window);
+        if (PlanetTerrain.NeedsTaper(Face, AuthoredCoast)) PlanetTerrain.Taper(window);
         return window;
     }
 

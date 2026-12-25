@@ -116,13 +116,14 @@ internal sealed class OverviewMapTab
         var map = player.WorldMap;
         var snapshot = player.Session.CurrentSnapshot;
         bool multiplayer = map.IsMultiplayer(snapshot);
-        var markers = map.BuildNativeMarkers(viewport, out var imageBounds);
+        map.PrepareNativeViewport(viewport);
 
         UiRect? drawerR = _pinsDrawerOpen ? ResolveDrawerRect(viewport, s) : null;
         UiRect? editorR = _draft is not null ? ResolveEditorRect(viewport, multiplayer, s) : null;
         UiRect? filtersR = _filtersOpen ? ResolveFiltersRect(viewport, multiplayer, s) : null;
 
         HandleMapInput(canvas, player, map, viewport, drawerR, editorR, filtersR, s);
+        var markers = map.BuildNativeMarkers(viewport, out var imageBounds);
 
         var ptr = canvas.Input.Pointer;
         bool overOverlay = (drawerR is { } d && d.Contains(ptr.X, ptr.Y))
@@ -152,7 +153,9 @@ internal sealed class OverviewMapTab
     /// </summary>
     static void DrawMapSurface(KitCanvas canvas, PlayerInterface player, UiRect imageBounds)
     {
-        if (player.UiTextures?.TryGetTextureSampled("GUI_Map.dds") is { } tex)
+        var globe = player.WorldMap.Globe;
+        if (globe is not null && player.UiTextures is { } store) globe.Draw(store, imageBounds);
+        if (player.UiTextures?.TryGetTextureSampled(globe is null ? "GUI_Map.dds" : GlobeMap.Texture) is { } tex)
         {
             canvas.Renderer.Texture(tex.Sampled, imageBounds, new Vector4(0f, 0f, 1f, 1f), Vector4.One);
             return;
@@ -239,9 +242,8 @@ internal sealed class OverviewMapTab
         if ((drawerR is { } d && d.Contains(ptr.X, ptr.Y))
             || (editorR is { } e && e.Contains(ptr.X, ptr.Y))
             || (filtersR is { } f && f.Contains(ptr.X, ptr.Y))) return;
-        if (map.WorldAt(ptr) is not { } world) return;
+        if (map.CursorCoordinates(ptr) is not { } text) return;
 
-        string text = WorldMap.FormatCoords(world.X, world.Z);
         float px = 12f * s;
         float padX = 10f * s;
         float padY = 5f * s;
@@ -315,7 +317,7 @@ internal sealed class OverviewMapTab
             if (input.LeftDown || input.MiddleDown)
             {
                 var delta = ptr - prev;
-                if (delta.LengthSquared() > 0f && !_placingPin) map.PanBy(delta);
+                if (delta.LengthSquared() > 0f && !_placingPin) map.PanBy(delta, ptr);
                 _panLast = ptr;
             }
             else

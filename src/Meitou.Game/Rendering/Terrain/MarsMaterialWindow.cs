@@ -10,6 +10,11 @@ namespace Meitou.Game.Rendering.Terrain;
 internal sealed class MarsMaterialWindow
 {
     /// <summary>
+    /// An in-flight result belongs to the landscape that requested it.
+    /// </summary>
+    MarsLandscape? _owner;
+
+    /// <summary>
     /// Last generated window, kept across crossings to avoid rebuilding on a round trip.
     /// </summary>
     GroundMaps _maps = GroundMaps.Empty;
@@ -41,7 +46,15 @@ internal sealed class MarsMaterialWindow
         }
 
         if (face == PlanetFace.PositiveY) return null;
-        if (face != PlanetFace.PositiveX || landscape is null) return GroundMaps.Empty;
+        if (landscape is null || landscape.Face != face) return GroundMaps.Empty;
+        if (!ReferenceEquals(_owner, landscape))
+        {
+            if (_pending is not null) return GroundMaps.Empty;
+
+            _owner = landscape;
+            _maps = GroundMaps.Empty;
+            _centre = null;
+        }
 
         var zone = WorldLayout.ZoneOf(eye.X, eye.Z);
         if (_pending is not null || !zone.IsInsideGrid) return _maps;

@@ -4,19 +4,27 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
 export MEITOU_DATA_DIR="${MEITOU_PLANET_PROFILE:-${XDG_DATA_HOME:-$HOME/.local/share}/Meitou-Planet}"
+if [[ -z "${MEITOU_PLANET_MARS:-}" && -d "$MEITOU_DATA_DIR/terrain" ]]; then
+    MEITOU_PLANET_MARS="$MEITOU_DATA_DIR/terrain"
+fi
 if [[ -z "${MEITOU_PLANET_MARS:-}" ]]; then
     shopt -s nullglob
     maps=(Mars-*.tif)
     if (( ${#maps[@]} != 1 )); then
-        echo "Set MEITOU_PLANET_MARS to one 16385 × 16385 Mars heightmap." >&2
+        echo "Set MEITOU_PLANET_MARS to a planet folder or a single 16385 × 16385 Mars heightmap." >&2
         exit 2
     fi
     MEITOU_PLANET_MARS="${maps[0]}"
 fi
-export MEITOU_PLANET_MARS="$(realpath -e "$MEITOU_PLANET_MARS")"
+MEITOU_PLANET_MARS="$(realpath -e "$MEITOU_PLANET_MARS")"
+export MEITOU_PLANET_MARS
 mkdir -p "$MEITOU_DATA_DIR"
-# Generate both climate layers from this crop. The client reads them once at boot.
-export MEITOU_PLANET_CLIMATE="$MEITOU_DATA_DIR/mars-climate.raw"
+# Keep wind and rainfall continuous across the three equatorial charts.
+if [[ -d "$MEITOU_PLANET_MARS" ]]; then
+    export MEITOU_PLANET_CLIMATE="$MEITOU_DATA_DIR/planet-climate"
+else
+    export MEITOU_PLANET_CLIMATE="$MEITOU_DATA_DIR/mars-climate.raw"
+fi
 "${NODE:-node}" tools/MarsTerrain/landing.cjs "$MEITOU_PLANET_MARS" "$MEITOU_PLANET_CLIMATE" --climate-only
 cfg="$MEITOU_DATA_DIR/planet-mods.cfg"
 touch "$cfg"

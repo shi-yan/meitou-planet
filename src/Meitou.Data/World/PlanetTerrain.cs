@@ -63,7 +63,23 @@ public sealed class PlanetTerrain
     /// <summary>
     /// Share the read-only sources but give a replacement world independent tiles and edit snapshots.
     /// </summary>
-    public PlanetTerrain Fresh() => new(face => _maps[(int)face]);
+    public PlanetTerrain Fresh() => new(face => _maps[(int)face]) { AuthoredCoasts = AuthoredCoasts };
+
+    /// <summary>
+    /// Generated charts already include the ocean perimeter. The home map retains its original taper.
+    /// </summary>
+    public bool AuthoredCoasts { get; init; }
+
+    /// <summary>
+    /// Home always needs its original coastal band. A coordinated export already includes the entire generated coastline.
+    /// </summary>
+    public static bool NeedsTaper(PlanetFace face, bool authoredCoasts) => !authoredCoasts || face == PlanetFace.PositiveY;
+
+    /// <summary>
+    /// Shared land edges must retain their source heights in both movement and picking.
+    /// </summary>
+    double Weight(SurfacePosition point) =>
+        NeedsTaper(point.Face, AuthoredCoasts) ? CoastWeight(point.X, point.Z) : 1;
 
     /// <summary>
     /// Most recently used first. Read and edit on the owning thread.
@@ -206,7 +222,7 @@ public sealed class PlanetTerrain
         var source = _maps[(int)point.Face];
         if (source is null) return 0;
 
-        double weight = CoastWeight(point.X, point.Z);
+        double weight = Weight(point);
         var patches = Patches(point.Face);
 
         // A reduced heightmap has different sample spacing. At a rounded zone boundary the point can lie just outside its tile.
@@ -228,6 +244,6 @@ public sealed class PlanetTerrain
     {
         point.Validate();
         var source = _maps[(int)point.Face];
-        return source is null ? 0 : CoastWeight(point.X, point.Z) * source.HeightAt(point.X, point.Z, Patches(point.Face));
+        return source is null ? 0 : Weight(point) * source.HeightAt(point.X, point.Z, Patches(point.Face));
     }
 }

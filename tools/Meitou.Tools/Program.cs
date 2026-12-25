@@ -33,6 +33,7 @@ return args switch
     ["probe", .. var probeArgs] => WithInstall(i => SaveProbe.Run(i, probeArgs)),
     ["objects", .. var objectArgs] => WithInstall(i => PlaceProbe.Run(i, objectArgs)),
     ["icons", .. var iconArgs] => WithInstall(i => IconExport.Run(i, iconArgs)),
+    ["planet-map", .. var mapArgs] => WithInstall(i => PlanetMap.Run(i, mapArgs)),
     ["world-map", var png] => WithInstall(i => WorldSurvey.RenderMap(i, png)),
     ["world-map", var png, var step] => WithInstall(i => WorldSurvey.RenderMap(i, png, int.Parse(step))),
     ["bench-import", .. var benchArgs] => BenchImport.Run(benchArgs),
@@ -78,6 +79,7 @@ static int Usage()
         meitou-tools icons <folder> [--enhanced] [--mods]  write every item's inventory icon to the folder, the drawn ones named as the game saves them
                            (<item>.<material>[.<colour>].png), the others <item>.png, and icons.json listing them; --enhanced draws them supersampled,
                            --mods uses the install's load order instead of the base game
+        meitou-tools planet-map <terrain folder> <png> [width] [centre degrees]  export a 2:1 equirectangular globe map
         meitou-tools world-map <png> [step]  render a top-down world map (every step-th height sample, default 16)
         meitou-tools bench-import [--commit c] (--url <reports service> --token <admin token> | --dry)
                            read the old kit's benchmark results from git history (default 1e317e343~1, run in the repo) and replace the reports

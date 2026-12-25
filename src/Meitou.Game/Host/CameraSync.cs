@@ -70,7 +70,7 @@ sealed class CameraSync(GameHost host)
             if (host.Gpu.Foliage is { } foliage)
             {
                 _homeFoliage ??= foliage.Enabled;
-                var mars = local.ViewFace == PlanetFace.PositiveX ? streamer.Mars : null;
+                var mars = streamer.Landscapes.GetValueOrDefault(local.ViewFace);
                 foliage.ChangeLandscape(mars);
                 foliage.Enabled = (home || mars is not null) && _homeFoliage.Value;
             }

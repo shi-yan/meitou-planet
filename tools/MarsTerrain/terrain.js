@@ -5,47 +5,136 @@ function decode(bytes, ppd) {
     if (bytes.length !== width * height * 2) throw Error("Unexpected MOLA file size");
     const data = new Int16Array(width * height);
     for (let i = 0; i < data.length; i++) data[i] = bytes[2*i] * 256 + bytes[2*i+1];
-    return { data, width, height, ppd, west: ppd === 16 ? 0 : 270, north: ppd === 16 ? 90 : 0 };
+    return {data,width,height,ppd};
+}
+
+const continent={lon:268,lat:-21,span:40,faces:3,sea:1600,gain:.5,rim:22,shape:"natural",seed:17};
+const island={lon:150,lat:23,span:44,faces:1,sea:-3601,gain:.35,rim:18,shape:"natural",seed:12};
+const layouts=[[],["+X"],["+X","-Y"],["+X","-Y","-X"]];
+const tileWidth=90*128, tileHeight=44*128;
+
+function tileName(index) {
+    const band=["88n","44n","00n","44s"][Math.floor(index/4)];
+    return "megt"+band+String(index%4*90).padStart(3,"0")+"hb.img";
+}
+
+function bounds({lat,lon,span,faces=1}) {
+    const wide=span*faces/Math.cos(lat*Math.PI/180);
+    return {wide,west:lon-wide/2,north:lat+span/2};
+}
+
+// Include the neighbouring sample on either side of a bilinear footprint.
+function neededTiles(settings) {
+    const {wide,west,north}=bounds(settings);
+    const first=Math.floor((west*128-.5)/tileWidth);
+    const last=Math.floor(((west+wide)*128+.5)/tileWidth);
+    const top=Math.floor(((88-north)*128-.5)/tileHeight);
+    const bottom=Math.floor(((88-north+settings.span)*128+.5)/tileHeight);
+    const indices=new Set();
+    for(let y=top;y<=bottom;y++) for(let x=first;x<=last;x++) indices.add(4*y+(x+4)%4);
+    return [...indices];
+}
+
+function chooseSource(maps, settings) {
+    const grid=maps[1];
+    return neededTiles(settings).every(i=>grid[i]) ? {grid,ppd:128} : maps[0];
 }
 
 function geometry(source, settings) {
-    const {lat, lon, span} = settings;
-    const wide = span / Math.cos(lat * Math.PI / 180);
-    const west = lon - wide/2;
-    const north = lat + span/2;
-    const {width, height, data, ppd} = source;
-    if (Math.abs(lat) + span/2 > 90 || wide > 360) throw Error("Reduce the crop near the pole.");
-    function sample(u, v) {
-        let x = (west - source.west + wide*u)*ppd - .5;
-        let y = (source.north - north + span*v)*ppd - .5;
-        if (ppd === 16) x = (x + width) % width;
-        else x = Math.max(0, Math.min(width-1, x));
-        y = Math.max(0, Math.min(height-1, y));
-        const col = Math.floor(x), row = Math.floor(y);
-        const next = col+1 === width ? (ppd === 16 ? 0 : col) : col+1;
-        const i = row*width, j = Math.min(row+1,height-1)*width;
-        const a = x-col, b = y-row;
-        return (data[i+col]*(1-a)+data[i+next]*a)*(1-b) + (data[j+col]*(1-a)+data[j+next]*a)*b;
+    const {wide,west,north}=bounds(settings);
+    const {grid,data,ppd}=source;
+    const width=360*ppd;
+    const height=grid ? 4*tileHeight : source.height;
+    const startY=((grid?88:90)-north)*ppd-.5;
+    function at(x,y) {
+        if(!grid) return data[y*width+x];
+        const tile=grid[Math.floor(y/tileHeight)*4+Math.floor(x/tileWidth)];
+        return tile[(y%tileHeight)*tileWidth+x%tileWidth];
     }
-    return sample;
+    return (u,v)=>{
+        const x=((west+wide*Math.max(0,Math.min(1,u)))*ppd-.5+width)%width;
+        const y=Math.max(0,Math.min(height-1,startY+settings.span*Math.max(0,Math.min(1,v))*ppd));
+        const col=Math.floor(x), row=Math.floor(y);
+        const next=(col+1)%width, below=Math.min(row+1,height-1);
+        const a=x-col, b=y-row;
+        return (at(col,row)*(1-a)+at(next,row)*a)*(1-b)+(at(col,below)*(1-a)+at(next,below)*a)*b;
+    };
 }
 
-function chooseSource(maps, {lat, lon, span}) {
-    const half = span/2 / Math.cos(lat * Math.PI / 180);
-    return maps[1] && lat+span/2 <= 0 && lat-span/2 >= -44 && lon-half >= 270 && lon+half <= 360
-        ? maps[1] : maps[0];
+// PlanetSurface.Faces and TIFF columns +X / rows +Z. Tharsis runs +X through -Y to -X. North is +Z.
+function faceHeight(height, faces, index) {
+    if(faces.length===1) return height;
+    if(faces[index]==="-Y") return (x,z)=>height((index+1-x)/faces.length,z);
+    return (x,z)=>height((index+x)/faces.length,1-z);
+}
+
+function smooth(t){
+    return t*t*(3-2*t);
+}
+
+// One seeded field for the entire strip. Frequencies use face units so bays keep the same proportions on wide crops.
+function coastline(faces,seed){
+    const side=256, stride=side*faces+1;
+    const field=new Float32Array(stride*(side+1));
+    let state=seed;
+    function random(){
+        state=(Math.imul(state,1664525)+1013904223)>>>0;
+        return state/2147483648-1;
+    }
+    for(let step=64,weight=.52;step>=1;step/=2,weight*=.62){
+        const cols=side*faces/step+2;
+        const grid=Float32Array.from({length:cols*(side/step+2)},random);
+        for(let y=0;y<=side;y++){
+            const b=smooth(y%step/step);
+            const row=Math.floor(y/step)*cols;
+            for(let x=0;x<stride;x++){
+                const a=smooth(x%step/step);
+                const i=row+Math.floor(x/step);
+                const top=grid[i]*(1-a)+grid[i+1]*a;
+                const bottom=grid[i+cols]*(1-a)+grid[i+cols+1]*a;
+                field[y*stride+x]+=weight*(top*(1-b)+bottom*b);
+            }
+        }
+    }
+    return (u,v)=>{
+        const x=u*side*faces, y=v*side;
+        const i=Math.floor(y)*stride+Math.floor(x);
+        const a=x%1, b=y%1;
+        return (field[i]*(1-a)+field[i+1]*a)*(1-b)+(field[i+stride]*(1-a)+field[i+stride+1]*a)*b;
+    };
+}
+
+function coastalMask({faces=1,rim,shape,seed=17}){
+    const noise=shape==="natural" ? coastline(faces,seed) : null;
+    const width=rim/100;
+    return (u,v)=>{
+        const edge=Math.min(u*faces,v,(1-u)*faces,1-v);
+        if(edge<=0) return 0;
+        if(shape==="box" || !shape) return smooth(Math.min(1,edge/width));
+        const distance=.5-Math.sqrt((u-.5)**2+(v-.5)**2);
+        if(!noise) return smooth(Math.max(0,Math.min(1,distance/width)));
+
+        // Reserve open water even beneath the highest peaks. Taper the displacement before it reaches the interior.
+        if(edge<=width*.12) return 0;
+        const inland=(distance*.68+edge*.32)/width;
+        if(inland>=1.6) return 1;
+        const strength=.78*smooth(Math.min(1,(1.6-inland)/.65));
+        const t=(inland-.28+noise(u,v)*strength)/.78;
+        const shelf=Math.min(1,(edge/width-.12)/.38);
+        return smooth(Math.max(0,Math.min(shelf,t)));
+    };
 }
 
 // Sea level maps to game Y=100. Compress the seabed into the available 100 units.
-function surface(sample, {sea, gain, rim}) {
-    return (u, v) => {
-        const d = sample(u,v)-sea;
-        let z = d > 0 ? Math.min(9800, 100 + gain*d) : Math.max(0,100+d/20);
-        if (rim) {
-            const t = Math.min(1, Math.min(u,v,1-u,1-v)*100/rim);
-            z *= t*t*(3-2*t);
-        }
-        return z;
+function surface(sample,settings){
+    const {sea,gain,rim}=settings;
+    const mask=rim ? coastalMask(settings) : null;
+    return (u,v)=>{
+        const fade=mask ? mask(u,v) : 1;
+        if(!fade) return 0;
+        const d=sample(u,v)-sea;
+        const z=d>0 ? Math.min(9800,100+gain*d) : Math.max(0,100+d/20);
+        return z*fade;
     };
 }
 
@@ -57,22 +146,23 @@ function quantile(sample, fraction) {
 
 function render(sample, settings, n, mode) {
     const height = surface(sample, settings);
-    const pixels = new Uint8ClampedArray(n*n*4);
+    const width=n*(settings.faces??1);
+    const pixels = new Uint8ClampedArray(width*n*4);
     const palette = [[100,87,125,100],[430,146,159,108],[900,211,184,125],
         [1650,197,123,77],[2600,149,84,60],[4100,224,195,158],[6000,250,240,220]];
     let wet=0, steep=0, peak=0;
     const step = 18/294912;
-    for (let y=0; y<n; y++) for (let x=0; x<n; x++) {
-        const u=(x+.5)/n, v=(y+.5)/n;
+    for (let y=0; y<n; y++) for (let x=0; x<width; x++) {
+        const u=(x+.5)/width, v=(y+.5)/n;
         const z=height(u,v);
         peak=Math.max(peak,z);
-        const dx=(height(u+step,v)-height(u-step,v))/36;
+        const dx=(height(u+step*n/width,v)-height(u-step*n/width,v))/36;
         const dy=(height(u,v+step)-height(u,v-step))/36;
         const slope=dx*dx+dy*dy;
         const cliff=slope > .70408819; // tan(40 degrees) squared, Meitou terrain threshold.
         if (z<=100) wet++;
         else if (cliff) steep++;
-        const index=4*(y*n+x);
+        const index=4*(y*width+x);
         pixels[index+3]=255;
         if (mode==="Height") {
             pixels[index]=pixels[index+1]=pixels[index+2]=255*z/9800;
@@ -92,7 +182,7 @@ function render(sample, settings, n, mode) {
             }
         }
     }
-    return {pixels, water:wet/(n*n), steep:steep/Math.max(1,n*n-wet), peak};
+    return {pixels, water:wet/(width*n), steep:steep/Math.max(1,width*n-wet), peak};
 }
 
 // Baseline little-endian unsigned, one uncompressed strip. The final row and column include the far edge.
@@ -121,4 +211,4 @@ function rows(height,n,start,end) {
     }
     return bytes;
 }
-if (typeof module !== "undefined") module.exports={decode,chooseSource,geometry,quantile,surface,rows,tiffHeader,render};
+if (typeof module !== "undefined") module.exports={continent,island,layouts,faceHeight,tileName,neededTiles,decode,chooseSource,geometry,quantile,surface,rows,tiffHeader,render};

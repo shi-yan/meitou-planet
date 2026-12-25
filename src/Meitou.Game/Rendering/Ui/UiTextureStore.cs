@@ -255,6 +255,22 @@ public sealed class UiTextureStore : IDisposable
     public void SetImage(string name, RgbaImage image, bool srgb = true) => Upload(name, image, srgb);
 
     /// <summary>
+    /// Repaint the opaque globe without replacing its sampled handle on every pointer move.
+    /// </summary>
+    internal void UpdateMapImage(string name, RgbaImage image)
+    {
+        if (!_textures.TryGetValue(name, out var old) || old.Texture.Desc.Width != image.Width || old.Texture.Desc.Height != image.Height)
+        {
+            SetImage(name, image, srgb: false);
+            return;
+        }
+
+        using var upload = _overlay.Gpu.Uploads.Begin();
+        upload.Write(old.Texture, 0, 0, new PixelRect(0, 0, (uint)image.Width, (uint)image.Height), image.Pixels);
+        TextureVersion++;
+    }
+
+    /// <summary>
     /// Whether <paramref name="name"/> is resident in the store.
     /// </summary>
     public bool HasTexture(string name) => _textures.ContainsKey(name) || TryGetExternal(name, out _);

@@ -29,6 +29,11 @@ public sealed class PlanetWorldSource
     public MarsLandscape? Mars { get; init; }
 
     /// <summary>
+    /// Generated relief and vegetation keyed by chart, when using a coordinated atlas.
+    /// </summary>
+    public IReadOnlyDictionary<PlanetFace, MarsLandscape>? Landscapes { get; init; }
+
+    /// <summary>
     /// Home-chart queries and fixture door callbacks for the host.
     /// </summary>
     public IWalkability Walkability { get; }
@@ -67,7 +72,7 @@ public sealed class PlanetWorldSource
     {
         var world = new World(settings, Walkability, systems, null, terrain);
         world.Planet!.Navigation.AttachKenshi(_kenshi, HostStreamsLevels);
-        world.Planet.Navigation.Canopy = _kenshi.CreateCanopy(Mars);
+        world.Planet.Navigation.Canopy = _kenshi.CreateCanopy(Mars, Landscapes);
         return world;
     }
 }

@@ -202,7 +202,7 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
     public float TerrainHeight(double x, double z)
     {
         if (_map is not null) return _map.HeightAt(x, z);
-        if (PlanetTerrain.CoastWeight(x, z) == 0) return 0;
+        if (Math.Max(Math.Abs(x), Math.Abs(z)) > WorldLayout.HalfWorldSize) return 0;
 
         return (float)_planet!.Ground(new(_face, x, z));
     }

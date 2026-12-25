@@ -4,6 +4,8 @@ using System.Numerics;
 using System.Text;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Ui;
+using Meitou.Data.World;
+using Meitou.Game.Host;
 using Meitou.Game.Host.Input;
 using Meitou.Game.Multiplayer;
 using Meitou.Simulation;
@@ -54,6 +56,26 @@ public readonly record struct MapFaction(string Name, float Relation, MapStandin
 sealed class WorldMap(PlayerInterface player)
 {
     #region View and input
+
+    /// <summary>
+    /// The host may replace a title session with a planetary game after creating the UI.
+    /// </summary>
+    internal Func<GlobeMap?>? PlanetView { get; set; }
+
+    /// <summary>
+    /// The chart currently followed by the game camera, independent of the atlas orientation.
+    /// </summary>
+    WorldSession? PlanetSession => player.Session is WorldSession { World.Planet: not null } session ? session : null;
+
+    /// <summary>
+    /// Ordinary planar sessions keep the original overview.
+    /// </summary>
+    internal GlobeMap? Globe => PlanetSession is null ? null : PlanetView?.Invoke();
+
+    /// <summary>
+    /// Destination chart for the transient movement marker.
+    /// </summary>
+    PlanetFace _movementFace;
 
     /// <summary>
     /// The map image's pan and zoom inside the viewport (fits the whole map at the least zoom).
@@ -170,7 +192,8 @@ sealed class WorldMap(PlayerInterface player)
     /// <summary>
     /// 0 below 0.4 x the UI scale (no characters or labels, small towns), 1 to 0.75 x, else 2.
     /// </summary>
-    int MapZoomLevel => MapScale < 0.4f * UiScale ? 0 : MapScale <= 0.75f * UiScale ? 1 : 2;
+    int MapZoomLevel => Globe is { } globe ? globe.Zoom switch { < 2 => 0, < 5 => 1, _ => 2 }
+        : MapScale < 0.4f * UiScale ? 0 : MapScale <= 0.75f * UiScale ? 1 : 2;
 
     /// <summary>
     /// The map as last drawn for the code mods (<see cref="UiWorldMapView"/>); null while it does not show.
@@ -223,11 +246,9 @@ sealed class WorldMap(PlayerInterface player)
     {
         var from = _mapPickFrom;
         _mapPickFrom = null;
-        if (MapPick is not { } pick || from is not { } start || Vector2.Distance(start, p) > MapPickSlop * MathF.Max(1, UiScale) || !OverMap(p))
+        if (from is not { } start || Vector2.Distance(start, p) > MapPickSlop * MathF.Max(1, UiScale) || !OverMap(p))
             return;
-        if (!MapPickSticky) MapPick = null;
-
-        pick(MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One)));
+        TryPickAt(p);
     }
 
     /// <summary>
@@ -237,7 +258,7 @@ sealed class WorldMap(PlayerInterface player)
     {
         if (MapDrag is not { } previous) return false;
 
-        _mapView.Pan(_mapViewport, p - previous);
+        PanBy(p - previous, p);
         MapDrag = p;
         return true;
     }
@@ -311,15 +332,7 @@ sealed class WorldMap(PlayerInterface player)
         MapRightPressed = false;
         if (!OverMap(p)) return true;
 
-        if (player.SelectedIds().Count > 0)
-        {
-            var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
-            at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
-            player.Move(at, queued: false);
-            _movementMarker = at;
-            _movementMarkerUntil = Stopwatch.GetTimestamp() + (long)(MovementMarkerSeconds * Stopwatch.Frequency);
-        }
-
+        IssueMoveOrderAt(p);
         return true;
     }
 
@@ -330,7 +343,8 @@ sealed class WorldMap(PlayerInterface player)
     {
         if (!OverMap(p)) return false;
 
-        MapScaleAt(p, MapScale + 0.075f * steps);
+        if (Globe is { } globe) globe.Magnify(_mapViewport, p, steps);
+        else MapScaleAt(p, MapScale + 0.075f * steps);
         return true;
     }
 
@@ -349,11 +363,13 @@ sealed class WorldMap(PlayerInterface player)
     /// </summary>
     internal void MapAction(string widget)
     {
-        if (widget == "MapCenterButton") _mapView.CentreOn(MapPoint(player.Session.Camera.Current.Target));
+        if (widget == "MapCenterButton") CenterOnWorld(player.Session.Camera.Current.Target, player.Session.CurrentSnapshot.ViewFace);
         else if (widget is "MapZoomInButton" or "MapZoomOutButton")
         {
-            MapScaleAt(new(_mapViewport.X + _mapViewport.Width / 2, _mapViewport.Y + _mapViewport.Height / 2),
-                MapScale + (widget == "MapZoomInButton" ? MapMinScale : -MapMinScale));
+            var centre = new Vector2(_mapViewport.X + _mapViewport.Width / 2, _mapViewport.Y + _mapViewport.Height / 2);
+            int steps = widget == "MapZoomInButton" ? 1 : -1;
+            if (Globe is { } globe) globe.Magnify(_mapViewport, centre, steps);
+            else MapScaleAt(centre, MapScale + steps * MapMinScale);
         }
         else if (widget == "MapFilterOwn") ShowOwnPins = !ShowOwnPins;
         else if (widget == "MapFilterCoalition") ShowCoalitionPins = !ShowCoalitionPins;
@@ -403,7 +419,7 @@ sealed class WorldMap(PlayerInterface player)
 
         if (shown && !MapShown)
         {
-            if (!_focusedOnOpen) _mapView.CentreOn(MapPoint(player.Session.Camera.Current.Target));
+            if (!_focusedOnOpen) CenterOnWorld(player.Session.Camera.Current.Target, player.Session.CurrentSnapshot.ViewFace);
             _focusedOnOpen = false;
             _movementMarkerUntil = 0;
         }
@@ -494,7 +510,7 @@ sealed class WorldMap(PlayerInterface player)
 
         float ui = UiScale;
         _mapView.MaxZoom = 1.5f * ui / MapMinScale;
-        var bounds = _mapView.ImageBounds(viewport);
+        var bounds = Globe is null ? _mapView.ImageBounds(viewport) : viewport;
         int level = MapZoomLevel;
         ModView = MapTabOpen ? new(bounds, viewport, level, ui) : null;
         return (bounds, level);
@@ -514,9 +530,18 @@ sealed class WorldMap(PlayerInterface player)
         };
         if (viewport.Width <= 0f || viewport.Height <= 0f) return controls;
 
-        var snapshot = player.Session.CurrentSnapshot;
+        AddMarkers(controls, 0, bounds, level);
+        return controls;
+    }
+
+    /// <summary>
+    /// Both overview layouts project the same full-world snapshot, including players on distant faces.
+    /// </summary>
+    WorldSnapshot AddMarkers(List<UiControl> controls, int imageIndex, UiRect bounds, int level)
+    {
+        var snapshot = Globe is null ? player.Session.CurrentSnapshot : PlanetSession!.Published;
         var players = snapshot.Characters.Where(c => c.IsPlayer).ToList();
-        var frame = new MapFrame { Controls = controls, At = 0, Bounds = bounds, Ui = UiScale, Level = level, Players = players };
+        var frame = new MapFrame { Controls = controls, At = imageIndex, Bounds = bounds, Ui = UiScale, Level = level, Players = players };
         AddPlaces(ref frame, snapshot);
         AddModMarkers(ref frame, snapshot);
         if (ShowCustomPins)
@@ -537,18 +562,22 @@ sealed class WorldMap(PlayerInterface player)
         if (Stopwatch.GetTimestamp() < _movementMarkerUntil)
         {
             var size = GroupSize("Movement") * UiScale;
-            var at = MapScreen(ref frame, _movementMarker);
+            var at = MapScreen(ref frame, _movementMarker, _movementFace);
             AddMarker(ref frame, "map-movement", "Movement", new(at.X - size.X / 2, at.Y - size.Y, size.X, size.Y), MovementColour);
         }
 
         AddCameraMarker(ref frame);
-        return controls;
+        return snapshot;
     }
 
     /// <summary>
     /// Pans the map by <paramref name="delta"/> pixels.
     /// </summary>
-    internal void PanBy(Vector2 delta) => _mapView.Pan(_mapViewport, delta);
+    internal void PanBy(Vector2 delta, Vector2 pointer)
+    {
+        if (Globe is { } globe) globe.Drag(_mapViewport, pointer - delta, pointer);
+        else _mapView.Pan(_mapViewport, delta);
+    }
 
     /// <summary>
     /// Issues a map right-click move order at screen point <paramref name="p"/> (same logic as <see cref="MapRightUp"/>).
@@ -557,10 +586,23 @@ sealed class WorldMap(PlayerInterface player)
     {
         if (!_mapViewport.Contains(p.X, p.Y) || player.SelectedIds().Count == 0) return;
 
-        var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
-        at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
-        player.Move(at, queued: false);
-        _movementMarker = at;
+        if (Globe is { } globe)
+        {
+            if (globe.Pick(_mapViewport, p) is not { } point) return;
+            var terrain = PlanetSession!.World.Planet!.Terrain;
+            float y = (float)Math.Max(WorldWater.Height, terrain.RayHeight(point));
+            _movementFace = point.Face;
+            _movementMarker = new((float)point.X, y, (float)point.Z);
+            player.Say(new MoveOrder([], _movementMarker) { Tick = player.Session.CommandTick, TargetFace = point.Face });
+        }
+        else
+        {
+            var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
+            at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
+            player.Move(at, queued: false);
+            _movementMarker = at;
+        }
+
         _movementMarkerUntil = Stopwatch.GetTimestamp() + (long)(MovementMarkerSeconds * Stopwatch.Frequency);
     }
 
@@ -571,6 +613,13 @@ sealed class WorldMap(PlayerInterface player)
     {
         if (!_mapViewport.Contains(screenPoint.X, screenPoint.Y)) return null;
 
+        // Legacy pins and pings store X/Z only and belong to the home chart.
+        if (Globe is { } globe)
+        {
+            if (globe.Pick(_mapViewport, screenPoint) is not { Face: PlanetFace.PositiveY } home) return null;
+            return new((float)home.X, 0, (float)home.Z);
+        }
+
         var norm = _mapView.At(_mapViewport, screenPoint);
         if (norm.X < 0f || norm.X > 1f || norm.Y < 0f || norm.Y > 1f) return null;
 
@@ -580,7 +629,31 @@ sealed class WorldMap(PlayerInterface player)
     /// <summary>
     /// Centers the map view on world coordinates <paramref name="world"/>.
     /// </summary>
-    internal void CenterOnWorld(Vector3 world) => _mapView.CentreOn(MapPoint(world));
+    internal void CenterOnWorld(Vector3 world, PlanetFace face = PlanetFace.PositiveY)
+    {
+        if (Globe is { } globe) globe.Focus(face, world);
+        else _mapView.CentreOn(MapPoint(world));
+    }
+
+    /// <summary>
+    /// Face address beneath the native coordinate readout.
+    /// </summary>
+    internal string? CursorCoordinates(Vector2 p)
+    {
+        if (Globe is not { } globe) return WorldAt(p) is { } world ? FormatCoords(world.X, world.Z) : null;
+        if (globe.Pick(_mapViewport, p) is not { } point) return null;
+
+        string face = point.Face switch
+        {
+            PlanetFace.PositiveY => "+Y",
+            PlanetFace.NegativeY => "-Y",
+            PlanetFace.PositiveX => "+X",
+            PlanetFace.NegativeX => "-X",
+            PlanetFace.PositiveZ => "+Z",
+            _ => "-Z"
+        };
+        return face + "  " + FormatCoords((float)point.X, (float)point.Z);
+    }
 
     /// <summary>
     /// Triggers the debug map pick callback at screen point <paramref name="p"/> when armed.
@@ -588,9 +661,16 @@ sealed class WorldMap(PlayerInterface player)
     internal bool TryPickAt(Vector2 p)
     {
         if (MapPick is not { } pick || !_mapViewport.Contains(p.X, p.Y)) return false;
-        if (!MapPickSticky) MapPick = null;
+        Vector3 at;
+        if (Globe is { } globe)
+        {
+            if (globe.Pick(_mapViewport, p) is not { } point || point.Face != PlanetSession!.ViewFace) return false;
+            at = new((float)point.X, 0, (float)point.Z);
+        }
+        else at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
 
-        pick(MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One)));
+        if (!MapPickSticky) MapPick = null;
+        pick(at);
         return true;
     }
 
@@ -664,51 +744,25 @@ sealed class WorldMap(PlayerInterface player)
         if (_mapViewport.Width <= 0 || _mapViewport.Height <= 0) return;
 
         float ui = UiScale;
-        _mapView.MaxZoom = 1.5f * ui / MapMinScale;
-        var bounds = _mapView.ImageBounds(_mapViewport);
+        var (bounds, level) = PrepareNativeViewport(_mapViewport);
+        if (Globe is { } globe && !player.NativeMeitouHud && player.UiTextures is { } textures)
+        {
+            globe.Draw(textures, bounds);
+            image = image with { Properties = new Dictionary<string, string> { ["ImageTexture"] = GlobeMap.Texture } };
+        }
+
         controls[imageIndex] = image with { Bounds = bounds, Clip = _mapViewport, Pickable = true };
-        int level = MapZoomLevel;
-        if (MapTabOpen) ModView = new(bounds, _mapViewport, level, ui);
-
-        // Towns, camps and nests: discovered ones only; which zoom levels show each kind, its size, label and tooltip (docs/game/ui-screens.md
-        // "Map").
-        var snapshot = player.Session.CurrentSnapshot;
-        var players = snapshot.Characters.Where(c => c.IsPlayer).ToList();
-        var frame = new MapFrame { Controls = controls, At = imageIndex, Bounds = bounds, Ui = ui, Level = level, Players = players };
-        AddPlaces(ref frame, snapshot);
-        AddModMarkers(ref frame, snapshot);
-        if (ShowCustomPins)
-        {
-            AddMarketPins(ref frame, snapshot);
-            AddUserPins(ref frame, snapshot);
-        }
-
-        AddChatPlaces(ref frame);
-        if (level > 0) AddSquadMarkers(ref frame, snapshot.MapSquads);
-
-        // Player pins (own, coalition, allies, other visible players) remain visible even when zoomed out (level == 0).
-        if (ShowOtherPlayerPins) AddOtherClanMarkers(ref frame);
-        AddCoalitionAndAllyPips(ref frame, snapshot);
-        AddCharacterMarkers(ref frame);
-        if (ShowPings) AddTacticalPingMarkers(ref frame, snapshot);
-
-        // The movement marker stands on the ordered point (its bottom centre) for 3 s.
-        if (Stopwatch.GetTimestamp() < _movementMarkerUntil)
-        {
-            var size = GroupSize("Movement") * ui;
-            var at = MapScreen(ref frame, _movementMarker);
-            AddMarker(ref frame, "map-movement", "Movement", new(at.X - size.X / 2, at.Y - size.Y, size.X, size.Y), MovementColour);
-        }
-
-        AddCameraMarker(ref frame);
+        var snapshot = AddMarkers(controls, imageIndex, bounds, level);
         AddFaithfulFilterCheckboxes(controls, snapshot, ui);
     }
 
     /// <summary>
     /// A world point's place on the map image.
     /// </summary>
-    static Vector2 MapScreen(ref MapFrame frame, Vector3 world)
+    Vector2 MapScreen(ref MapFrame frame, Vector3 world, PlanetFace face = PlanetFace.PositiveY)
     {
+        if (Globe is { } globe) return globe.Project(frame.Bounds, face, world) ?? new Vector2(-1000000);
+
         var n = MapPoint(world);
         return new(frame.Bounds.X + n.X * frame.Bounds.Width, frame.Bounds.Y + n.Y * frame.Bounds.Height);
     }
@@ -814,7 +868,7 @@ sealed class WorldMap(PlayerInterface player)
             populations.TryGetValue((MapPlaceKind.Outpost, outpost.Number), out var pop);
             AddPlace(ref frame, "map-outpost-" + outpost.Number, TownType.Outpost,
                 player.ShownName("outpost", Simulation.Construction.PlayerTown.Template, outpost.Name), "", MapFactionId?.Invoke(outpost.Owner),
-                outpost.Position, TownKnowledge.Discovered | TownKnowledge.Explored, outpost.Level, pop);
+                outpost.Position, TownKnowledge.Discovered | TownKnowledge.Explored, outpost.Level, pop, outpost.Face);
         }
     }
 
@@ -884,7 +938,7 @@ sealed class WorldMap(PlayerInterface player)
     /// the same (<c>FUN_14048fd10</c>).
     /// </summary>
     void AddPlace(ref MapFrame frame, string name, TownType type, string townName, string unexploredName, string? factionId, Vector3 position,
-        TownKnowledge known, int? level, MapPlacePopulation? population)
+        TownKnowledge known, int? level, MapPlacePopulation? population, PlanetFace face = PlanetFace.PositiveY)
     {
         bool nest = type == TownType.Nest, recent = (known & TownKnowledge.Recent) != 0, explored = (known & TownKnowledge.Explored) != 0;
         if (nest && !PlayerNear(frame.Players, position)) return;
@@ -901,7 +955,7 @@ sealed class WorldMap(PlayerInterface player)
                 : TownGroup(type, faction);
         float factor = frame.Level == 0 ? 0.5f : type == TownType.Town ? (frame.Level == 1 ? 0.75f : 1) : 0.85f;
         var size = GroupSize(group) * frame.Ui * factor;
-        var centre = MapScreen(ref frame, position);
+        var centre = MapScreen(ref frame, position, face);
         var box = new UiRect(centre.X - size.X / 2, centre.Y - size.Y / 2, size.X, size.Y);
         var colour = explored ? StandingColour(faction?.Standing) : NeutralColour;
         string shownName = explored || unexploredName.Length == 0 ? townName : unexploredName;
@@ -1073,13 +1127,13 @@ sealed class WorldMap(PlayerInterface player)
             }
 
             string name = "map-character-" + character.Id;
-            var where = player.Where(character);
+            var where = Globe is null ? player.Where(character) : character.Position;
             var colour = viewers ? CharacterColour(character, others)
                 : DiplomacySection.IsCoalitionMate(snap, snap.Viewer.Faction, character.Faction) ? CoalitionColour
                 : OtherFactionColour(character.Faction);
             if (!Shown(UiMapMarkerKind.Character, name, where, "Character", ref colour, character.Id, character.Selected)) continue;
 
-            var at = MapScreen(ref frame, where);
+            var at = MapScreen(ref frame, where, character.Face);
             string? tip = viewers ? null : (character.Name + "\n" + (player.ShownFactionName(character.Faction) ?? ""));
             AddMarker(ref frame, name, "Character", new(at.X - size.X / 2, at.Y - size.Y / 2, size.X, size.Y), colour, tooltip: tip);
         }
@@ -1147,6 +1201,8 @@ sealed class WorldMap(PlayerInterface player)
     /// </summary>
     internal Vector2? ScreenPointOf(Vector3 world, UiRect imageBounds)
     {
+        if (Globe is { } globe) return globe.Project(imageBounds, PlanetFace.PositiveY, world);
+
         var pt = MapPoint(world);
         return new Vector2(imageBounds.X + pt.X * imageBounds.Width, imageBounds.Y + pt.Y * imageBounds.Height);
     }
@@ -1315,7 +1371,10 @@ sealed class WorldMap(PlayerInterface player)
         var colour = PlayerColour;
         if (!Shown(UiMapMarkerKind.Camera, "map-camera", camera.Target, "Camera", ref colour)) return;
 
-        var at = MapScreen(ref frame, camera.Target);
+        var face = player.Session.CurrentSnapshot.ViewFace;
+        var at = MapScreen(ref frame, camera.Target, face);
+        if (Globe?.Project(frame.Bounds, face, camera.Target + 100 * camera.Forward) is { } ahead)
+            angle = MathF.Atan2(ahead.X - at.X, at.Y - ahead.Y);
         AddMarker(ref frame, "map-camera", "Camera", new(at.X - size.X / 2, at.Y - size.Y / 2, size.X, size.Y), colour, angle);
     }
 

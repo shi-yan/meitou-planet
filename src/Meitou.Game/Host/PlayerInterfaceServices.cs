@@ -442,6 +442,7 @@ sealed class PlayerInterfaceServices(GameHost host)
     /// </summary>
     void ConnectWorldMap(PlayerInterface ui)
     {
+        ui.WorldMap.PlanetView = () => host.BootHost.Globe;
         ui.WorldMap.MapTowns = () => host.PopData?.Sites ?? [];
         ui.WorldMap.MapFactionOf = MapFactionOf;
         ui.WorldMap.MapFactionId = MapFactionIdOf;

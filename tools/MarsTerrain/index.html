@@ -7,7 +7,7 @@
 *{box-sizing:border-box}body{margin:0;background:#10171b;color:#f2eee4;font:15px system-ui,sans-serif}
 header,main{max-width:1430px;margin:auto;padding:18px 3vw;display:flex;gap:26px}header{justify-content:space-between;align-items:center;border-bottom:1px solid #344045}
 h1{font-size:22px;margin:0;font-weight:550}b,output,a{color:#ffb181}b{letter-spacing:3px;font-size:14px;margin-right:16px}
-main{display:grid;grid-template-columns:minmax(0,1fr) 335px}aside{display:flex;flex-direction:column;gap:13px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 335px}aside{display:flex;flex-direction:column;gap:9px}
 nav,label,footer{display:flex;justify-content:space-between;align-items:center;gap:7px}nav{margin-bottom:12px;flex-wrap:wrap}
 button,select{border:1px solid #425157;color:inherit;background:#1c272c;padding:9px 13px;border-radius:6px;font:inherit;cursor:pointer}
 button:hover,select:hover{border-color:#ffc797}button.active,#save{background:#ffb181;color:#241910;border-color:#ffb181}
@@ -15,32 +15,50 @@ canvas{width:100%;display:block;touch-action:none;border-radius:5px;cursor:cross
 #map{border:1px solid #38474d}input{accent-color:#ffb181;width:100%;margin:0}small,footer,header a,#info{font-size:13px;color:#b4c4c7;line-height:1.5}
 #info{padding:13px 0}footer{flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #344045}output,footer{font-variant-numeric:tabular-nums}
 #status{font-size:13px}#actions{display:flex;gap:8px}#actions>*{flex:1}button:disabled{opacity:.6}
+#strip{position:relative}#guides{position:absolute;inset:0;display:flex;pointer-events:none}
+#guides span{flex:1;text-align:center;padding:10px;text-shadow:0 1px 4px black;font-weight:bold}
+#guides span+span{border-left:1px dashed #fff9}
+#tiles{font-size:13px;color:#b4c4c7}#coverage{overflow-wrap:anywhere}
+@media(min-width:851px){section{position:sticky;top:12px;align-self:start}}
 @media(max-width:850px){main{grid-template-columns:1fr}header a{display:none}aside{display:grid;grid-template-columns:1fr}#map{max-width:480px}}
 </style>
 <header><h1><b>MARS</b>Terrain explorer</h1><a href="https://pds-geosciences.wustl.edu/missions/mgs/megdr.html" target="_blank" rel="noopener">NASA · Mars Global Surveyor / MOLA ↗</a></header>
 <main>
 <section>
 <nav><div id="modes"><button class="active">Relief</button> <button>Slope</button> <button>Height</button></div><span id="location">Loading elevation grids…</span></nav>
-<canvas id="view" width="896" height="896" aria-label="Drag to pan the selected Mars region"></canvas>
+<div id="strip"><canvas id="view" width="896" height="896" aria-label="Drag to pan the selected Mars region"></canvas><div id="guides"></div></div>
 <footer><span id="water"></span><span id="steep"></span><span id="peak"></span></footer>
 <div id="info"></div>
 </section>
 <aside>
+<select id="layout" aria-label="Continent layout">
+<option value="south">South pole · −Z</option>
+<option value="1">One face · +X</option>
+<option value="2">Two faces · +X / −Y</option>
+<option value="3" selected>Three faces · +X / −Y / −X</option></select>
 <select id="places" aria-label="Region">
-<option>Valles Marineris</option><option>Hellas basin</option><option>Olympus Mons</option><option>Chryse Planitia</option><option>Gale crater</option><option disabled>Custom region</option></select>
+<option>Tharsis to Valles</option><option>Elysium · South island</option><option>Valles Marineris</option><option>Hellas basin</option><option>Olympus Mons</option><option>Chryse Planitia</option><option>Gale crater</option><option disabled>Custom region</option></select>
 <canvas id="map" width="720" height="360" aria-label="Mars global elevation map with selected area"></canvas>
-<small>Drag the box or click anywhere on Mars. North is up. The finer grid loads inside 0–44° S, 0–90° W.</small>
-<label for="span">Crop width <output id="size"></output></label>
-<input type="range" id="span" min="4" max="88" step=".25" value="24">
+<small>Drag the box or click anywhere on Mars. North is up. Dashed lines mark shared edges.</small>
+<label for="tiles">High-resolution MOLA tiles</label>
+<input type="file" id="tiles" accept=".img" multiple>
+<small id="coverage"></small>
+<label for="span">Crop size <output id="size"></output></label>
+<input type="range" id="span" min="4" max="88" step=".25" value="40">
 <label for="sea">Ocean level <output id="line"></output></label>
-<input type="range" id="sea" min="-8300" max="21500" step="1" value="2190">
+<input type="range" id="sea" min="-8300" max="21500" step="1" value="1600">
 <button id="match">Set water to 38% before edge fade</button>
 <label for="gain">Vertical scale <output id="scale"></output></label>
 <input type="range" id="gain" min="0.05" max="2.5" step=".05" value=".5">
+<select id="shape" aria-label="Coastal shape"><option value="natural">Natural coastline</option><option value="oval">Rounded coastline</option><option value="box">Rectangular coastline</option></select>
 <label for="rim">Coastal fade <output id="edge"></output></label>
-<input type="range" id="rim" min="0" max="20" step=".5" value="5">
+<input type="range" id="rim" min="0" max="45" step=".5" value="22">
+<div id="variants"><label for="seed">Coastline seed <output id="variant"></output></label>
+<input id="seed" type="range" min="1" max="100" value="17">
+<small>Change the seed to reshape bays and headlands. Keep fade above zero for an unbroken ocean rim.</small></div>
+<select id="target" aria-label="Export face"></select>
 <div id="actions"><button id="png">Save PNG</button><button id="save">Export TIFF</button></div>
-<small id="status">TIFF · 16,385 × 16,385 · 16-bit · 512 MiB. Export separately from the installed game.</small>
+<small id="status">Each face is a 16,385² 16-bit TIFF (512 MiB). For the planet folder, name each TIFF after its face, e.g. -Z.tif.</small>
 </aside>
 </main>
 <script src="terrain.js"></script>

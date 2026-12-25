@@ -9,9 +9,9 @@ namespace Meitou.Game.Rendering.Terrain;
 internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : IDisposable
 {
     /// <summary>
-    /// Open the second continent only on first use.
+    /// Open the active generated charts on demand.
     /// </summary>
-    TerrainHeightmap? _mars;
+    readonly PlanetChartFiles _atlas = new(home, marsPath);
 
     /// <summary>
     /// One complete change of chart, published together when the fine texture is ready.
@@ -40,8 +40,11 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
         var revision = target == PlanetFace.PositiveY ? edits?.Current : null;
         _ahead = (target, revision, BackgroundWork.Run(() =>
         {
-            using var map = target == PlanetFace.PositiveY ? TerrainHeightmap.Open(path, edits) : TerrainHeightmap.OpenUnrepaired(marsPath);
-            return Coarse(map);
+            using var map = target == PlanetFace.PositiveY
+                ? TerrainHeightmap.Open(path, edits)
+                : TerrainHeightmap.OpenUnrepaired(_atlas.FileFor(target));
+
+            return Coarse(target, map);
         }));
     }
 
@@ -61,14 +64,14 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     /// <summary>
     /// The coarse grid for a loaded face or an open ocean.
     /// </summary>
-    static ushort[] Coarse(TerrainHeightmap? map)
+    ushort[] Coarse(PlanetFace face, TerrainHeightmap? map)
     {
         const int stride = WorldFrame.CoarseStep;
         const int side = WorldLayout.WorldSize / (stride * WorldLayout.SampleSpacing) + 1;
         if (map is null) return new ushort[side * side];
 
         var window = map.ReadWindow(0, 0, side, side, stride);
-        Taper(window);
+        if (PlanetTerrain.NeedsTaper(face, _atlas.Coordinated)) Taper(window);
         return window.Raw;
     }
 
@@ -79,31 +82,21 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     {
         const int stride = WorldFrame.CoarseStep;
         const int side = WorldLayout.WorldSize / (stride * WorldLayout.SampleSpacing) + 1;
-        var coarse = prepared ?? Coarse(Source(face));
+        var coarse = prepared ?? Coarse(face, _atlas.Source(face));
         var fine = Window(face, column, row, cells + 1, step);
         return new(face, coarse, fine, new(coarse, side, fine));
     }
-
-    /// <summary>
-    /// The active window worker owns both regular handles.
-    /// </summary>
-    TerrainHeightmap? Source(PlanetFace face) => face switch
-    {
-        PlanetFace.PositiveY => home,
-        PlanetFace.PositiveX => _mars ??= TerrainHeightmap.OpenUnrepaired(marsPath),
-        _ => null
-    };
 
     /// <summary>
     /// Use the same coast as the simulation. Open water requires no heightmap reads.
     /// </summary>
     internal HeightWindow Window(PlanetFace face, int column, int row, int side, int step)
     {
-        var source = Source(face);
+        var source = _atlas.Source(face);
         if (source is null) return new(column, row, step, side, side, new ushort[side * side]);
 
         var window = source.ReadWindow(column, row, side, side, step);
-        Taper(window);
+        if (PlanetTerrain.NeedsTaper(face, _atlas.Coordinated)) Taper(window);
         return window;
     }
 
@@ -113,5 +106,5 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     internal static void Taper(HeightWindow window) => PlanetTerrain.Taper(window);
 
     /// <inheritdoc/>
-    public void Dispose() => _mars?.Dispose();
+    public void Dispose() => _atlas.Dispose();
 }
