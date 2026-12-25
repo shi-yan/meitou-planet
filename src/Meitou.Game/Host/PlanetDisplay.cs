@@ -1,6 +1,7 @@
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation;
+using Meitou.Simulation.Carriers;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Planet;
 
@@ -52,19 +53,22 @@ internal static class PlanetDisplay
     {
         foreach (var actor in source.Characters)
         {
-            if (actor.Face == view)
+            if (actor.Face != view && crewOnly && actor.HeldBy.IsNone) continue;
+
+            var p = actor.Position;
+            var address = new SurfacePosition(actor.Face, p.X, p.Z, p.Y);
+            if (!PlanetSurface.TryView(view, address, crewOnly ? 128 : Reach, out var at, out double angle)) continue;
+
+            var position = at.ToVector3();
+            if (!actor.HeldBy.IsNone) position = Station(source, view, actor, position);
+            if (actor.Face == view && position == p)
             {
                 yield return actor;
                 continue;
             }
 
-            if (crewOnly && actor.HeldBy.IsNone) continue;
-            var p = actor.Position;
-            var address = new SurfacePosition(actor.Face, p.X, p.Z, p.Y);
-            if (!PlanetSurface.TryView(view, address, crewOnly ? 128 : Reach, out var at, out double angle)) continue;
-
             var shown = actor.Copy();
-            shown.Position = new((float)at.X, p.Y, (float)at.Z);
+            shown.Position = position;
             shown.Yaw += (float)angle;
             shown.DrawYaw += (float)angle;
             if (shown.DrawnPose is { } pose)
@@ -75,5 +79,25 @@ internal static class PlanetDisplay
 
             yield return shown;
         }
+    }
+
+    /// <summary>
+    /// Use the carrier's projected origin even for an occupant already in the view chart when the other end of the hull has crossed.
+    /// </summary>
+    static Vector3 Station(WorldSnapshot source, PlanetFace view, CharacterSnapshot actor, Vector3 fallback)
+    {
+        foreach (var extra in source.Extras)
+        {
+            if (extra is not PlanetCarrierSnapshot hull || hull.Carrier != actor.HeldBy) continue;
+            if (actor.Face == view && hull.Face == view) return fallback;
+
+            foreach (var seat in hull.Stations)
+            {
+                if (seat.Occupant == actor.Id && hull.TryPose(view, out var origin, out var yaw))
+                    return origin + PlanetCarrierSnapshot.Offset(seat.Local, yaw);
+            }
+        }
+
+        return fallback;
     }
 }

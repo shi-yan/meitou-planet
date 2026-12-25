@@ -36,10 +36,33 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
     internal CharacterId Gunner { get; private set; } = CharacterId.None;
 
     /// <summary>
+    /// Reuse the immutable station list until the crew changes. The pilot is the camera anchor.
+    /// </summary>
+    (CharacterId Pilot, CharacterId Gunner, CarrierStation[]? Seats) _published;
+
+    /// <summary>
     /// Resolve an exported marker against the current pose.
     /// </summary>
     Vector3 Point(string name, Vector3 at, float yaw) =>
-        at + Vector3.TransformNormal(new Vector3(pivots[name]), Matrix4x4.CreateRotationY(yaw));
+        at + PlanetCarrierSnapshot.Offset(new Vector3(pivots[name]), yaw);
+
+    /// <summary>
+    /// Only occupied markers participate in the display pose.
+    /// </summary>
+    internal IReadOnlyList<CarrierStation> Stations
+    {
+        get
+        {
+            if (_published.Seats is { } seats && _published.Pilot == Pilot && _published.Gunner == Gunner) return seats;
+
+            var occupied = new List<CarrierStation>(2);
+            if (!Pilot.IsNone) occupied.Add(new(Pilot, new Vector3(pivots["Pilot"])));
+            if (!Gunner.IsNone) occupied.Add(new(Gunner, new Vector3(pivots["Gunner"])));
+
+            _published = (Pilot, Gunner, occupied.ToArray());
+            return _published.Seats;
+        }
+    }
 
     /// <summary>
     /// Whether an order names a held character.

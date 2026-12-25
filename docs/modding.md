@@ -1867,6 +1867,10 @@ type 1000 (VARIABLE) refuse a mod as taken by `BFrizz_Extra_Extensions` ([dialog
     resolve each station with `PlanetSurface.Resolve` and set its `CharacterHot.Surface` before calling `CharacterTable.Place`.
     Render a carrier in `WorldSnapshot.ViewFace` with `PlanetSurface.TryView` to keep it visible while the crew straddle an edge.
     Extended coordinates are for display only. See the [scout](../mods/Zeppelin/Flight.cs).
+  - **Observed** in [PlanetDisplay](../src/Meitou.Game/Host/PlanetDisplay.cs). For a rigid crew, derive the local snapshot
+    extra from `PlanetCarrierSnapshot`. Set `Carrier` and publish occupied `Stations` in model coordinates, tracked station
+    first. Use `TryPose` for both ticks in the current view chart. The renderer and picking rotate the same offsets from
+    that origin for characters held by the matching carrier. Simulation positions keep their individual surface addresses.
   - `CharacterCold.ModClip = new ModClip(name, until)`: the character plays that clip, whatever its task, while the tick is at most
     `until` + 1 (`long.MaxValue`: until cleared). A seat's clip; a mod's handiwork, set every tick it works. `Name` is an ANIMATION record's
     name (a clip only a COMBAT_TECHNIQUE names is not found). Optional: `Start` (a tick) drives the clip's time from the elapsed game seconds

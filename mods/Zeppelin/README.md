@@ -1,7 +1,7 @@
 # Zeppelin flight prototype
 
 Extract into the Kenshi mods directory so `mods/Zeppelin/meitou.json` sits beside `Zeppelin.mod`.
-Enable Zeppelin in Meitou's mod list and restart. Requires the C# client with code-mod API 10.
+Enable Zeppelin in Meitou's mod list and restart. Requires the planetary client with code-mod API 10 and `PlanetCarrierSnapshot`.
 Use a disposable single-player game. **Land and disembark before saving.** Only cargo persists. The scout respawns near the player.
 
 ## Flying
@@ -38,10 +38,10 @@ the scout gains height. Sweeps check the gondola and envelope separately. Pendin
 pauses travel. The scout can climb vertically at a blocked step if it has enough lift and clear
 space above. A damaged scout at 150 HP or less loses lift instead. Flat games retain level flight.
 
-**Observed** in ScoutState and a Vulkan crossing near Z 65430 in both directions. When the skids
-cross before the pilot, drawing and cargo picking locate the hull from the pilot and rotated helm
-offset. Both poses interpolate in the current view chart. The envelope held its screen position
-through the ten ticks with pilot and skids on different charts.
+**Observed** in ScoutState and Vulkan replays near Z 65430 in both directions. The hull, cargo
+picks and both crew stations share one [carrier pose](../../docs/modding.md#carriers) per tick in
+the view chart. The pilot anchors that pose while the skids are across the edge. Both crew stayed
+at their markers during the ten ticks with pilot and skids on different charts.
 
 **Verified** by [PlanetFlightTests](../../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs)
 and [MarsLandscapeTests](../../tests/Meitou.Tests/World/MarsLandscapeTests.cs). See the
