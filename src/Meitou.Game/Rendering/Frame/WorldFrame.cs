@@ -1503,7 +1503,8 @@ static partial class WorldFrame
         gpu.Sky.Clock = scene.Clock;
         gpu.Sky.Hour = hour;
         gpu.Sky.StarSeconds = seconds;
-        var (colours, _) = gpu.Sky.Prepare(scene.Clock.SunDirection(hour), eye.Y, fogDistance);
+        gpu.Sky.LightFrame = gpu.Streamer?.LightFrame ?? default;
+        var (colours, _) = gpu.Sky.Prepare(gpu.Sky.LightFrame.Sun(scene.Clock, hour), eye.Y, fogDistance);
         post.AutoExposure = (gpu.Sky.MinLuminance, gpu.Sky.MaxLuminance);
         post.SetCamera(eye, view, camera.FieldOfView, aspect);
         post.BeginScene(1, 1000, camera.FieldOfView, aspect);

@@ -2,6 +2,7 @@ using System.Numerics;
 using Meitou.Game.Host.Cameras;
 using Meitou.Data.World;
 using Meitou.Game.Host.Input;
+using Meitou.Game.Rendering.Frame;
 using Meitou.Simulation;
 using Meitou.Simulation.Session;
 using Meitou.Simulation.Planet;
@@ -324,6 +325,11 @@ public sealed class WorldSession : ClientSession
     internal PlanetFace ViewFace { get; private set; } = PlanetFace.PositiveY;
 
     /// <summary>
+    /// Sky and ocean transform accumulated with the camera's actual turns.
+    /// </summary>
+    internal PlanetLightFrame LightFrame { get; private set; }
+
+    /// <summary>
     /// Follow the lead player across a chart transition without interpolating over an entire continent.
     /// </summary>
     internal bool FollowPlanet()
@@ -341,7 +347,7 @@ public sealed class WorldSession : ClientSession
         var view = Camera.Current;
         var at = lead.Position;
         var position = new SurfacePosition(lead.Face, at.X, at.Z, at.Y);
-        float turn = PlanetSurface.TryView(ViewFace, position, 256, out _, out var angle) ? -(float)angle : 0;
+        LightFrame = LightFrame.Cross(ViewFace, position, out float turn);
         ViewFace = lead.Face;
         Camera.Place(new(at.X, at.Z), view.Yaw + turn, view.Pitch, view.Distance, at.Y);
         return true;

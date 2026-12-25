@@ -4,6 +4,21 @@
 Original water/material records: [formats/terrain.md](formats/terrain.md). Meitou motion is visual;
 gameplay water stays Y100. Evolution follows the game clock and stops paused.
 
+## Planetary crossings
+
+**Verified** by [PlanetLightFrameTests](../tests/Meitou.Tests/World/PlanetLightFrameTests.cs).
+Following an actor across a face turns the sun and its mirror direction with the camera. The
+[light frame](../src/Meitou.Game/Rendering/Frame/PlanetLightFrame.cs) anchors the ocean at the
+actor's location in both charts. Reversing at the same point restores the original axes. This
+is a local frame accumulated along the route. A distant camera jump resets it.
+
+**Observed** in WorldFrame, SkyRenderer and WaterRenderer. The same rotation applies to shadows,
+stars, planets and planetshine. Both water modes fade to open sea by one zone from a chart edge.
+Meitou water samples displacement and slopes in the ocean frame and turns vectors back into
+view axes. CPU buoyancy uses the same transform. Each shoreline bake retains the frame it was
+started in, so the renderer and buoyancy queries can sample the outgoing field while the next
+one uploads. Depth and reflection geometry stay local.
+
 ## Surface and waves
 
 Faithful: flat surface and game shading/reflection rules. Its quad round the eye (1.5 times the view distance each way) is drawn as a lattice

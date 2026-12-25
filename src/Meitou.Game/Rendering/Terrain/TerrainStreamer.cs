@@ -152,6 +152,11 @@ public sealed class TerrainStreamer : IDisposable
     internal PlanetFace ViewFace { get; set; } = PlanetFace.PositiveY;
 
     /// <summary>
+    /// The camera's accumulated turn and ocean anchor on this chart.
+    /// </summary>
+    internal PlanetLightFrame LightFrame { get; set; }
+
+    /// <summary>
     /// Enable the independent planetary window reader once for this renderer.
     /// </summary>
     internal void EnablePlanet(string marsPath) => _planet ??= new(_map, marsPath);

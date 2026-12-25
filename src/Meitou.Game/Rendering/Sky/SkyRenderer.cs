@@ -715,6 +715,11 @@ public sealed unsafe class SkyRenderer : IDisposable
     public Quaternion PlanetTurn { get; set; } = Quaternion.Identity;
 
     /// <summary>
+    /// Reorient the entire sky when following a planetary crossing. Independent of the title's planet placement.
+    /// </summary>
+    internal PlanetLightFrame LightFrame { get; set; }
+
+    /// <summary>
     /// The planetshine's strength: a multiple of the physical value (<see cref="Meitou.Data.World.Planetshine"/>).
     /// </summary>
     public float PlanetshineStrength { get; set; } = Enhancements.MeitouPlanetshineStrength;
@@ -1231,9 +1236,16 @@ public sealed unsafe class SkyRenderer : IDisposable
         // would raise the night ambient fivefold. The ambient sliders scale it.
         float env = KenshiLighting.EnvironmentFactor(lightDir) * AmbientFor(sun.Y);
         float reference = Meitou.Data.World.Planetshine.Luminance(KenshiLighting.SunLight(Vector3.UnitY));
-        var planet = SkyNightLight.ApplyPlanetshine(Planetshine, PlanetAlbedo, PlanetshineStrength, sun, lightDir, sunLight, reference);
-        var night = SkyNightLight.NightAirAt(NightAir, PlanetAlbedo, PlanetshineStrength, sun, reference);
-        var (cloudKeyDirection, cloudKey) = MeitouClouds.Key(sun, SkyPlanet.All[0].Towards, planet.CloudPlanet);
+        // Planetshine uses the fixed celestial catalogue. Evaluate in its axes and turn the result with the visible discs.
+        var turn = LightFrame.Rotation;
+        var inverse = Quaternion.Conjugate(turn);
+        var skySun = Vector3.Transform(sun, inverse);
+        var planet = SkyNightLight.ApplyPlanetshine(Planetshine, PlanetAlbedo, PlanetshineStrength, skySun,
+            Vector3.Transform(lightDir, inverse), sunLight, reference);
+        planet.LightDirection = Vector3.Transform(planet.LightDirection, turn);
+        planet.GlintDirection = Vector3.Transform(planet.GlintDirection, turn);
+        var night = SkyNightLight.NightAirAt(NightAir, PlanetAlbedo, PlanetshineStrength, skySun, reference);
+        var (cloudKeyDirection, cloudKey) = MeitouClouds.Key(sun, Vector3.Transform(SkyPlanet.All[0].Towards, turn), planet.CloudPlanet);
         var tint = Vector3.One;   // the game tints only the cloud light (zenithLight, below), never the skydome (docs/formats/sky.md)
         var zenith = SkyXModel.Colour(Vector3.UnitY, sun) * tint;
         var flat = new Vector2(sun.X, sun.Z);
@@ -1245,7 +1257,7 @@ public sealed unsafe class SkyRenderer : IDisposable
         // For the code that still takes a sun colour and an ambient (the water): a white surface facing the sun reflects π · 0.96 · light;
         // the ambient is the irradiance cube's up and down faces (docs/formats/lighting.md) times the environment factor.
         var sunRadiance = planet.SunLight * (MathF.PI * (1 - KenshiLighting.DielectricSpecular));
-        var shape = Planetshine ? NightAmbientShape.At(sun) : Vector3.Zero;
+        var shape = Planetshine ? Vector3.Transform(NightAmbientShape.At(skySun), turn) : Vector3.Zero;
         var ambientSky = new Vector3(1.09f, 1.20f, 1.51f) * (env * 0.96f * (1 + shape.Y));
         var ambientGround = new Vector3(1.11f, 1.05f, 0.96f) * (env * 0.96f * (1 - shape.Y));
         _state = new State
@@ -1570,9 +1582,9 @@ public sealed unsafe class SkyRenderer : IDisposable
     {
         float coverage = hideClouds ? 0f : CloudDensity;
         program.SetStars(MeitouStars, _state.Sun.Y, StarLayers, StarSeconds, StarGain);
-        program.SetCelestialAxes(Clock, Day, Hour);
+        program.SetCelestialAxes(Clock, Day, Hour, LightFrame.Yaw);
         program.SetExtra(PlanetFill, coverage, StarHours);
-        program.SetPlanets(Day, Hour, PlanetTurn);
+        program.SetPlanets(Day, Hour, LightFrame.Rotation * PlanetTurn);
         program.SetClouds(hideClouds
             ? CloudPassValues.Of(in _state, 0f, Vector2.Zero, false, false, Eye, PixelAngle)
             : CloudPass());

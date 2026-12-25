@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Terrain;
 
@@ -43,7 +44,8 @@ internal sealed class ShoreField : IDisposable
     /// <summary>
     /// A finished bake: the world rectangle, and the texels, or the one value every texel has.
     /// </summary>
-    sealed record Baked(float X0, float Z0, float X1, float Z1, bool Uniform, Vector2 Value, float[]? Texels, double Ms, float[]? Coarse = null);
+    sealed record Baked(float X0, float Z0, float X1, float Z1, bool Uniform, Vector2 Value, float[]? Texels, double Ms, float[]? Coarse = null,
+        PlanetLightFrame Frame = default);
 
     /// <summary>
     /// The walls and posts standing in the water round a point (centre, radius; X/Z segments where the buildings' collision cuts the water's
@@ -121,6 +123,16 @@ internal sealed class ShoreField : IDisposable
     /// The bake the shown texture holds (null before the first).
     /// </summary>
     Baked? _shown;
+
+    /// <summary>
+    /// Capture this chart at bake start, even when the worker or its uploads finish after another crossing.
+    /// </summary>
+    internal PlanetLightFrame LightFrame { get; set; }
+
+    /// <summary>
+    /// Coordinates of the currently published field relative to the active chart.
+    /// </summary>
+    internal PlanetLightFrame SampleFrame => _shown is { } shown ? LightFrame.RelativeTo(shown.Frame) : default;
 
     /// <summary>
     /// The shown texture (null before the first bake is uploaded).
@@ -361,7 +373,8 @@ internal sealed class ShoreField : IDisposable
         int buffer = _nextBuffer, coarse = _nextCoarse;
         _nextBuffer ^= 1;
         _nextCoarse = (_nextCoarse + 1) % _coarseBuffers.Length;
-        _job = Task.Run(() => BakeOnWorker(heights, cx, cz, n, t, buffer, coarse, wallsAt));
+        var frame = LightFrame;
+        _job = Task.Run(() => BakeOnWorker(heights, cx, cz, n, t, buffer, coarse, wallsAt) with { Frame = frame });
 
         // The next bake is centred on this snapped point however long it takes, so a long bake is not restarted every frame.
         _centre = (cx, cz);
@@ -429,6 +442,12 @@ internal sealed class ShoreField : IDisposable
     {
         (distance, exposure) = (0, 0);
         if (_shown is not { } shown) return false;
+
+        if (shown.Frame != LightFrame)
+        {
+            var point = SampleFrame.WavePoint(new(x, z));
+            (x, z) = (point.X, point.Y);
+        }
 
         float u = (x - shown.X0) / (shown.X1 - shown.X0), v = (z - shown.Z0) / (shown.Z1 - shown.Z0);
         var value = shown.Coarse is { } coarse ? Filtered(coarse, u, v) : shown.Value;

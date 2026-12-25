@@ -70,6 +70,7 @@ sealed class CameraSync(GameHost host)
         if (host.Gpu?.Streamer is { } streamer)
         {
             streamer.ViewFace = local.ViewFace;
+            streamer.LightFrame = local.LightFrame;
             bool home = local.ViewFace == PlanetFace.PositiveY;
             host.ActiveObjects?.ShowLevel(home);
             host.Gpu.Foliage?.ChangeLandscape(streamer);

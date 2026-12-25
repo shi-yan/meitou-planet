@@ -14,6 +14,7 @@ The client runs population, player orders, AI packages, production, bodies, anim
 construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
 The camera uses one coordinate frame with a [bounded view across neighbouring charts](render-terrain.md#planetary-gameplay-window).
+It carries the [sky and ocean](render-water.md#planetary-crossings) through the same turn.
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.

@@ -148,10 +148,15 @@ sealed class SkyProg : IDisposable
     /// The celestial axes of the Meitou stars for the sun's path <paramref name="clock"/> at the game's <paramref name="day"/> and
     /// <paramref name="hour"/>.
     /// </summary>
-    public void SetCelestialAxes(SkyClock clock, int day, float hour)
+    public void SetCelestialAxes(SkyClock clock, int day, float hour) => SetCelestialAxes(clock, day, hour, 0);
+
+    /// <summary>
+    /// The stars follow the camera's chart axes. SunTurn is positive from X towards Z, opposite to camera yaw.
+    /// </summary>
+    internal void SetCelestialAxes(SkyClock clock, int day, float hour, float yaw)
     {
         // Staging the title's sun must not turn the stars, which stay continuous into the loading sky.
-        var frame = CelestialSphere.Frame(clock with { SunTurn = 0 }, day, hour);
+        var frame = CelestialSphere.Frame(clock with { SunTurn = -yaw }, day, hour);
         P.Set(CelX, frame.X.X, frame.X.Y, frame.X.Z, 0);
         P.Set(CelY, frame.Y.X, frame.Y.Y, frame.Y.Z, 0);
         P.Set(CelZ, frame.Z.X, frame.Z.Y, frame.Z.Z, 0);

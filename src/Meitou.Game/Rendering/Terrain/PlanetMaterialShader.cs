@@ -22,6 +22,8 @@ internal static class PlanetMaterialShader
     /// </summary>
     internal static readonly string Lookups = $$"""
 
+        // The bake and height grids stay in view coordinates. Layer tiling and ambient colour follow the source chart.
+        vec2 layerPoint;
         const mat3 chartAxes[6] = mat3[6]({{string.Join(", ", Enum.GetValues<PlanetFace>().Select(Basis))}});
         const float slotWidth = {{PlanetMaterials.SlotZones * WorldLayout.ZoneSize}}.0;
         const float paintWidth = {{MarsLandscape.WindowZones * WorldLayout.ZoneSize}}.0;

@@ -592,7 +592,15 @@ static partial class WorldFrame
 
         // The atmosphere (SkyRenderer): sky tables, sun and ambient light for this sun and eye height. Thinner air higher up: the
         // haze takes longer to close in the higher the eye.
-        var sun = f.Sun = f.Scene.Clock.SunDirection(f.Hour);
+        var frame = gpu.Streamer?.LightFrame ?? default;
+        gpu.Sky.LightFrame = frame;
+        if (gpu.Water is { } water)
+        {
+            water.LightFrame = frame;
+            water.Planetary = gpu.Streamer?.DrawnFace is not null;
+        }
+
+        var sun = f.Sun = frame.Sun(f.Scene.Clock, f.Hour);
         long skyStep = Stopwatch.GetTimestamp();
         bool held = post.InstantAdaptation;
         UpdateWeather(ref f, held, ref skyStep);

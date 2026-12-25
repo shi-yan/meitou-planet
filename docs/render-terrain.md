@@ -28,7 +28,8 @@ neighbours within six zones of a corner. Generated charts have separate paint an
 even when their local coordinates and layer IDs coincide. Home keeps its own overlay and colour window.
 
 **Observed** in [PlanetMaterialShader](../src/Meitou.Game/Rendering/Terrain/PlanetMaterialShader.cs).
-The terrain shader resolves projected samples with the chart axes from PlanetSurface. Generated
+The terrain shader resolves projected samples with the chart axes from PlanetSurface. Ambient
+colour and the direct-light multiplier follow the source coordinates. Generated
 paint has a dedicated 2048² texture. Its four slots correspond to the central 16×16 zones of the
 biome grid, reused only while the home centre is out of view. The renderer publishes each seven-zone
 window with its biome cells. Distant generated terrain extends the nearest window samples.

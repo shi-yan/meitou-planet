@@ -1526,8 +1526,6 @@ static partial class TerrainShaders
         // coordinate is the point scaled, but the cliff's vertical one (cliffVert), whose derivative cliffVert works out.
         struct GradCoord { vec2 p, dx, dy; float lod; };
         vec3 texDx, texDy;
-        // The bake and height grids stay in view coordinates. Layer tiling follows the source chart.
-        vec2 layerPoint;
         void groundMaps(vec3 address, vec2 dx, vec2 dy, out vec4 mask, out vec4 tint)
         {
             tint = vec4(1.0);
@@ -3240,6 +3238,9 @@ static partial class TerrainShaders
         int at = text.IndexOf(preludeEnd, StringComparison.Ordinal);
         if (at < 0)
             throw new InvalidOperationException("TerrainShaders.Native: the native prelude no longer ends with the gl_VertexID define.");
+        // The ambient map also controls direct light. Sample it on the same chart as the material, leaving shadow receivers in view space.
+        text = text.Replace("atmoAmbientMapAt(world)", "atmoAmbientMapAt(terrain.planetView == 0 ? world : vec3(layerPoint.x, world.y, layerPoint.y))",
+            StringComparison.Ordinal);
         text = text.Insert(at + preludeEnd.Length, ConstantsBlock + PlanetMaterialShader.Lookups);
         if (text.Contains(DerivativeControl, StringComparison.Ordinal))
         {
