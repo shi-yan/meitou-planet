@@ -37,6 +37,7 @@ Not built, by design: the original's in-game level editor and fog editor (`Kensh
 - [native-ui](native-ui.md)
 - [optional-fixes](optional-fixes.md): faithful original behaviour that reads as a bug, each with a Fixes setting or to get one
 - [planet](planet.md) covers the single-world client and surface travel. See the [Zeppelin demo and gameplay roadmap](planet-gameplay.md).
+- [Tharsis](tharsis.md) lists the seven kingdoms, their ancestral houses and the royal court.
 - [render-clouds](render-clouds.md)
 - [render-distance-benchmark](render-distance-benchmark.md)
 - [render-foliage](render-foliage.md)

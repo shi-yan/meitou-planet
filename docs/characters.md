@@ -76,6 +76,11 @@ material. Meitou: `CharacterContent.ItemMaterial` (they were untextured, white, 
 
 ## Shading, poses and LOD
 
+**Verified** (compared RACE paths in `gamedata.base` and `rebirth.mod`, male XML ranges and OGRE pose chunks): Hive Prince, Worker Drone and
+Soldier Drone use `editor_data_stick_{prince,people,soldier}.xml` and `Stick_person{,2,3}.mesh` respectively. Each links the 30-bone
+`male_skeleton.skeleton` and has 16 Body ranges, five head/neck ranges and eight Face morph sliders with nine populated poses on target 1
+(jaw width uses two). The nine male targets in `editor_data_stick_queen.xml` are absent from `Hive_Queen.mesh`.
+
 **Observed HLSL** body/head texture layering uses head UV+(0,1), border-black and body normal.wy.
 **Verified** (`character.hlsl`, `skin.hlsl`; mesh probe 2026-10-21): the binormal is the mesh's own BINORMAL × the tangent's w (w = 1 for a
 three-component tangent). Both human bodies store BINORMAL = cross(tangent, normal); `human_male` has four-component tangents (w ±1),
