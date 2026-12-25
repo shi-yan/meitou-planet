@@ -125,6 +125,19 @@ it showed 50% iron with a selectable heatmap. The same survey at sea returned fi
 
 ## Jobs, combat and saves
 
+**Observed** with a Mars bakery and a Kenshi stone mine in the same local game. The squad bar,
+member hotkeys and control channel use the full player roster. Selecting one worker changes the
+displayed chart. Picking, nearby objects and interaction targets stay local. In `observe --full`,
+read each member's position on its own `face`. Use `select c:slot.generation` then `step 1` while
+paused to inspect another settlement.
+
+**Observed** after saving with a miner at work and reloading. With the farmer selected, the mine
+advanced from 10% to 68%. With the miner selected, both crops grew and the Mars drill went from
+three ore to five. A third member crossed from +Y to +X on a move order while both residents stayed
+at their sites. Reloading on Vulkan restored all three portraits, both plots, five ore and one
+stone with 35% progress on the next. Setup used debug supplies, research and stats for the mine
+and staged the traveller near the boundary.
+
 **Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
 A permanent follow job takes a squad member across the +Y/+X seam. Crossbows and carried turrets can
 hit a target across it while ignoring a nearer chart coordinate on −Y. Bolts keep their launch frame.

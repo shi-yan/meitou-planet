@@ -256,7 +256,7 @@ sealed class PortraitBar(PlayerInterface player)
     /// </summary>
     void EnsureMemberCache(bool wantCells)
     {
-        var snap = player.Session.CurrentSnapshot;
+        var snap = player.RosterSnapshot;
         var active = player.ActiveSquadMembers();
         bool squadsShown = player.SquadWindows.SquadsShown;
         bool charsShown = player.CharactersWindow.Shown;
@@ -363,7 +363,7 @@ sealed class PortraitBar(PlayerInterface player)
     /// <summary>
     /// The number that turns a character's portrait camera (<see cref="CharacterSnapshot.PortraitSerial"/>; 0 for one not in the snapshot).
     /// </summary>
-    public uint PortraitSerial(CharacterId id) => player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id)?.PortraitSerial ?? 0;
+    public uint PortraitSerial(CharacterId id) => player.RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id)?.PortraitSerial ?? 0;
 
     /// <summary>
     /// The conversation window's two portraits over the layout's <c>NpcPortrait</c> and <c>PlayerPortrait</c> frames.

@@ -114,7 +114,7 @@ as the baseline.
 
 | Area | Completion check |
 |---|---|
-| Survival and production | Add visible, hand-mineable deposits. Check split-squad travel and reload with a working [bakery](planet.md#local-planetary-client) and a second occupied settlement. |
+| Survival and production | Add visible, hand-mineable deposits. Extend the [two-settlement run](planet.md#jobs-combat-and-saves) through harvest, bread delivery and feeding while away. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |

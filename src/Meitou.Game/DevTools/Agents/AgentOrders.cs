@@ -139,6 +139,11 @@ sealed class AgentOrders(PlayerInterface player)
     public Vector3? ControlLeadPosition() => player.Selected().FirstOrDefault() is { } lead ? player.Where(lead) : null;
 
     /// <summary>
+    /// Anchor nearby queries on the displayed chart even when the roster spans multiple continents.
+    /// </summary>
+    CharacterSnapshot? ControlLead => player.Selected().FirstOrDefault() ?? player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.IsPlayer);
+
+    /// <summary>
     /// Whether screen point <paramref name="s"/> is inside the window.
     /// </summary>
     bool OnScreen(Vector2 s) => s.X >= 0 && s.X < player.Width && s.Y >= 0 && s.Y < player.Height;
@@ -561,7 +566,7 @@ sealed class AgentOrders(PlayerInterface player)
     {
         foreach (var id in ids)
         {
-            if (ControlCharacter(id) is null)
+            if (ControlCharacter(id) is null && !player.RosterSnapshot.Characters.Any(c => c.Id == id && player.IsViewers(c)))
             {
                 message = $"no character {CharacterKey(id)}";
                 return false;
@@ -614,7 +619,7 @@ sealed class AgentOrders(PlayerInterface player)
     {
         var snap = player.Session.CurrentSnapshot;
         var squad = player.ActiveSquadMembers();
-        var lead = player.Selected().FirstOrDefault() ?? snap.Characters.FirstOrDefault(c => c.IsPlayer);
+        var lead = ControlLead;
         var from = lead is null ? Vector3.Zero : player.Where(lead);
         var keys = squad.Select(CharacterKey).ToList();
         keys.AddRange(snap.Characters.Where(c => !squad.Contains(c.Id)).OrderBy(c => Vector3.DistanceSquared(player.Where(c), from))
@@ -628,8 +633,7 @@ sealed class AgentOrders(PlayerInterface player)
     public List<string> ControlCarriedItemNames()
     {
         var who = ControlOrderers();
-        var id = who.Count > 0 ? who[0] : (player.Selected().FirstOrDefault()
-            ?? player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.IsPlayer))?.Id ?? CharacterId.None;
+        var id = who.Count > 0 ? who[0] : ControlLead?.Id ?? CharacterId.None;
         return ControlCharacter(id)?.ItemGrid is { } grid ? [.. grid.Items.Select(i => i.Name).Where(n => n.Length > 0).Distinct()] : [];
     }
 
@@ -638,7 +642,7 @@ sealed class AgentOrders(PlayerInterface player)
     /// </summary>
     public List<string> ControlGroundItemKeys()
     {
-        var lead = player.Selected().FirstOrDefault() ?? player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.IsPlayer);
+        var lead = ControlLead;
         var from = lead is null ? Vector3.Zero : player.Where(lead);
         List<string> keys = ["nearest"];
         keys.AddRange(player.Session.CurrentSnapshot.GroundItems.OrderBy(g => Vector3.DistanceSquared(g.Position, from)).Take(20)
@@ -728,8 +732,7 @@ sealed class AgentOrders(PlayerInterface player)
     public string? ControlCombatStatusJson(CharacterId? id, out string error)
     {
         error = "";
-        var snap = player.Session.CurrentSnapshot;
-        var c = id is { } want ? ControlCharacter(want) : player.Selected().FirstOrDefault() ?? snap.Characters.FirstOrDefault(x => x.IsPlayer);
+        var c = id is { } want ? ControlCharacter(want) : ControlLead;
         if (c is null)
         {
             error = id is null ? "no player character" : $"no character {CharacterKey(id.Value)}";
@@ -887,7 +890,7 @@ sealed class AgentOrders(PlayerInterface player)
     public bool ControlPickup(string which, out string message)
     {
         var items = player.Session.CurrentSnapshot.GroundItems;
-        var lead = player.Selected().FirstOrDefault() ?? player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.IsPlayer);
+        var lead = ControlLead;
         if (lead is null)
         {
             message = "refused: no player character";
@@ -1428,7 +1431,7 @@ sealed class AgentOrders(PlayerInterface player)
     /// </summary>
     void WriteSquadMember(Utf8JsonWriter w, CharacterSnapshot c, bool full)
     {
-        var at = player.Where(c);
+        var at = c.Face == player.Session.CurrentSnapshot.ViewFace ? player.Where(c) : c.Position;
         bool detail = c.Hud is not null || c.HealthParts.Count > 0;
         w.WriteStartObject();
         w.WriteString("id", CharacterKey(c.Id));
@@ -1619,8 +1622,8 @@ sealed class AgentOrders(PlayerInterface player)
     {
         var snap = player.Session.CurrentSnapshot;
         var facts = Facts();
-        var squad = snap.Characters.Where(c => c.IsPlayer).ToList();
-        var lead = squad.FirstOrDefault(c => c.Selected) ?? squad.FirstOrDefault();
+        var squad = player.RosterSnapshot.Characters.Where(c => c.IsPlayer).ToList();
+        var lead = ControlLead;
         var inv = CultureInfo.InvariantCulture;
         static string Str(string? v) => v is null ? "null" : JsonSerializer.Serialize(v);
         var f = new List<(string Key, string Value)>();
@@ -1681,8 +1684,8 @@ sealed class AgentOrders(PlayerInterface player)
     {
         var snap = player.Session.CurrentSnapshot;
         var facts = Facts();
-        var squad = snap.Characters.Where(c => c.IsPlayer).ToList();
-        var lead = squad.FirstOrDefault(c => c.Selected) ?? squad.FirstOrDefault();
+        var squad = player.RosterSnapshot.Characters.Where(c => c.IsPlayer).ToList();
+        var lead = ControlLead;
         var from = lead is null ? player.Session.Camera.Current.Target : player.Where(lead);
         var area = new ObserveArea(from, new Vector2(from.X, from.Z), radius, full);
         using var stream = new MemoryStream();
@@ -2335,7 +2338,7 @@ sealed class AgentOrders(PlayerInterface player)
     public string? ControlCharacterJson(CharacterId id)
     {
         if (ControlCharacter(id) is not { } c) return null;
-        var lead = player.Selected().FirstOrDefault() ?? player.Session.CurrentSnapshot.Characters.FirstOrDefault(p => p.IsPlayer);
+        var lead = ControlLead;
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
             WriteNearby(w, c, lead is null ? player.Session.Camera.Current.Target : player.Where(lead), true);

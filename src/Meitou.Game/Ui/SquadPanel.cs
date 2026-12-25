@@ -242,7 +242,7 @@ sealed class SquadPanel(PlayerInterface player)
         int maxSize = SquadSizeCap(snapshot);
         var cells = player.PortraitBar.MemberCellsById();
 
-        var byId = snapshot.Characters.Where(player.IsViewers).ToDictionary(c => c.Id);
+        var byId = player.RosterSnapshot.Characters.Where(player.IsViewers).ToDictionary(c => c.Id);
         var area = panel.Bounds;
         var clip = panel.Clip is { } outer ? area.Intersect(outer) : area;
         float boxHeight = area.Height * SquadBoxShare, boxWidth = area.Width - SquadScrollBar * player.UiScale;
@@ -628,7 +628,7 @@ sealed class SquadPanel(PlayerInterface player)
             return;
         }
 
-        var who = player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id);
+        var who = player.RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id);
         string name = who is null ? "" : player.ShownName(who, ShownPlace.Window);
         string question = Loc.Tr("Dismiss character '{1}'?", name);
         bool shared = ClanLeavePanel.CanLeave(player.Session.CurrentSnapshot);

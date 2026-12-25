@@ -518,7 +518,29 @@ sealed class CharacterFeed(GameHost host)
             if (hatless is not null) HatLooks.ListHidden(list.Items, in instance, hatless);
         }
 
+        AddRemotePortraits(list, current);
         AddGarru(list, current);
+    }
+
+    /// <summary>
+    /// Keep a distant squad member available to the portrait atlas without drawing it in the local world. A neighbour
+    /// projected across a nearby seam already has a draw instance.
+    /// </summary>
+    void AddRemotePortraits(CharacterDrawList list, WorldSnapshot current)
+    {
+        if (_portraitKeys.Count == 0 || host.Session is not WorldSession { World.Planet: not null } local) return;
+
+        foreach (var member in local.Published.Characters)
+        {
+            if (!member.IsPlayer || member.Appearance is null || !PortraitWanted(member.Id)) continue;
+            if (CurrentOf(current, member.Id) is not null) continue;
+
+            var look = WorldLook(member, out var hatless);
+            var instance = new CharacterInstance(DrawKey(member.Id), look, host.Camera.Eye, 0, [])
+                { Hidden = true, IsPlayer = true, Scale = member.Scale, Build = member.Build };
+            list.Add(instance);
+            if (hatless is not null) HatLooks.ListHidden(list.Items, in instance, hatless);
+        }
     }
 
     /// <summary>
@@ -792,6 +814,7 @@ sealed class CharacterFeed(GameHost host)
     {
         if (fill.Editing is null)
         {
+            AddRemotePortraits(list, fill.Current);
             AddGarru(list, fill.Current);
             host.Decapitation.AddHeads(list);
             host.CustomStartPreview.AddInstances(list, fill.Eye);

@@ -2412,10 +2412,15 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     internal IReadOnlyList<CharacterId> SelectedIds() => [.. Selected().Select(c => c.Id)];
 
     /// <summary>
+    /// Squad membership and portraits span the planet. Picking and nearby interactions still use the displayed chart.
+    /// </summary>
+    internal WorldSnapshot RosterSnapshot => Session is WorldSession { World.Planet: not null } local ? local.Published : Session.CurrentSnapshot;
+
+    /// <summary>
     /// The ids of the player's characters in the snapshot.
     /// </summary>
     internal IReadOnlyList<CharacterId> PlayerCharacters() =>
-        [.. Session.CurrentSnapshot.Characters.Where(c => c.IsPlayer).Select(c => c.Id)];
+        [.. RosterSnapshot.Characters.Where(c => c.IsPlayer).Select(c => c.Id)];
 
     /// <summary>
     /// The active squad's members in squad order, the first leading (the squad bar's; the number keys and select_all pick from them, the original's

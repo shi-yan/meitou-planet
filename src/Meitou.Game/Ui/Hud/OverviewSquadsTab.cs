@@ -62,7 +62,7 @@ internal sealed class OverviewSquadsTab
     public void Draw(KitCanvas canvas, PlayerInterface player, UiRect r, float s,
         SampledTexture? portraitAtlas, int portraitAtlasW, int portraitAtlasH)
     {
-        var snapshot = player.Session.CurrentSnapshot;
+        var snapshot = player.RosterSnapshot;
         var squads = snapshot.PlayerSquads;
         int maxSquadSize = player.SquadWindows.SquadSizeCap(snapshot);
         int maxFactionSize = player.SquadWindows.FactionHeadCap(snapshot);
