@@ -99,12 +99,12 @@ public sealed partial class AiSystem
     /// <summary>
     /// <see cref="CurrentTown"/> for any system that has the population data.
     /// </summary>
-    internal static CampaignTown TownAt(PopulationData data, World world, Vector3 p)
+    internal static CampaignTown TownAt(PopulationData data, World world, Vector3 p, Data.World.PlanetFace face = default)
     {
         var at = Flat(p);
         var best = CampaignTown.None;
         float bestD = float.MaxValue, bestR = 0;
-        if (data.TownIndex.Nearest(at) is ( >= 0 and var nearest, var nearestD))
+        if (face == default && data.TownIndex.Nearest(at) is ( >= 0 and var nearest, var nearestD))
         {
             var site = data.Sites[nearest];
             (best, bestD, bestR) = (CampaignTown.OfSite(site.Index), nearestD, site.Town.Radius);
@@ -112,7 +112,7 @@ public sealed partial class AiSystem
 
         foreach (var town in world.Buildings.Towns)
         {
-            if (town.Face != default) continue;
+            if (town.Face != face) continue;
 
             float d = Vector2.DistanceSquared(at, Flat(town.Position));
             if (d < bestD) (best, bestD, bestR) = (CampaignTown.OfPlayer(town.Number), d, town.Radius);

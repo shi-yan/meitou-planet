@@ -77,10 +77,13 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
         _wanted.Clear();
         foreach (ref readonly var actor in world.Characters.Next)
         {
-            if (!actor.Alive || actor.Surface.Face != face) continue;
+            if (!actor.Alive) continue;
             if (space.LoadedZones is { } loaded && !loaded.Contains(actor.Surface.Zone)) continue;
 
-            Include(actor.Surface, space.LoadedZones);
+            if (actor.Surface.Face == face) Include(actor.Surface, space.LoadedZones);
+            else if (coverage is not null && Math.Max(Math.Abs(actor.Surface.X), Math.Abs(actor.Surface.Z)) >= WorldLayout.HalfWorldSize - Reach
+                && PlanetSurface.TryView(face, actor.Surface, Reach, out var at, out _))
+                Include(new(face, at.X, at.Z), space.LoadedZones);
         }
 
         var patches = space.Terrain.Patches(face);
@@ -112,6 +115,8 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     /// </summary>
     void Include(SurfacePosition p, IReadOnlySet<PlanetZone>? loaded)
     {
+        if (coverage is { Count: 0 }) return;
+
         const int edge = WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
         if (coverage is null && Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) > edge + Reach) return;
 
@@ -138,7 +143,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
         if (!Walk.TryStand(a.X, a.Z, a.Y, out a.Y) || !Walk.TryStand(b.X, b.Z, a.Y, out b.Y)) return Passage.Blocked;
 
         var delta = new Vector2(b.X - a.X, b.Z - a.Z);
-        if (Vector2.DistanceSquared(Walk.Slide(a, delta, (float)radius), delta) > 1e-8f) return Passage.Blocked;
+        if (Vector2.DistanceSquared(Walk.SlideWithin(a, delta, (float)radius, coverage is not null), delta) > 1e-8f) return Passage.Blocked;
         if (!Walk.LineOfSight(a, b)) return Passage.Blocked;
 
         height = b.Y;
@@ -180,5 +185,10 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     /// <summary>
     /// Local coordinates are meaningful only inside one chart.
     /// </summary>
-    static Vector3 Local(SurfacePosition p) => new((float)p.X, (float)p.Height, (float)p.Z);
+    static Vector3 Local(SurfacePosition p)
+    {
+        // The closed chart owns its positive edge. Casting to float can also round a stride just inside it to the first nonexistent tile.
+        float last = MathF.BitDecrement(WorldLayout.HalfWorldSize);
+        return new(Math.Min(last, (float)p.X), (float)p.Height, Math.Min(last, (float)p.Z));
+    }
 }

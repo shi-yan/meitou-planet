@@ -609,7 +609,19 @@ public static class StandardSystems
                 _carry.Assembly = new CharacterAssembly(_data);
                 _carry.Data = _data;
                 _systems.Add(StandardParts.Carry, _carry);
-                if (_o.Planetary) return;
+                if (_o.Planetary)
+                {
+                    if (_population is not null && Has(StandardParts.Construction) && !Has(StandardParts.Crime))
+                    {
+                        var doors = new Locks.LockSystem(_data.Bodies.Constants, _data.BodyOptions);
+                        _systems.Add(StandardParts.Construction, new Planet.PlanetDoors(doors));
+                    }
+
+                    if (_population is not null && Has(StandardParts.Ai) && Has(StandardParts.Feed))
+                        _systems.Add(StandardParts.Carry, new Planet.PlanetMeals(_data, _population, _carry));
+
+                    return;
+                }
 
                 // Raiders lifting the downed and carrying them to a cage of their faction: right after the carry system, whose lift and links it
                 // uses; it adds nothing to the hash until one runs.

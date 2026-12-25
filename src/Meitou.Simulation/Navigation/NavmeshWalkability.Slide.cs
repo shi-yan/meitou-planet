@@ -46,7 +46,12 @@ public sealed partial class NavmeshWalkability
     /// more (docs/game/pathfinding.md "Walls"). Only walls the move closes on stop it, so a body already nearer than its radius can still move along
     /// or away. Off the loaded zones: the whole step.
     /// </summary>
-    public Vector2 Slide(Vector3 from, Vector2 step, float radius)
+    public Vector2 Slide(Vector3 from, Vector2 step, float radius) => SlideWithin(from, step, radius, false);
+
+    /// <summary>
+    /// A planetary chart ends at a tile border the next chart continues. Keep real obstructions but omit artificial perimeter edges.
+    /// </summary>
+    internal Vector2 SlideWithin(Vector3 from, Vector2 step, float radius, bool joinsNeighbour)
     {
         var w = _world;
         if (step == Vector2.Zero || radius <= 0 || !w.Contains(WorldLayout.ZoneOf(from.X, from.Z))) return step;
@@ -54,6 +59,7 @@ public sealed partial class NavmeshWalkability
         var walls = s_wallScratch ??= [];
         walls.Clear();
         GatherWalls(w, from, radius + step.Length() + 1, walls);
+        if (joinsNeighbour) walls.RemoveAll(ChartBorder);
         if (walls.Count == 0) return step;
         var start = new Vector2(from.X, from.Z);
         float t = Sweep(walls, start, step, radius, out var normal);
@@ -65,6 +71,13 @@ public sealed partial class NavmeshWalkability
         if (rest.LengthSquared() > 1e-8f) at += rest * Sweep(walls, at, rest, radius, out _);
         return at - start;
     }
+
+    /// <summary>
+    /// Only a whole edge along the map boundary is a chart cut. A wall meeting the boundary still blocks the walker.
+    /// </summary>
+    static bool ChartBorder(Wall wall) =>
+        wall.A.X == wall.B.X && Math.Abs(wall.A.X) == WorldLayout.HalfWorldSize
+        || wall.A.Y == wall.B.Y && Math.Abs(wall.A.Y) == WorldLayout.HalfWorldSize;
 
     /// <summary>
     /// The fraction of <paramref name="step"/> a circle at <paramref name="from"/> moves before it touches a wall it is closing on (1: none), and the

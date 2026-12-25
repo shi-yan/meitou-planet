@@ -52,11 +52,13 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         var current = (world.Buildings.Revision, world.Buildings.Moves);
         if (_seen != current)
         {
-            foreach (var site in world.Buildings.All)
+            foreach (var face in Enum.GetValues<PlanetFace>())
             {
-                if (site.Face == PlanetFace.PositiveY || site.Stowed || _charts.ContainsKey(site.Face)) continue;
+                if (face == PlanetFace.PositiveY || _charts.ContainsKey(face)) continue;
+                if (!world.Buildings.All.Any(site => !site.Stowed
+                    && BuildingChart.Project(face, site.Face, site.Position, site.Rotation, NavRuntimeBuildings.Reach, out _, out _))) continue;
 
-                _charts.Add(site.Face, _home.BuildingChart(terrain, site.Face));
+                _charts.Add(face, _home.BuildingChart(terrain, face));
             }
 
             foreach (var (face, chart) in _charts) chart.Refresh(world, face);
@@ -196,8 +198,37 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         if (from.Face == to.Face && Mesh(to) is { } mesh && mesh.Contains(from))
             return mesh.Step(from, to, radius, out height);
 
+        if (from.Face != to.Face)
+        {
+            height = from.Height;
+            if (Mesh(from) is { } leaving && Boundary(from, to) is { } exit)
+            {
+                var result = leaving.Step(from, exit, radius, out height);
+                if (result != Passage.Clear) return result;
+            }
+
+            if (Mesh(to) is { } arriving && Boundary(to, from) is { } entry)
+                return arriving.Step(entry with { Height = height }, to, radius, out height);
+        }
+
         height = terrain.TravelHeight(to);
         return Steep(to) ? Passage.Blocked : Passage.Clear;
+    }
+
+    /// <summary>
+    /// Clip a short sweep to the closed chart. Each side checks its own building polygons up to the crossing.
+    /// </summary>
+    static SurfacePosition? Boundary(SurfacePosition inside, SurfacePosition outside)
+    {
+        if (!PlanetSurface.TryView(inside.Face, outside, WorldLayout.SampleSpacing, out var end, out _)) return null;
+
+        const double edge = WorldLayout.HalfWorldSize;
+        double dx = end.X - inside.X;
+        double dz = end.Z - inside.Z;
+        double Limit(double x, double d) => d == 0 ? 1 : (Math.CopySign(edge, d) - x) / d;
+        double t = Math.Clamp(Math.Min(Limit(inside.X, dx), Limit(inside.Z, dz)), 0, 1);
+
+        return inside with { X = inside.X + dx * t, Z = inside.Z + dz * t };
     }
 
     /// <summary>

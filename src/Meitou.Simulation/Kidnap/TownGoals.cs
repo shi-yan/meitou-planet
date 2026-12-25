@@ -204,7 +204,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// </summary>
     internal void Look(World world, int every)
     {
-        owner.BeginLook(world);
+        if (!owner.FoodOnly) owner.BeginLook(world);
         try
         {
             bool round = _round.Applies(world);
@@ -307,7 +307,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         var table = world.Characters;
         cold ??= table.Cold(slot)!;
         var at = table.Next[slot].Position;
-        var town = AiSystem.TownAt(owner.PopulationData, world, at);
+        var town = owner.TownOf(world, slot);
         return new Looker(world, slot, table.IdOf(slot), cold, cold.Ai!.Squad, at, town, readOnly);
     }
 
@@ -322,6 +322,12 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         if (me.ReadOnly && NeedsTickThread(me))
         {
             look.Serial = true;
+            return;
+        }
+
+        if (owner.FoodOnly)
+        {
+            if (me.Cold.IsPlayer && me.Town.PlayerTown > 0) FindFood(me, me.Town, ref look);
             return;
         }
 
@@ -431,6 +437,15 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     }
 
     /// <summary>
+    /// Share the ordinary player store finder, hunger threshold and room checks.
+    /// </summary>
+    void FindFood(in Looker me, CampaignTown foodTown, ref TownLook look)
+    {
+        if (AiSystem.WeighsGoal(me.World, me.Slot, TaskType.AquireFoodAtHomebase))
+            look.Food = StorePickOf(me.Id, owner.FoodPick(me.World, me.Slot, me.Cold, me.At, me.Town, foodTown));
+    }
+
+    /// <summary>
     /// The store finders: 243's food store (a player-faction character's among its faction's stores, <see cref="TownDutySystem.FoodPick"/>), 131's
     /// store to loot and 184's storage for stolen goods.
     /// </summary>
@@ -441,8 +456,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         // 243 and 131 search the blackboard's target town (Blackboard.Destination), else the current one, else the 3 x 3 zone cells round the member
         // (FUN_1408cb650).
         var foodTown = me.Squad.Ai is { Destination.IsNone: false } target ? target.Destination : me.Town;
-        if (AiSystem.WeighsGoal(world, slot, TaskType.AquireFoodAtHomebase))
-            look.Food = StorePickOf(me.Id, owner.FoodPick(world, slot, cold, me.At, me.Town, foodTown));
+        FindFood(me, foodTown, ref look);
 
         if (AiSystem.WeighsGoal(world, slot, TaskType.LootFoodAndStuff)) look.Loot = StorePickOf(me.Id, owner.LootPick(world, cold, me.At, foodTown));
 
@@ -807,10 +821,22 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     #region Registration
 
     /// <summary>
+    /// Food retrieval is also available on worlds without the other town duties.
+    /// </summary>
+    void RegisterFood(DutyGoals goals) =>
+        goals.Register(TaskType.AquireFoodAtHomebase, new FoodRun(this), TaskType.GrabOneFood);
+
+    /// <summary>
     /// Registers the town goals with the rows of their plans the act-outs carry out (<see cref="DutyGoals.Register"/>).
     /// </summary>
     internal void Register(DutyGoals goals)
     {
+        if (owner.FoodOnly)
+        {
+            RegisterFood(goals);
+            return;
+        }
+
         goals.Register(TaskType.PickupIntrudersTown, new Lifting(this, _intruders, TownDutyKind.Lift), TaskType.LiftPerson);
         goals.Register(TaskType.PickupIntruders, new Lifting(this, _guests, TownDutyKind.HomeLift), TaskType.LiftPerson);
         goals.Register(TaskType.FindADeadGuy, new Lifting(this, _corpses, TownDutyKind.CorpseLift), TaskType.LiftPerson);
@@ -820,7 +846,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         goals.Register(TaskType.TakeIntruderOutside, new CarryingOut(this));
         goals.Register(TaskType.TakeIntruderOutsideTown, new CarryingOut(this));
         goals.Register(TaskType.FindBedAndPutIn, new Bedding(this), TaskType.PutSomeoneInBed);
-        goals.Register(TaskType.AquireFoodAtHomebase, new FoodRun(this), TaskType.GrabOneFood);
+        RegisterFood(goals);
         goals.Register(TaskType.LootFoodAndStuff, new FoodLooting(this), TaskType.LootContainer);
         goals.Register(TaskType.PutLootInStorage, new Stashing(this), TaskType.FillMachine);
         goals.Register(TaskType.LootStolenGoods, new Confiscating(this), TaskType.Pickup);

@@ -8,7 +8,9 @@ using Meitou.Data.Gameplay.Combat;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.World;
 using Meitou.Simulation;
+using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Factions;
@@ -969,6 +971,49 @@ public class ProductionTests
 
         Assert.True(stored && farm.Inputs[0].Count > 0, $"tank {tank.Items.Count}, farm {farm.Inputs[0].Count}");
         Assert.Equal((1, 0), (rig.Count(farmer, Crop), tank.Items.Count(i => i.Record == Crop)));
+    }
+
+    /// <summary>
+    /// The traveller on another chart cannot take a stored loaf at matching coordinates. The resident walks to it and takes a bite.
+    /// </summary>
+    [Fact, Slow]
+    public void Mars_outpost_feeds_its_resident_while_a_squadmate_is_away()
+    {
+        var db = InstallData.BaseGame;
+        Assert.SkipWhen(db is null, "Kenshi install not found.");
+        var data = SyntheticTown.Data(SyntheticTown.Database());
+        using var population = new PopulationSystem(data);
+        var carry = new CarrySystem(Constants, BodyOptions.Default, 1) { PlayerLiftsOnly = true };
+        var duties = new PlanetMeals(data, population, carry);
+        using var map = FlatMap();
+        var feed = new FeedSystem(new ItemFactory(db!, Constants));
+        using var rig = new Rig(db!, Constants, ["868-gamedata.base"], terrain: new PlanetTerrain(map),
+            faces: [PlanetFace.PositiveX], extra: [new AiSystem(data), carry, duties, feed]);
+        var world = rig.World;
+        var town = world.Buildings.AddTown(At, PlayerFaction);
+        town.Face = PlanetFace.PositiveX;
+        world.Buildings.Find(rig.Sites[0])!.Town = town.Number;
+        var away = rig.Spawn(new(PlanetFace.NegativeX, At.X, At.Z, At.Y), "traveller", StatsEnumerated.Farming, 1);
+        var remote = world.Characters.Cold(away.Slot)!.Medical!;
+        remote.Hunger = 2;
+        world.RunTick();
+        var basket = rig.Machine(0).Storage!;
+        basket.Add(rig.Items.Create("1946-gamedata.base", 1)!);
+        world.RunTicks(300);
+        Assert.Single(basket.Items);
+        Assert.Equal(0, remote.Fed);
+
+        var farmer = rig.Add(0, new Vector3(200, 0, 0), StatsEnumerated.Farming, 1);
+        var local = world.Characters.Cold(farmer.Slot)!.Medical!;
+        local.Hunger = 2;
+        world.RunTicks(10);
+        Assert.Single(basket.Items);
+        for (int tick = 0; local.Fed == 0 && tick < 1800; tick++) world.RunTick();
+
+        Assert.True(local.Fed > 0);
+        Assert.Empty(basket.Items);
+        Assert.Equal(0, remote.Fed);
+        Assert.True(Vector3.Distance(At, world.Characters.Previous[farmer.Slot].Position) < 100);
     }
 
     /// <summary>

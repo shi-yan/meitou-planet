@@ -37,6 +37,12 @@ empty, harvesting a full wheat crop, replanting and delivering bread. Supply the
 and climate directories as `MEITOU_PLANET_MARS` and `MEITOU_PLANET_CLIMATE` to include terrain,
 tree collision and building navigation. Without them the test uses flat terrain and synthetic climate.
 
+**Verified** by `ProductionTests.Mars_outpost_feeds_its_resident_while_a_squadmate_is_away`.
+The ordinary hungry player goal walks to an owned store in the current outpost and takes one item.
+Matching coordinates on another face cannot supply it. **Observed** with the saved bakery after harvest.
+The farmer ate repeatedly over three game days while continuing field work. Backpack sharing uses
+surface distance and height. Planetary food searches exclude level fixtures and looting.
+
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
 The globe opens with +Z north and depicts sea ice on the northern ocean. The home chart uses the installed GUI_Map.dds.
@@ -210,6 +216,16 @@ on +X blocks a wall crossing and supports walking on its upper floor. The host d
 and reopens the entrance. Articulated bodies and server proxies land on the upper floor.
 Parallel throws pass through the closed door leaf and stop at the adjacent wall in both physics
 paths. Dismantling removes the mesh and collision triangles on the next tick.
+
+**Verified** by `PlanetBuildingTests.Gate_and_walls_block_on_both_sides_of_a_turning_edge`.
+A gate spanning +X and +Z uses one door key. Both charts include the projected geometry before
+the walker crosses. The sweep checks both sides of a diagonal step and ignores the artificial
+tile perimeter for body clearance. Solid wall spans on each side remain impassable.
+
+**Observed** in the coordinated client. An installed makeshift gate straddled +X and −Y.
+Closing and locking it stopped the walker. Unlocked, it opened on approach. Both walls and the gate
+survived reload. Their two owning charts retain separate outpost records. Use the owning building’s
+door panel for open, close and lock commands. Door picking is local to its chart.
 
 **Observed** in the simulation. With navigation attached, each non-home chart streams meshes near
 actors for zones reached by player placements. The builder uses that chart's terrain and edits,

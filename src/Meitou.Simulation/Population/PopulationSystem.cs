@@ -1025,7 +1025,15 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         if (world.Player.Exists) GatherPlayers(world);
 
         var camera = CameraToLoad(world);
-        if (_players.Count == 0 && camera is null) return;
+        if (_players.Count == 0 && camera is null)
+        {
+            if (world.Planet is null) return;
+
+            // The first rendered frame may have requested home zones before following the saved player onto Mars.
+            // No ticks pass under the loading screen, so such requests cannot age out on their own.
+            if (_preparingLoad) _loadedUntil.Clear();
+            if (_loadedUntil.Count == 0 && _active.Count == 0) return;
+        }
 
         PublishZones(world, camera);
         long grace = (long)Math.Ceiling(_settings.UnloadGraceSeconds / world.TickSeconds);

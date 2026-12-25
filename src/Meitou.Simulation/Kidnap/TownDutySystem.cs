@@ -220,6 +220,10 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// The town goals' picks and goals (the chooser's side).
     /// </summary>
     TownGoals? _goals;
+    /// <summary>
+    /// Planetary play uses only the player food goal. Other town duties depend on unqualified level locations.
+    /// </summary>
+    internal bool FoodOnly { get; init; }
 
     /// <summary>
     /// The engine goals of the world (the AI's), resolved at the first step.
@@ -348,6 +352,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         // "Spread sweeps").
         int every = world.Every(Settings.LookEveryTicks);
         Goals.Look(world, every);
+        if (FoodOnly) return;
+
         var requests = _requests.Find(world, ColdColumn.Mind, static (t, s) =>
         {
             return t.Next[s].Alive && t.Cold(s)?.Ai is { DitchRequest: true } or { FetchRequest: true };
@@ -902,7 +908,11 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// <summary>
     /// The town the member in <paramref name="slot"/> stands in.
     /// </summary>
-    CampaignTown TownOf(World world, int slot) => AiSystem.TownAt(data, world, world.Characters.Next[slot].Position);
+    internal CampaignTown TownOf(World world, int slot)
+    {
+        ref readonly var actor = ref world.Characters.Next[slot];
+        return AiSystem.TownAt(data, world, actor.Position, actor.Surface.Face);
+    }
 
     /// <summary>
     /// 273, 223 and 138's act-out (and 137's while it carries no corpse): the lift of the plan's body as a goal's task on the goal's row; false when
@@ -1072,6 +1082,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     internal bool StartStoreRun(World world, in DutyAsk ask, IReadOnlyList<PlanStep> plan, TownDutyKind kind, (string Id, Vector3 At)? picked)
     {
         if (PlanTargetOf(plan) is not { } target || picked is not var (store, at) || Flat(at) != Flat(target.Position)) return false;
+        if (FoodOnly && !LocalStore(world, ask.Slot, store)) return false;
 
         var cold = world.Characters.Cold(ask.Slot)!;
         var spot = Flat(at);
@@ -1272,6 +1283,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
             {
                 if (m.Storage is not { } s || !s.Items.Any(i => Edible(i, animal, race))
                         || world.Buildings.Find(m.Site) is not { Complete: true } site
+                                || FoodOnly && (site.Stowed || site.Face != world.Buildings.FindTown(town.PlayerTown)?.Face)
                                 || !InScope(world, town, at, SiteTown(world, site), site.Position))
                     continue;
 
@@ -1283,6 +1295,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
                     (best, bestD, bestRank) = ((m.Site, Flat(site.Position)), d, rank);
             }
         }
+
+        if (FoodOnly) return best;
 
         foreach (var f in world.Fixtures.All)
         {
@@ -2124,6 +2138,16 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         StoreInventory(world, storeId) is { } store && c.Inventory is { } inv && FoodToTake(store, c) is { } item && inv.HasRoomFor(item);
 
     /// <summary>
+    /// Recheck a cached pick after a crossing or ownership change, including on arrival.
+    /// </summary>
+    static bool LocalStore(World world, int slot, string id)
+    {
+        ref readonly var actor = ref world.Characters.Next[slot];
+        return world.Buildings.Find(id) is { Complete: true, Stowed: false } site
+            && site.Face == actor.Surface.Face && site.Owner == world.Characters.Cold(slot)!.Faction;
+    }
+
+    /// <summary>
     /// One tick of a food run: walking to the store, then taking one food item; false when it is over.
     /// </summary>
     bool StepFood(World world, TownDuty d, int g, CharacterCold gc)
@@ -2132,6 +2156,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         ref var gn = ref table.Next[g];
         if (d.Target is not { } id || StoreInventory(world, id) is not { } store || gc.Inventory is not { } into)
             return End(world, d);
+
+        if (FoodOnly && !LocalStore(world, g, id)) return End(world, d);
 
         if (AtStore(world, gn, id))
         {

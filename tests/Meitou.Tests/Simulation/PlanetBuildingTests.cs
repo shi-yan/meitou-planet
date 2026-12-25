@@ -86,6 +86,82 @@ public class PlanetBuildingTests
     }
 
     /// <summary>
+    /// A single gate straddles the +X to +Z turn. The only walker is on +X, so the other half must stream before crossing.
+    /// </summary>
+    [Fact]
+    public async Task Gate_and_walls_block_on_both_sides_of_a_turning_edge()
+    {
+        var install = InstallData.Install;
+        Assert.SkipWhen(install is null, "Kenshi install not found.");
+        var db = InstallData.BaseGame!;
+        using var map = TerrainHeightmap.Open(new MemoryStream(World.TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300))));
+        using var nav = new NavSystem(install!, db, new(), (_, _) => 300);
+        using var world = new PlanetWorldSource(new PlanetTerrain(map) { AuthoredCoasts = true }, nav).Create(new());
+        var parts = Meitou.Data.Gameplay.Construction.BuildingBuildData.LoadAll(db).ToDictionary(b => b.Id);
+        var plans = MarsOutpost.Entrance(world.Planet!.Terrain, id => parts[id]).ToArray();
+        const int edge = WorldLayout.HalfWorldSize;
+        const PlanetFace view = PlanetFace.PositiveX;
+        var door = nav.Walkability.DoorGeometry!.Spot(plans[1].Record, 0)!.Value;
+        var offset = new Vector3(1200, 300, edge - 1) - plans[1].Position - door.Centre;
+        foreach (var source in plans)
+        {
+            var plan = PlanetDisplay.Resolve(view, source with { Position = source.Position + offset });
+            world.Buildings.Add(new BuildSite
+            {
+                Id = world.Buildings.NewId(WorldLayout.ZoneOf(plan.Position.X, plan.Position.Z)), Record = plan.Record, Position = plan.Position,
+                Rotation = plan.Rotation, Face = plan.Face, Complete = true, Materials = []
+            });
+        }
+
+        SurfacePosition Point(float x, float z) => PlanetSurface.Resolve(view, 1200 + x, edge + z) with { Height = 300 };
+        var start = Point(-45, -10);
+        var other = Point(-45, 10);
+        Assert.NotEqual(start.Face, other.Face);
+        world.Characters.Spawn(new CharacterHot { Surface = start }, new CharacterCold(), 0);
+        world.RunTick();
+        var navigation = world.Planet.Navigation;
+        bool Pending(SurfacePosition p) => navigation.Mesh(p)!.Walk.AwaitsMesh((float)p.X, (float)p.Z);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        while (Pending(start) || Pending(other))
+        {
+            await Task.Delay(20, timeout.Token);
+            world.RunTick();
+        }
+
+        foreach (var plan in new[] { plans[0], plans[2] })
+        {
+            float z = plan.Position.Z + offset.Z - edge + parts[plan.Record].LinkLength / 2;
+            Assert.Equal(Passage.Blocked, navigation.Sweep(Point(-45, z), Point(45, z), 4));
+        }
+
+        var gate = world.Buildings.All[1];
+        Assert.Equal(Passage.Clear, navigation.Sweep(Point(-90, -4), Point(-90, 0), 4));
+        Assert.Equal(Passage.Clear, navigation.Sweep(Point(-90, 0), Point(-90, 4), 4));
+        Assert.Equal(Passage.Clear, navigation.Sweep(Point(-90, -12), Point(-90, 12), 4));
+        Assert.Equal(Passage.Clear, navigation.Sweep(Point(-90, 12), Point(-90, -12), 4));
+
+        var diagonalStart = Point(-8, -2);
+        var diagonalEnd = Point(8, 2);
+        Assert.Equal(Passage.Clear, navigation.Sweep(diagonalStart, diagonalEnd, 0));
+        nav.Doors.Close(gate.Id);
+        Assert.Equal(Passage.Blocked, navigation.Sweep(diagonalStart, diagonalEnd, 0));
+        Assert.Equal(Passage.Blocked, navigation.Sweep(diagonalEnd, diagonalStart, 0));
+        nav.Doors.Open(gate.Id);
+
+        foreach (float z in new[] { -6f, 6f })
+        {
+            var a = Point(-8, z);
+            var b = Point(8, z);
+            Assert.Equal(Passage.Clear, navigation.Sweep(a, b, 4));
+            nav.Doors.Close(gate.Id);
+            Assert.Equal(Passage.Blocked, navigation.Sweep(a, b, 4));
+            nav.Doors.Open(gate.Id);
+            Assert.Equal(Passage.Clear, navigation.Sweep(b, a, 4));
+        }
+    }
+
+    /// <summary>
     /// Load only the chart with the new house. Its door follows the host table and its geometry disappears on dismantling.
     /// </summary>
     [Fact]

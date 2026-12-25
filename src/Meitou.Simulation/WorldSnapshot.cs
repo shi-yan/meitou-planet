@@ -1557,6 +1557,7 @@ public sealed record WorldSnapshot(
         {
             ViewFace = face,
             Buildings = Buildings.Where(b => b.Face == face).ToArray(),
+            DoorPicks = DoorPicks.Where(d => Visible(d.Building)).ToArray(),
             Outposts = Outposts.Where(t => t.Face == face).ToArray(),
             OwnedTowns = OwnedTowns.Where(t => t.Face == face).ToArray(),
             Machines = Machines.Where(m => m.IsContainer ? showContainer && m.Site == OpenContainer : Visible(m.Site)).ToArray(),

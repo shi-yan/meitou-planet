@@ -59,6 +59,7 @@ public sealed partial class PopulationSystem
         // Towns loaded behind the loading screen keep their TOWN, as the original checks no override then (its ZoneManager +8 byte): the whole step
         // counts (BehindLoadingScreen), the input pass above too.
         RefreshZones(world);
+        if (cameraFocus is null && _players.Count == 0 && _active.Count == 0) return true;
 
         // A copy, as the tick's own loop: activating can change the registry (a town's squad that lost too many is made afresh as a new platoon).
         // One held with only its dead (Platoon.AwaitsLeave) stays out, as in the tick: activated again it came back held each frame, so a save

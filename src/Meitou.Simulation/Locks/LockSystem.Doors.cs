@@ -93,7 +93,7 @@ public sealed partial class LockSystem
     /// <summary>
     /// The door orders: toggling a building's doors, opening, closing, locking and unlocking one.
     /// </summary>
-    void DoorInputs(World world, SimCommand command)
+    internal void DoorInputs(World world, SimCommand command)
     {
         if (world.Players.SeatOf(command)?.Faction is not { } player) return;
 
@@ -480,7 +480,7 @@ public sealed partial class LockSystem
     /// being dismantled (its broken flag, docs/game/buildings-production.md "Broken machines"), which the original keeps standing: a cage or safe of
     /// it stays, its lock counting as broken.
     /// </summary>
-    void SyncPlayerBuildings(World world)
+    internal void SyncPlayerBuildings(World world)
     {
         var reg = world.Buildings;
         if (reg.Revision == _buildingsRevision) return;
@@ -510,6 +510,7 @@ public sealed partial class LockSystem
         if (reg.Count == 0 || data is null) return;
         foreach (var site in reg.All)
         {
+            if (world.Planet is not null && fixtures.Doorless(data, site)) continue;
             if (Standing(site) && !site.Destroyed && (!site.Stowed || fixtures.Doorless(data, site)))
             {
                 fixtures.RegisterPlayerBuilding(world, data, site);
@@ -808,7 +809,7 @@ public sealed partial class LockSystem
     /// Whether one of the next <paramref name="legs"/> legs of a path (from the walker to its next point, then on) crosses the leaf's plane within
     /// its width plus <see cref="DoorSlack"/>, in X/Z.
     /// </summary>
-    static bool Crosses(Vector3 at, Vector3[] path, int cursor, DoorSpot door, int legs)
+    internal static bool Crosses(Vector3 at, ReadOnlySpan<Vector3> path, int cursor, DoorSpot door, int legs)
     {
         var c = new Vector2(door.Centre.X, door.Centre.Z);
         var normal = new Vector2(door.Normal.X, door.Normal.Z);

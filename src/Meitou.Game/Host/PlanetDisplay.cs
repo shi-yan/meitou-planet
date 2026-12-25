@@ -2,6 +2,7 @@ using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
+using Meitou.Simulation.Planet;
 
 namespace Meitou.Game.Host;
 
@@ -39,15 +40,9 @@ internal static class PlanetDisplay
     /// </summary>
     internal static BuildingSnapshot? Project(PlanetFace view, BuildingSnapshot building)
     {
-        var p = building.Position;
-        var address = new SurfacePosition(building.Face, p.X, p.Z, p.Y);
-        if (!PlanetSurface.TryView(view, address, Reach, out var at, out double angle)) return null;
+        if (!BuildingChart.Project(view, building.Face, building.Position, building.Rotation, Reach, out var at, out var rotation)) return null;
 
-        return building with
-        {
-            Position = new((float)at.X, p.Y, (float)at.Z),
-            Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)angle) * building.Rotation
-        };
+        return building with { Position = at, Rotation = rotation };
     }
 
     /// <summary>

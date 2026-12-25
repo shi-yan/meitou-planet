@@ -357,12 +357,23 @@ public sealed class FeedSystem(ItemFactory items, FeedSettings? settings = null)
     {
         if (cold.SquadId < 0 || world.Squads.Find(cold.SquadId) is not { } squad) return (null, null);
         var table = world.Characters;
-        var here = table.Next[slot].Position;
+        ref readonly var here = ref table.Next[slot];
         foreach (var m in squad.Members)
         {
             if (!table.TryResolveNext(m, out int s) || table.Cold(s) is not { Inventory.Backpack.Contents: { } bag })
                 continue;
-            if (Vector3.DistanceSquared(table.Next[s].Position, here) > ShareReach * ShareReach) continue;
+            ref readonly var mate = ref table.Next[s];
+            if (world.Planet is null)
+            {
+                if (Vector3.DistanceSquared(mate.Position, here.Position) > ShareReach * ShareReach) continue;
+            }
+            else
+            {
+                double distance = Data.World.PlanetSurface.Distance(mate.Surface, here.Surface);
+                double rise = mate.Surface.Height - here.Surface.Height;
+                if (distance * distance + rise * rise > ShareReach * ShareReach) continue;
+            }
+
             if (Best(bag.Items, race, animal, ownerDead: table.Cold(s)!.Medical?.Dead == true) is { } food)
                 return (bag, food);
         }
