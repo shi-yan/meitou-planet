@@ -123,7 +123,7 @@ public static class ContainerAccess
         float bestDistance = float.MaxValue;
         foreach (var id in world.Ordered(order, order.Characters))
         {
-            if (!table.TryResolveNext(id, out int s) || !world.Buildings.OnWorkerFace(world, s, order.Fixture)
+            if (!table.TryResolveNext(id, out int s) || !OnActorFace(world, s, order.Fixture)
                     || table.Cold(s) is not { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } c
                             || !c.CarriedBy.IsNone
                 || !TaskStart.Eligible(world, c, row)) continue;
@@ -195,7 +195,7 @@ public static class ContainerAccess
 
         var table = world.Characters;
         if (PlaceOf(world, wanted) is not { } place || !table.TryResolveNext(seat.ContainerWalker, out int s)
-                || !world.Buildings.OnWorkerFace(world, s, wanted)
+                || !OnActorFace(world, s, wanted)
                 || table.Cold(s) is not { Medical.Incapacitated: false } || !table.Cold(s)!.CarriedBy.IsNone)
             seat.OpeningContainer = null;
         else if (InReach(world, s, wanted, table.Next[s].Position, place))
@@ -220,7 +220,7 @@ public static class ContainerAccess
         var table = world.Characters;
         int o = -1;
         bool keep = !world.Players.InnRentals.IsBlockedFor(open, seat.Faction.Index) && PlaceOf(world, open) is not null
-                && table.TryResolveNext(seat.ContainerOpener, out o) && world.Buildings.OnWorkerFace(world, o, open)
+                && table.TryResolveNext(seat.ContainerOpener, out o) && OnActorFace(world, o, open)
                 && table.Cold(o) is { Medical.Incapacitated: false };
         if (!keep) seat.OpenContainer = null;
 
@@ -399,13 +399,42 @@ public static class ContainerAccess
         var table = world.Characters;
         if (!table.TryResolveNext(who, out int slot) || table.Cold(slot) is not { Inventory: not null } c)
             return f;
-        if (!world.Buildings.OnWorkerFace(world, slot, site) || Vector2.Distance(Flat(table.Next[slot].Position), Flat(f.Position)) > TradingRange)
+        if (!WithinTradingRange(world, slot, site, f))
         {
             world.PostAbout(c, "Out of trading range.");
             return f;
         }
         cold = c;
         return f;
+    }
+
+    /// <summary>
+    /// A moving container belongs to its current chart. Crew can still reach it while their stations straddle the edge.
+    /// </summary>
+    internal static bool OnActorFace(World world, int slot, string site)
+    {
+        if (world.Planet is null) return true;
+        var fixture = ContainerSources.Find(world, site);
+        return SameChart(world, slot, site, fixture) || fixture is not null && ContainerSources.Reaches(world, slot, site);
+    }
+
+    /// <summary>
+    /// A mobile fixture supplies its own chart. An ordinary site follows the building registry.
+    /// </summary>
+    static bool SameChart(World world, int slot, string site, Locks.Fixture? fixture) =>
+        fixture?.ContainerFace is { } face
+            ? world.Planet is null || world.Characters.Next[slot].Surface.Face == face
+            : world.Buildings.OnWorkerFace(world, slot, site);
+
+    /// <summary>
+    /// A mod can grant direct access from a crew station. Ordinary trading distance only applies within one chart.
+    /// </summary>
+    internal static bool WithinTradingRange(World world, int slot, string site, Locks.Fixture fixture)
+    {
+        if (ContainerSources.Reaches(world, slot, site)) return true;
+
+        return SameChart(world, slot, site, fixture)
+            && Vector2.Distance(Flat(world.Characters.Next[slot].Position), Flat(fixture.Position)) <= TradingRange;
     }
 
     /// <summary>

@@ -323,6 +323,9 @@ sealed class AgentPlay(GameHost host)
 
         long before = host.Session.CommandTick;
         long after = host.LocalSession.Step(n);
+
+        // Subsequent commands in the same batch (including a screenshot) must see the new chart.
+        host.CameraSync.FollowPlanet(afterCamera: true);
         host.AgentChannel.ControlData = JsonSerializer.Serialize(new { ticksRun = after - before, tick = after,
             gameHours = Math.Round(host.LocalSession.World.GameHours, 3) });
         con.Print($"stepped {after - before} ticks to {after}");

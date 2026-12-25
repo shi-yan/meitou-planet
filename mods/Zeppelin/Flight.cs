@@ -88,6 +88,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
             Kind = FixtureKind.Container,
             Owner = data.PlayerFactionOf(world),
             Position = _at,
+            ContainerFace = Sites.Face,
             Contents = _cargo
         };
     }

@@ -475,6 +475,11 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
     /// popping in and out some 14 km away in the Great Desert's streamers).
     /// </summary>
     public bool RangeFade { get; set; }
+
+    /// <summary>
+    /// Coastal visibility of active and retiring weather groups. Map placers and gameplay effects keep their own fades.
+    /// </summary>
+    internal float WeatherOpacity { get; set; } = 1;
     /// <summary>
     /// Seconds simulated before the first picture, for the new groups: null (the default) is each system's longest particle life, capped at
     /// <see cref="MaxAutoPrewarm"/>; 0 starts empty.
@@ -878,7 +883,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
             {
                 var u = g.Units[ui];
                 if (u.Effect.FogVolumes.Count == 0) continue;
-                float fade = u.FogFade * u.Alpha;
+                float fade = u.FogFade * u.Alpha * (g.Entry is null ? 1 : WeatherOpacity);
                 if (fade <= 0) continue;
                 foreach (var f in u.Effect.FogVolumes)
                 {
@@ -1163,7 +1168,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
         {
             var offset = u.Anchor - eye;
             if (u.Simulation is not { } sim || u.CatchingUp) continue;
-            float shown = (RangeFade ? u.RangeFade : 1) * u.Alpha;
+            float shown = (RangeFade ? u.RangeFade : 1) * u.Alpha * (placed ? 1 : WeatherOpacity);
             if (shown <= 0) continue;
             _drawnUnits++;
             for (int t = 0; t < sim.Techniques.Count; t++)

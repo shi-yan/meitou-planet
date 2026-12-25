@@ -1732,7 +1732,8 @@ type 1000 (VARIABLE) refuse a mod as taken by `BFrizz_Extra_Extensions` ([dialog
   snapshot (`WorldSnapshot.Extras`, `Extra<T>()`), so the host draws it from the same tick as the characters.
 - <a id="mod-containers"></a>**Mod containers:** a system implementing `IContainerSource` answers `Container(world, key)` (a fixture with
   contents) for keys of its own. Orders and windows reach such a container as any other. `Reaches(world, slot, key)` lets a character open it
-  without walking (one seated in the carrier).
+  without walking (one seated in the carrier). On a planet, set `Fixture.ContainerFace` to the moving container's current
+  chart. Ordinary range checks use that chart. A crew member granted direct reach can use the hold across a seam.
 - <a id="container-sections"></a>**Container sections:** `IContainerSource.Sections(world, key)` names the sections a mod's container has
   beside its main grid: `ContainerSection(name, width, height)`, the places a [mod window's item slots](#item-slots) show. The declaration
   alone gives a section's size; the `Inventory`'s own width and height are its main grid's (0 x 0 for a container of slots only). A section

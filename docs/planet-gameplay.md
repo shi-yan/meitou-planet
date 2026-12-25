@@ -49,17 +49,25 @@ full-resolution GTAO and 8× reflection samples. The device lacks inline ray que
 The launcher retains caches and discards the session profile on exit. This mode omits ordinary town and wild
 NPC spawns. It exercises the crew, demo wildlife and collision geometry separately from populated gameplay.
 
-**Observed** in the staged single-crop recording with the camera following the pilot east over water near Z 59560. The scout disappeared
-for one captured frame at the +Y to +X transition. The weather changed abruptly and the distant shore
-settled over the next frames. Both crew stayed aboard through landing and walked out into the clearing.
+**Observed** in [CameraSync](../src/Meitou.Game/Host/CameraSync.cs) and [WorldWeather](../src/Meitou.Game/Rendering/Sky/WorldWeather.cs).
+A paused control step updates the chart before the next command. The chase camera uses the tracked pilot's
+height on the crossing frame. Within the home coast band, the camera target's distance from the edge
+scales rendered weather toward clear ocean, including particles still in flight. The home schedule continues.
+
+**Observed** in a staged Vulkan Wanderer session on the coordinated charts. Spawn near X 142712,
+Z 57024 on +Y, board two crew and transfer one building material to the hold. Fly toward +X
+(−79884, 57024) and then back toward +Y (142670, 57024). At Z 59560 the scout and pilot stayed
+in view across both 100-frame samples at one tick per frame. The home cliffs changed colour and
+water reflections shifted on return. The loaded scout also reached +Y (147370, 147370) and crossed
+near the corner toward +X (−146975, 147350) at automatic ocean cruise height.
 
 ## Remaining demo checks
 
 1. **Flight rehearsal.** Check tree clearance along the canyon, landing near buildings, walking
    through the clearing and first construction in a populated session. Inspect terrain edits and
    distant shore transitions from altitude on Vulkan and Metal.
-2. **Continuous view.** Check the chase camera with two crew and cargo. Inspect frame times,
-   material and foliage arrival, exposure and camera heading during both crossings.
+2. **Continuous view.** Match the neighbouring terrain materials, reflections and foliage through the
+   handoff. Measure live frame times with the loaded scout on a cold approach in both directions.
 3. **Capture.** Rehearse the whole route with two crew. Record a repeatable chase-camera pass
    and verify the landing and first build in the same session. Let terrain, foliage and exposure
    settle before recording. Start on a fully lit shot of the scout with no fade-in. Decode frame

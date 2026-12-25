@@ -310,6 +310,11 @@ public readonly record struct FixtureFloor(string Building, int Floor);
 public sealed class Fixture
 {
     /// <summary>
+    /// Chart of a mod's mobile container. An unspecified chart follows the building registry as for a stationary fixture.
+    /// </summary>
+    public PlanetFace? ContainerFace { get; init; }
+
+    /// <summary>
     /// A bed's use nodes a failed walk marked bad (node index, game hour of the mark; <see cref="FixtureRegistry.MarkBadNode"/>), each skipped for
     /// <see cref="FixtureRegistry.BadNodeHours"/>. Runtime only: not saved or hashed.
     /// </summary>

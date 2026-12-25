@@ -1,5 +1,3 @@
-using System.Numerics;
-
 namespace Meitou.Simulation.Items;
 
 /// <summary>
@@ -132,10 +130,7 @@ static class ContainerSections
     {
         var table = world.Characters;
         if (!table.TryResolveNext(actor, out int slot) || table.Cold(slot) is not { Inventory: not null }) return false;
-        if (ContainerSources.Reaches(world, slot, spot.Site)) return true;
-
-        var (at, box) = (table.Next[slot].Position, spot.Fixture.Position);
-        if (Vector2.Distance(new(at.X, at.Z), new(box.X, box.Z)) <= ContainerAccess.TradingRange) return true;
+        if (ContainerAccess.WithinTradingRange(world, slot, spot.Site, spot.Fixture)) return true;
 
         world.PostAbout(table.Cold(slot), "Out of trading range.");
         return false;

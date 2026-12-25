@@ -180,7 +180,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
     {
         var c = world.Characters.Cold(slot)!;
         if (order.Detail is GroundPick && world.Characters.Next[slot].Surface.Face != default) return OrderCheck.Blocked();
-        if (order.Site is { } site && !world.Buildings.OnWorkerFace(world, slot, site)) return OrderCheck.Blocked();
+        if (order.Site is { } site && !ContainerAccess.OnActorFace(world, slot, site)) return OrderCheck.Blocked();
 
         if (order.Detail is GroundPick pick ? world.GroundItems.Find(pick.Id) is null
                 : order.Site is null || ContainerAccess.PlaceOf(world, order.Site) is null)

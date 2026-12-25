@@ -51,14 +51,21 @@ sealed class CameraSync(GameHost host)
     /// <summary>
     /// A selected walker crossing the edge changes the camera's chart. Keep the rig distance and avoid interpolating across the map.
     /// </summary>
-    internal void FollowPlanet()
+    internal void FollowPlanet(bool afterCamera = false)
     {
         if (host.Session is not WorldSession { World.Planet: not null } local) return;
 
         if (!local.FollowPlanet()) return;
 
-        // PrepareWorldFrame can see a crossing after MoveCamera. Stream and draw from the new eye in that same frame.
-        ApplyCamera(local.Camera.Current);
+        // A control step can cross after the normal camera pass. Restore the tracked character's actual height as well as
+        // the rig, whose strategy pivot rests on the ground even when the pilot is airborne.
+        if (afterCamera)
+        {
+            ApplyCamera(local.Camera.Current);
+            host.Sandbox.FollowCamera();
+        }
+
+        if (host.ActiveWeather is { } weather) weather.World.CameraOnMap = host.OnHomeChart;
 
         if (host.Gpu?.Streamer is { } streamer)
         {

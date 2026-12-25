@@ -52,6 +52,16 @@ public sealed class WorldWeather
         public Vector3? Eye;
 
         /// <summary>
+        /// Render-only weather in the home coast band. The simulation still reads the regional schedule.
+        /// </summary>
+        public WeatherState? Coastal;
+
+        /// <summary>
+        /// Attenuation for spatial particle groups, which otherwise read the unmodified region strengths.
+        /// </summary>
+        public float CoastWeight = 1;
+
+        /// <summary>
         /// The region serial last logged (-1: log the next one).
         /// </summary>
         public int LastSerial = -1;
@@ -163,7 +173,38 @@ public sealed class WorldWeather
     /// <summary>
     /// The state of the last <see cref="Update"/>.
     /// </summary>
-    public WeatherState State => World.Current;
+    public WeatherState State => _worldState.Coastal ?? World.Current;
+
+    /// <summary>
+    /// Previously emitted regional particles can outlive their weather, especially when paused across a crossing.
+    /// </summary>
+    internal float WeatherOpacity => World.CameraOnMap ? _worldState.CoastWeight : 0;
+
+    /// <summary>
+    /// Match the clear ocean at the edge of the home chart. Use the camera target so turning the boom cannot change the weather.
+    /// </summary>
+    internal void ApplyCoast(Vector3 target)
+    {
+        float weight = (float)PlanetTerrain.CoastWeight(target.X, target.Z);
+        if (weight >= 1) return;
+
+        weight = weight * weight * (3 - 2 * weight);
+        _worldState.CoastWeight = weight;
+        var s = World.Current;
+        _worldState.Coastal = s with
+        {
+            Strength = s.Strength * weight,
+            WindSpeed = s.WindSpeed * weight,
+            SkyColourMultiplier = Vector3.Lerp(WeatherState.Clear.SkyColourMultiplier, s.SkyColourMultiplier, weight),
+            CloudDensity = s.CloudDensity * weight,
+            CloudDrift = s.CloudDrift * weight,
+            FogEnabled = s.FogEnabled * weight,
+            Rain = s.Rain * weight,
+            Wetness = s.Wetness * weight,
+            DustAmount = s.DustAmount * weight,
+            HeatHaze = s.HeatHaze * weight,
+        };
+    }
 
     /// <summary>
     /// The frame times of the last update (the sky's cloud drift steps by <see cref="FrameTimes.Game"/>).
@@ -204,6 +245,8 @@ public sealed class WorldWeather
     {
         var worldState = _worldState;
         worldState.Eye = eye;
+        worldState.Coastal = null;
+        worldState.CoastWeight = 1;
         if (World.UseAreas(TerrainEditLayer.Shared.Maps.Area)) worldState.RegionAreas.Clear();
 
         float real = held || !worldState.Clock.IsRunning ? 0 : (float)Math.Min(worldState.Clock.Elapsed.TotalSeconds, 0.25);
@@ -419,8 +462,8 @@ public sealed class WorldWeather
             var input = new Meitou.Data.Particles.WeatherEffectInput
             {
                 Effects = spatial,
-                Strength = region.Strength,
-                Wind = region.WindDirection * region.WindSpeed,
+                Strength = region.Strength * _worldState.CoastWeight,
+                Wind = region.WindDirection * (region.WindSpeed * _worldState.CoastWeight),
                 WindDirection = region.WindDirection,
                 WindPush = WindPushing(region),
                 Region = region.Def.Name,

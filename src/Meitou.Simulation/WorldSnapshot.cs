@@ -1549,13 +1549,17 @@ public sealed record WorldSnapshot(
         var charts = Buildings.ToDictionary(b => b.Id, b => b.Face, StringComparer.Ordinal);
         bool Visible(string id) => charts.GetValueOrDefault(id) == face;
 
+        // The open inventory is a private window, including aboard a carrier whose hull can cross before its opener.
+        // Its fixture key need not identify a building on this chart.
+        bool showContainer = OpenContainer is not null && Characters.Any(c => c.Id == ContainerOpener && c.Face == face);
+
         return this with
         {
             ViewFace = face,
             Buildings = Buildings.Where(b => b.Face == face).ToArray(),
             Outposts = Outposts.Where(t => t.Face == face).ToArray(),
             OwnedTowns = OwnedTowns.Where(t => t.Face == face).ToArray(),
-            Machines = Machines.Where(m => Visible(m.Site)).ToArray(),
+            Machines = Machines.Where(m => m.IsContainer ? showContainer && m.Site == OpenContainer : Visible(m.Site)).ToArray(),
             WorkSites = WorkSites.Where(w => Visible(w.Id)).ToArray(),
             NestBuildings = home ? NestBuildings : [],
             GroundItems = home ? GroundItems : [],

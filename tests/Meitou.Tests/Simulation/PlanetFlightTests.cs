@@ -1,9 +1,15 @@
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation;
+using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Factions;
+using Meitou.Simulation.Items;
 using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Planet;
+using Meitou.Simulation.Player;
+using Meitou.Simulation.Production;
 using Meitou.Simulation.Ragdolls;
+using Meitou.Tests.Bodies;
 using Meitou.Tests.World;
 using Zeppelin;
 using SimWorld = Meitou.Simulation.World;
@@ -73,6 +79,72 @@ public class PlanetFlightTests
             Assert.Equal("Parked", State().Phase);
             Order("leave", 2);
             Assert.True(State().Pilot.IsNone && State().Gunner.IsNone);
+        }
+    }
+
+    /// <summary>
+    /// The moving hold opens on Mars. A character on Kenshi at the same coordinates cannot open it or withdraw the ration.
+    /// </summary>
+    [Fact]
+    public void Only_the_local_crew_can_open_and_unload_the_scout_on_Mars()
+    {
+        using var map = TerrainHeightmap.Open(new MemoryStream(TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300))));
+        var data = SyntheticTown.Data(SyntheticTown.Database(items: true));
+        var ship = Scout(new Field());
+        ITickSystem[] systems = [new PlayerSystem(data), new ProductionSystem(data), ship];
+        using var world = new SimWorld(new WorldSettings(), new OpenGroundWalkability((_, _) => 300), systems, null, new PlanetTerrain(map, map));
+        world.Player.Faction = 0;
+        var seat = world.Players.Seats[0];
+        var squad = new Squad { Id = world.Squads.NextId(), TemplateId = "crew", Faction = 0 };
+        world.Squads.Add(squad);
+        var pilot = Spawn(PlanetFace.PositiveX, 42);
+        var remote = Spawn(PlanetFace.PositiveY, 0);
+        world.RunTicks(32);
+        world.Commands.Enqueue(new ScoutOrder("board", [pilot], 0) { Tick = world.Tick });
+        world.RunTicks(2);
+        Assert.Equal(pilot, Assert.IsType<ScoutState>(ship.Publish(world)).Pilot);
+        var hold = ship.Container(world, Cargo.Key)!.Contents!;
+        Assert.True(hold.Add(data.Items.Create("70-t")!));
+
+        Open(remote);
+        Assert.Null(seat.OpenContainer);
+        Take(remote);
+        Assert.Single(hold.Items);
+
+        Open(pilot);
+        Assert.Equal(Cargo.Key, seat.OpenContainer);
+        var box = Assert.Single(world.Snapshot.OnChart(PlanetFace.PositiveX).Machines);
+        Assert.Equal(Cargo.Key, box.Site);
+        Assert.Single(box.Storage!.Items);
+        Assert.Empty(world.Snapshot.OnChart(PlanetFace.PositiveY).Machines);
+        Take(pilot);
+        Assert.Empty(hold.Items);
+        Assert.Single(world.Characters.Cold(pilot.Slot)!.Inventory!.Items);
+
+        CharacterId Spawn(PlanetFace face, float z)
+        {
+            var crew = new CharacterCold
+            {
+                IsPlayer = true, Faction = 0, Inventory = new(), SquadId = squad.Id, Stats = new(),
+                Race = BodyFixtures.Human, Medical = MedicalState.Create(BodyFixtures.Human, 50)
+            };
+            var id = world.Characters.Spawn(new CharacterHot { Surface = new(face, 0, z, 300) }, crew, 0);
+            squad.Members.Add(id);
+            if (squad.Leader.IsNone) squad.Leader = id;
+
+            return id;
+        }
+
+        void Open(CharacterId actor)
+        {
+            world.Commands.Enqueue(new OpenContainerOrder([actor], Cargo.Key) { Tick = world.Tick });
+            world.RunTicks(3);
+        }
+
+        void Take(CharacterId actor)
+        {
+            world.Commands.Enqueue(new TakeFromMachine(actor, Cargo.Key, -1) { Tick = world.Tick });
+            world.RunTicks(2);
         }
     }
 

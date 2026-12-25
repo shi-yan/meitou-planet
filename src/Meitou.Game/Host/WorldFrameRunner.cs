@@ -110,7 +110,7 @@ sealed class WorldFrameRunner(GameHost host)
     internal void PrepareWorldFrame(float aspect)
     {
         host.SyncReplicaEpoch();
-        host.CameraSync.FollowPlanet();
+        host.CameraSync.FollowPlanet(afterCamera: true);
         FeedFrameClocks();
         UpdateFrameEffects(aspect);
         host.FactionDyePreview.SyncFrame();

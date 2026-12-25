@@ -646,6 +646,7 @@ static partial class WorldFrame
         {
             float scheduleHour = f.WeatherHour ?? f.Hour;
             weather.Update(f.Eye, scheduleHour, f.Scene.Clock, held);
+            if (gpu.Streamer?.DrawnFace == PlanetFace.PositiveY) weather.ApplyCoast(f.Camera.Target);
             SkyStep("weather update", ref skyStep);
             weather.Apply(gpu.Sky);
             SkyStep("weather apply", ref skyStep);
@@ -685,6 +686,7 @@ static partial class WorldFrame
         TakeBuildingEffects(gpu);
         if (gpu.Particles is { } updated)
         {
+            updated.WeatherOpacity = gpu.Weather?.WeatherOpacity ?? 1;
             (updated.WeatherParticles, updated.World.Density) = (gpu.WeatherParticles && f.Render.SurfaceHiddenOutside is null, gpu.ParticleDensity);
             if (gpu.Objects is { } objects) updated.HideHeldEffects(objects.EffectHides);   // with their furniture or building (InteriorView)
             updated.Update(f.Time * SecondsPerTimeUnit, camera);

@@ -46,6 +46,13 @@ and [MarsLandscapeTests](../../tests/Meitou.Tests/World/MarsLandscapeTests.cs). 
 All four open one 12 × 10 storage grid. Crew can use it in flight. Ground transfers require a nearby parked scout or wreck.
 `zeppelin` reports occupied stacks. Cargo uses ContainerSave in the mod save sidecar. Keep that file with the save.
 
+**Verified** by [PlanetFlightTests](../../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs).
+The parked scout's hold uses the craft's face. A boarded pilot can open and unload it on Mars.
+A player on Kenshi at the same coordinates cannot open the hold, see its grid or take the contents.
+
+**Observed** on Vulkan. With both crew aboard, a building material loaded on +Y could be withdrawn and
+returned to the hold while hovering on +X. Rebuild the mod against the client with `Fixture.ContainerFace`.
+
 **Verified** in a headless Vulkan Wanderer start with Meitou UI. A right-click on the forward bag opened storage.
 The aft bag showed the deposited ammunition. The pilot retrieved it in flight. Reloading the parked save
 without a GPU restored one stack. The wreck retained the full envelope.
