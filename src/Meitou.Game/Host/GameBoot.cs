@@ -102,6 +102,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
             streamer.EnablePlanet(_marsPath!);
             streamer.Landscapes = landscapes;
+            host.Gpu.Foliage?.ChangeLandscape(streamer);
         }
 
         Console.WriteLine("planet    terrain on " + string.Join(", ", Enum.GetValues<PlanetFace>().Where(terrain.HasTerrain)));
@@ -321,10 +322,32 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         var bounds = (host.Scene.X0, host.Scene.Z0, host.Scene.X1, host.Scene.Z1);
         var planet = PlanetSource();
-        if (planet is not null && host.Gpu is { } gpu) heightAt = gpu.Terrain.HeightAt;
+        if (planet is not null && host.Gpu is { } gpu) heightAt = PlanetCameraGround(gpu);
 
         return new WorldSession(planet, host.Scene.Focus, bounds, heightAt, host.WorldOptions.Hour, host.Config.TickRate, bindings,
             clock: clock, simulation: settings, systems: systems, walkability: walkability);
+    }
+
+    /// <summary>
+    /// Camera placement precedes the next terrain upload. During that interval sample the new pivot and boom in the outgoing
+    /// texture's frame, never at the matching numeric coordinates on the other side of the outgoing continent.
+    /// </summary>
+    Func<float, float, float> PlanetCameraGround(WorldGpu gpu)
+    {
+        float Ground(float x, float z)
+        {
+            if (gpu.Streamer?.DrawnFace is { } drawn && host.Session is WorldSession local && drawn != local.ViewFace
+                && Math.Max(Math.Abs(x), Math.Abs(z)) < WorldLayout.WorldSize)
+            {
+                var at = PlanetSurface.Resolve(local.ViewFace, x, z);
+                if (PlanetSurface.TryView(drawn, at, WorldLayout.HalfWorldSize / 2, out var previous, out _))
+                    return gpu.Terrain.HeightAt((float)previous.X, (float)previous.Z);
+            }
+
+            return gpu.Terrain.HeightAt(x, z);
+        }
+
+        return Ground;
     }
 
     /// <summary>

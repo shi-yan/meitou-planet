@@ -49,7 +49,7 @@ full-resolution GTAO and 8× reflection samples. The device lacks inline ray que
 The launcher retains caches and discards the session profile on exit. This mode omits ordinary town and wild
 NPC spawns. It exercises the crew, demo wildlife and collision geometry separately from populated gameplay.
 
-**Observed** with the camera following the pilot east over water near Z 59560. The scout disappeared
+**Observed** in the staged single-crop recording with the camera following the pilot east over water near Z 59560. The scout disappeared
 for one captured frame at the +Y to +X transition. The weather changed abruptly and the distant shore
 settled over the next frames. Both crew stayed aboard through landing and walked out into the clearing.
 
@@ -90,6 +90,7 @@ separate from the recording milestone.
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
+| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Stream adjacent biome paint, structures and actors. Measure cold crossings, tree redraw, weather changes and shadow continuity on both backends. |
 | Navigation and views | Verify long trips, picking, camera tracking and switching between distant squads. Check terrain and vegetation streaming with multiple occupied faces. |
 | Persistence | Round-trip settlements, crew, cargo and craft through saves. Exercise replacement terrain under attached buildings, steep slopes and flooded sites. Define in-flight recovery for craft and projectiles. |
 | Multiplayer | Run a dedicated world and two remote GPU clients on different faces. Verify map agreement, independent zone subscriptions, construction, crossings, save and reconnect. |

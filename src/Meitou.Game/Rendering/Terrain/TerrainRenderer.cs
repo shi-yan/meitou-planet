@@ -269,6 +269,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
         _materialCache.Dispose();
         _gridVertices.Dispose();
         _gridIndices.Dispose();
+        _surroundings?.Dispose();
         _coarseTexture.Dispose();
         _fineTexture.Dispose();
         foreach (var r in _retired) r.Texture.Dispose();
@@ -354,6 +355,26 @@ public sealed unsafe class TerrainRenderer : IDisposable
     readonly TerrainTexture _coarseTexture;
 
     /// <summary>
+    /// A projected low resolution context for the visible edges. The original whole chart remains available to the far shadow bake.
+    /// </summary>
+    TerrainTexture? _surroundings;
+
+    /// <summary>
+    /// The grid bound for terrain, cascades, reflections, water and wet hollows.
+    /// </summary>
+    TerrainTexture VisibleCoarse => _surroundings ?? _coarseTexture;
+
+    /// <summary>
+    /// Number of intervals in each axis of the visible coarse texture.
+    /// </summary>
+    Vector2 CoarseCells => new((_fine.Surroundings?.Columns ?? _coarseSize) - 1f);
+
+    /// <summary>
+    /// Planetary renders can extend the quadtree beyond the current face.
+    /// </summary>
+    bool _planetary;
+
+    /// <summary>
     /// The drawn fine window's heights.
     /// </summary>
     TerrainTexture _fineTexture;
@@ -432,8 +453,8 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// </summary>
     internal void UpdatePuddleHollow(Vector3 eye, bool wanted)
     {
-        var cells = new Vector4(_coarseSize - 1f, _coarseSize - 1f, _fine.Columns - 1f, _fine.Rows - 1f);
-        var heights = new PuddleHollow.Heights(_coarseTexture, _fineTexture, CoarseRect, FineRect, cells, _fineBand, _fine, _heightsVersion);
+        var cells = new Vector4(CoarseCells, _fine.Columns - 1f, _fine.Rows - 1f);
+        var heights = new PuddleHollow.Heights(VisibleCoarse, _fineTexture, CoarseRect, FineRect, cells, _fineBand, _fine, _heightsVersion);
         _puddleHollow.Update(eye, wanted, heights);
     }
 
@@ -560,11 +581,15 @@ public sealed unsafe class TerrainRenderer : IDisposable
     {
         UploadFine(chart.Fine, chart.Bounds.Measure(chart.Fine), uploads, texture =>
         {
-            using var batch = _gpu.Uploads.Begin();
-            batch.Write(_coarseTexture.Texture, 0, 0, Rect(0, 0, _coarseSize, _coarseSize),
-                System.Runtime.InteropServices.MemoryMarshal.AsBytes(chart.Coarse.AsSpan()));
+            using (var batch = _gpu.Uploads.Begin())
+            {
+                batch.Write(_coarseTexture.Texture, 0, 0, Rect(0, 0, _coarseSize, _coarseSize),
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(chart.Coarse.AsSpan()));
+            }
+
             _coarse = chart.Coarse;
             _bounds = chart.Bounds;
+            _planetary = true;
             _retired.Add((_fineTexture, _frameNumber));
             Swap(new FineStandby(texture, chart.Fine, null));
             GroundChanged([(0, 0, WorldLayout.HeightmapSize, WorldLayout.HeightmapSize)]);
@@ -616,11 +641,30 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// </summary>
     void Swap(FineStandby next)
     {
+        if (_planetary)
+        {
+            _bounds.SetPlanetWindow(next.Window.Surroundings ?? next.Window);
+            if (!ReferenceEquals(_fine.Surroundings, next.Window.Surroundings)) SetSurroundings(next.Window);
+        }
+
         _fineTexture = next.Texture;
         _fine = next.Window;
         _fineBand = BandOf(next.Window);
         if (next.Patch is { } patch) _bounds.Apply(patch);
         next.Patch = null;
+    }
+
+    /// <summary>
+    /// Publish both grids before the next draw. Retire the previous texture after the frames using it finish.
+    /// </summary>
+    void SetSurroundings(HeightWindow fine)
+    {
+        if (_surroundings is not null) _retired.Add((_surroundings, _frameNumber));
+        _surroundings = null;
+        if (fine.Surroundings is not { } coarse) return;
+
+        using var batch = _gpu.Uploads.Begin();
+        _surroundings = HeightTexture(batch, coarse.Raw, coarse.Columns, coarse.Rows);
     }
 
     /// <summary>
@@ -655,23 +699,27 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// <summary>
     /// Width of the band at the fine window's border where it fades into the coarse grid.
     /// </summary>
-    static float BandOf(HeightWindow w) => Math.Clamp((w.Columns - 1) * w.Spacing * 0.1f, w.Spacing * 4, 3000);
+    internal static float BandOf(HeightWindow w) => Math.Clamp((w.Columns - 1) * w.Spacing * 0.1f, w.Spacing * 4, 3000);
 
     /// <summary>
-    /// The coarse grid's world rectangle (the whole world).
+    /// World rectangle of the coarse grid bound this frame.
     /// </summary>
-    static Vector4 CoarseRect => new(-WorldLayout.HalfWorldSize, -WorldLayout.HalfWorldSize, WorldLayout.HalfWorldSize, WorldLayout.HalfWorldSize);
+    Vector4 CoarseRect => _fine.Surroundings is { } grid ? WindowRect(grid)
+        : new(-WorldLayout.HalfWorldSize, -WorldLayout.HalfWorldSize, WorldLayout.HalfWorldSize, WorldLayout.HalfWorldSize);
 
     /// <summary>
     /// The fine window's world rectangle (first to last sample).
     /// </summary>
-    Vector4 FineRect
+    Vector4 FineRect => WindowRect(_fine);
+
+    /// <summary>
+    /// Positions of the first and last samples, in the shared frame.
+    /// </summary>
+    static Vector4 WindowRect(HeightWindow grid)
     {
-        get
-        {
-            var (x0, z0) = _fine.WorldOf(0, 0);
-            return new((float)x0, (float)z0, (float)x0 + (_fine.Columns - 1) * _fine.Spacing, (float)z0 + (_fine.Rows - 1) * _fine.Spacing);
-        }
+        var (x, z) = grid.WorldOf(0, 0);
+        var (right, bottom) = grid.WorldOf(grid.Columns - 1, grid.Rows - 1);
+        return new((float)x, (float)z, (float)right, (float)bottom);
     }
 
     #endregion
@@ -712,10 +760,10 @@ public sealed unsafe class TerrainRenderer : IDisposable
     void PublishGlobals()
     {
         var g = _gpu.Globals;
-        g.Publish("uHeightCoarse", () => _coarseTexture.Sampled());
+        g.Publish("uHeightCoarse", () => VisibleCoarse.Sampled());
         g.Publish("uHeightFine", () => _fineTexture.Sampled());
         g.PublishUniform("uCoarseRect", () => CoarseRect);
-        g.PublishUniform("uCoarseCells", () => new Vector2(_coarseSize - 1f, _coarseSize - 1f));
+        g.PublishUniform("uCoarseCells", () => CoarseCells);
         g.PublishUniform("uFineRect", () => FineRect);
         g.PublishUniform("uFineCells", () => new Vector2(_fine.Columns - 1f, _fine.Rows - 1f));
         g.PublishUniform("uFineBand", () => _fineBand);
@@ -2047,12 +2095,12 @@ public sealed unsafe class TerrainRenderer : IDisposable
         return new TerrainConstants
         {
             CoarseRect = CoarseRect,
-            CoarseCells = new Vector2(_coarseSize - 1f, _coarseSize - 1f),
+            CoarseCells = CoarseCells,
             FineRect = FineRect,
             FineCells = new Vector2(_fine.Columns - 1f, _fine.Rows - 1f),
             FineBand = _fineBand,
             HasFine = 1,
-            HeightCoarse = Index(_coarseTexture, BindlessKind.Texture2D, _standIn2D),
+            HeightCoarse = Index(VisibleCoarse, BindlessKind.Texture2D, _standIn2D),
             HeightFine = Index(_fineTexture, BindlessKind.Texture2D, _standIn2D),
             PuddleHollowRect = _puddleHollow.Texture is null ? PuddleHollow.None : _puddleHollow.Rect,
             PuddleHollow = Index(_puddleHollow.Texture, BindlessKind.Texture2D, _standIn2D),
@@ -2833,12 +2881,12 @@ public sealed unsafe class TerrainRenderer : IDisposable
         return new TerrainConstants
         {
             CoarseRect = CoarseRect,
-            CoarseCells = new Vector2(_coarseSize - 1f, _coarseSize - 1f),
+            CoarseCells = CoarseCells,
             FineRect = FineRect,
             FineCells = new Vector2(_fine.Columns - 1f, _fine.Rows - 1f),
             FineBand = _fineBand,
             HasFine = 1,
-            HeightCoarse = Index(_coarseTexture, BindlessKind.Texture2D, _standIn2D),
+            HeightCoarse = Index(VisibleCoarse, BindlessKind.Texture2D, _standIn2D),
             HeightFine = Index(_fineTexture, BindlessKind.Texture2D, _standIn2D),
             PuddleHollowRect = PuddleHollow.None,
             PuddleHollow = _standIn2D,

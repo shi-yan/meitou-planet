@@ -56,8 +56,10 @@ internal sealed class MarsMaterialWindow
             _centre = null;
         }
 
-        var zone = WorldLayout.ZoneOf(eye.X, eye.Z);
-        if (_pending is not null || !zone.IsInsideGrid) return _maps;
+        // The chased pilot can be across a seam while the camera boom still ends on the previous chart.
+        const int edge = WorldLayout.HalfWorldSize;
+        var zone = new SurfacePosition(face, Math.Clamp(eye.X, -edge, edge), Math.Clamp(eye.Z, -edge, edge)).Zone.Local;
+        if (_pending is not null) return _maps;
         if (_centre is { } c && Math.Abs(c.X - zone.X) < 2 && Math.Abs(c.Y - zone.Y) < 2) return _maps;
 
         _centre = zone;

@@ -145,10 +145,33 @@ public sealed class TerrainHeightBounds
     public double CellSize { get; }
 
     /// <summary>
+    /// Extra coverage in the current chart, only while a planetary fine window straddles a boundary.
+    /// </summary>
+    internal Vector4? Border { get; private set; }
+
+    /// <summary>
+    /// Replace the extension on every window swap, including a return inland or a switch to a standby.
+    /// </summary>
+    public void SetPlanetWindow(HeightWindow window)
+    {
+        const int edge = WorldLayout.HalfWorldSize;
+        var (x, z) = window.WorldOf(0, 0);
+        var (right, bottom) = window.WorldOf(window.Columns - 1, window.Rows - 1);
+        Border = x < -edge || z < -edge || right > edge || bottom > edge
+            ? new Vector4((float)x, (float)z, (float)right, (float)bottom)
+            : null;
+    }
+
+    /// <summary>
     /// Height range over the square from (<paramref name="x0"/>, <paramref name="z0"/>) with edge <paramref name="size"/>.
     /// </summary>
     public (float Min, float Max) Range(double x0, double z0, double size)
     {
+        // The pyramid covers the centre chart only. A clamped coastal cell cannot bound a mountain on the next face.
+        const int edge = WorldLayout.HalfWorldSize;
+        if (Border.HasValue && (x0 < -edge || z0 < -edge || x0 + size > edge || z0 + size > edge))
+            return (0, WorldLayout.MaxHeight);
+
         int level = Math.Clamp((int)Math.Floor(Math.Log2(Math.Max(size / CellSize, 1))), 0, _min.Length - 1);
         int n = Cells >> level;
         double cell = CellSize * (1 << level);
@@ -310,7 +333,23 @@ public sealed class TerrainQuadtree
     public void Select(Vector3 eye, TerrainHeightBounds bounds, Func<Vector3, Vector3, bool>? visible, List<TerrainNode> result)
     {
         result.Clear();
-        Select(LevelCount - 1, -WorldLayout.HalfWorldSize, -WorldLayout.HalfWorldSize, eye, bounds, visible, result);
+        const int edge = WorldLayout.HalfWorldSize;
+        Select(LevelCount - 1, -edge, -edge, eye, bounds, visible, result);
+        if (bounds.Border is not { } border) return;
+
+        // Translated roots use exactly the same LOD and morph distances on both sides. The corner square contains samples
+        // from the same two adjacent faces, assigned by the dominant axis of each ray.
+        static int Offset(float start, float end)
+        {
+            if (start < -WorldLayout.HalfWorldSize) return -WorldLayout.WorldSize;
+            return end > WorldLayout.HalfWorldSize ? WorldLayout.WorldSize : 0;
+        }
+
+        int dx = Offset(border.X, border.Z);
+        int dz = Offset(border.Y, border.W);
+        if (dx != 0) Select(LevelCount - 1, dx - edge, -edge, eye, bounds, visible, result);
+        if (dz != 0) Select(LevelCount - 1, -edge, dz - edge, eye, bounds, visible, result);
+        if (dx != 0 && dz != 0) Select(LevelCount - 1, dx - edge, dz - edge, eye, bounds, visible, result);
     }
 
     /// <summary>
@@ -321,6 +360,9 @@ public sealed class TerrainQuadtree
         List<TerrainNode> result)
     {
         double size = NodeSize(level);
+        if (bounds.Border is { } rect && (x0 >= rect.Z || z0 >= rect.W || x0 + size <= rect.X || z0 + size <= rect.Y))
+            return true;
+
         var (lo, hi) = bounds.Range(x0, z0, size);
         var bmin = new Vector3((float)x0, lo, (float)z0);
         var bmax = new Vector3((float)(x0 + size), hi, (float)(z0 + size));

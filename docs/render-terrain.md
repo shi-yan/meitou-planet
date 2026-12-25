@@ -4,6 +4,25 @@
 Original height/blend/map/material facts: [formats/terrain.md](formats/terrain.md).
 Engine LOD/streaming rules below; GPU lifetime: [renderer-native.md](renderer-native.md).
 
+## Planetary gameplay window
+
+**Verified** by [PlanetBorderTests](../tests/Meitou.Tests/World/PlanetBorderTests.cs). The fine window
+extends over all 24 directed edges. Each outside sample uses the same cube-sphere ray as a pick.
+Two neighbours meet at a corner. A missing chart contributes seabed. The CPU samples the translated
+coarse grid outside the detail window. Moving inland removes the extra quadtree roots.
+
+**Observed** in [PlanetWindows](../src/Meitou.Game/Rendering/Terrain/PlanetWindows.cs) and the Vulkan client.
+The 1537² fine grid covers six zones across at native spacing or twelve at reduced detail. Near edges a
+1025² grid at 144 units per sample covers 32 zones across. Both grids share the view chart's axes.
+Terrain, reflections, shadow cascades and water use the same height textures. The far shadow bake
+retains the central chart. A single speculative read prepares the nearest edge within one zone.
+An unprepared crossing can wait for the destination upload before drawing in the new frame.
+
+**Observed** in [PlanetFoliage](../src/Meitou.Game/Rendering/Foliage/PlanetFoliage.cs) and TerrainShaders.
+Complete neighbouring zones inside the fine blend band project source trees and grass coverage.
+The outer terrain extends boundary material layers and suppresses wrapped overlay paint.
+Face-specific paint and foliage layouts refresh when the camera changes chart.
+
 ## Geometry and material
 
 **Verified** with `meitou-tools biomes` and `meitou-tools record` on the installed load order. BIOMES IDs ending in `-Newwworld.mod`

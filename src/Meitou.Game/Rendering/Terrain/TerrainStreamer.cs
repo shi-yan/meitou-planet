@@ -129,7 +129,17 @@ public sealed class TerrainStreamer : IDisposable
     /// <summary>
     /// Current material window and the next one being derived off the render thread.
     /// </summary>
-    readonly MarsMaterialWindow _materials = new();
+    MarsMaterialWindow _materials = new();
+
+    /// <summary>
+    /// One speculative edge window, promoted on a crossing. Never apply its patches to the current face.
+    /// </summary>
+    MarsMaterialWindow _nextMaterials = new();
+
+    /// <summary>
+    /// Face owning the speculative material job.
+    /// </summary>
+    PlanetFace? _nextFace;
 
     /// <summary>
     /// Whole-chart switch on the same worker as fine windows.
@@ -140,6 +150,11 @@ public sealed class TerrainStreamer : IDisposable
     /// The currently drawn chart, null until the first planetary upload.
     /// </summary>
     internal PlanetFace? DrawnFace { get; private set; }
+
+    /// <summary>
+    /// The current projection footprint, including any adjacent terrain uploaded for this frame.
+    /// </summary>
+    internal HeightWindow DrawnWindow => _terrain.Fine;
 
     /// <summary>
     /// The chart requested by the session.
@@ -382,21 +397,57 @@ public sealed class TerrainStreamer : IDisposable
         if (_planet is null || DrawnFace == PlanetFace.PositiveY) FollowPatches();
         ApplyFinishedJob();
         ApplyFinishedRefresh();
-        if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) ChangeChart(_planet, eye);
+        if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) SwitchView(_planet, eye);
         else
         {
-            _planet?.Prepare(ViewFace, eye.X);
+            _planet?.Prepare(ViewFace, eye, WindowSpan, WindowStep);
             RequestWindow(eye);
         }
 
         if (_textures is not null)
         {
-            if (_planet is not null) _textures.ChartMaps = _materials.Update(ViewFace, Landscapes.GetValueOrDefault(ViewFace), eye);
+            if (_planet is not null) _textures.ChartMaps = ChartMaterials(eye);
             (_textures.GroundUnderEye, _textures.EyeForward, _textures.Guard, _textures.Areas) = (GroundUnderEye, EyeForward, Guard, Areas);
         }
 
         _textures?.Update(eye, MaterialDistance, _uploads, Ahead, Kept);
         _uploads.Run(budgetMs);
+    }
+
+    /// <summary>
+    /// Start the likely neighbour's paint with the heights. Retain the outgoing window for a turn back.
+    /// </summary>
+    GroundMaps? ChartMaterials(Vector3 eye)
+    {
+        if (PlanetWindows.Destination(ViewFace, eye) is { } target && Landscapes.TryGetValue(target.Face, out var landscape))
+        {
+            _nextFace = target.Face;
+            _nextMaterials.Update(target.Face, landscape, new((float)target.X, 0, (float)target.Z));
+        }
+
+        return _materials.Update(ViewFace, Landscapes.GetValueOrDefault(ViewFace), eye);
+    }
+
+    /// <summary>
+    /// A camera rebase changes all world positions at once. Finish that transition before drawing the old grid under new coordinates.
+    /// The initial load is already covered by the loading screen. Keep pumping events for uncached teleports and corner misses.
+    /// </summary>
+    void SwitchView(PlanetWindows planet, Vector3 eye)
+    {
+        ChangeChart(planet, eye);
+        while (DrawnFace.HasValue && DrawnFace != ViewFace)
+        {
+            Display.WindowKeepAlive.Tick();
+            _uploads.Run(double.MaxValue);
+            if (DrawnFace == ViewFace) break;
+
+            if (_job is { IsCompleted: false } || _refresh is { IsCompleted: false } || _chart is { IsCompleted: false })
+                Thread.Sleep(1);
+
+            ApplyFinishedJob();
+            ApplyFinishedRefresh();
+            ChangeChart(planet, eye);
+        }
     }
 
     /// <summary>
@@ -409,9 +460,7 @@ public sealed class TerrainStreamer : IDisposable
         {
             _standbys.DropAll();
             var face = ViewFace;
-            var (column, row) = Origin(eye);
-            var prepared = planet.TakePrepared(face);
-            _chart = BackgroundWork.Run(() => planet.Read(face, column, row, _cells, _step, prepared));
+            _chart = planet.Request(face, eye, WindowSpan, WindowStep);
             return;
         }
 
@@ -424,6 +473,12 @@ public sealed class TerrainStreamer : IDisposable
         _swapping = true;
         _terrain.ChangeChart(chart, _uploads, () =>
         {
+            if (_nextFace == chart.Face)
+            {
+                (_materials, _nextMaterials) = (_nextMaterials, _materials);
+                _nextFace = DrawnFace;
+            }
+
             DrawnFace = chart.Face;
             _swapping = false;
             HeightWindows++;
@@ -503,7 +558,7 @@ public sealed class TerrainStreamer : IDisposable
         _job = BackgroundWork.Run(() =>
         {
             var window = _planet is not null && DrawnFace is { } face
-                ? _planet.Window(face, column0, row0, _cells + 1, _step)
+                ? _planet.Window(face, column0, row0, WindowSpan + 1, WindowStep)
                 : _map.ReadWindow(column0, row0, _cells + 1, _cells + 1, _step);
             var bounds = _terrain.MeasureBounds(window);
             LastWindowMs = watch.Elapsed.TotalMilliseconds;
@@ -539,18 +594,30 @@ public sealed class TerrainStreamer : IDisposable
     bool NeedsWindow(HeightWindow fine, Vector3 eye, out int column0, out int row0)
     {
         (column0, row0) = (0, 0);
-        if (_step >= WorldFrame.CoarseStep) return false;   // as coarse as the whole-world grid: nothing to gain
+        if (_planet is null && _step >= WorldFrame.CoarseStep) return false;   // as coarse as the whole-world grid: nothing to gain
         if (Within(fine, eye, RecentreFraction)) return false;
 
         (column0, row0) = Origin(eye);
-        return column0 != fine.Column0 || row0 != fine.Row0 || fine.Columns != _cells + 1;
+        return column0 != fine.Column0 || row0 != fine.Row0 || fine.Columns != WindowSpan + 1;
     }
 
     /// <summary>
-    /// The aligned source window under the camera, clipped to a single face.
+    /// The planetary neighbourhood is independent of the initial scene radius and never covers the whole globe.
+    /// </summary>
+    int WindowSpan => _planet is null ? _cells : WindowCells;
+
+    /// <summary>
+    /// Limit the footprint of a reduced-detail camera to twelve zones across.
+    /// </summary>
+    int WindowStep => Math.Min(_step, 2);
+
+    /// <summary>
+    /// A flat world's window is clipped to the map. A planetary one straddles its edges.
     /// </summary>
     (int Column, int Row) Origin(Vector3 eye)
     {
+        if (_planet is not null) return PlanetWindows.Origin(eye, WindowSpan, WindowStep);
+
         int align = _step * 64, span = _cells * _step, max = _map.Size - 1 - span;
         var (sc, sr) = WorldLayout.ToSample(eye.X, eye.Z);
         int Axis(double s) => Math.Clamp((int)Math.Round((s - span / 2.0) / align) * align, 0, Math.Max(max, 0));
@@ -595,7 +662,7 @@ public sealed class TerrainStreamer : IDisposable
         _standbys.DropAll();
 
         var fine = _terrain.Fine;
-        var drawn = rectangles.Any(r => Touches(fine, r)) ? fine : null;
+        var drawn = rectangles.Any(r => Touches(fine.Surroundings ?? fine, r)) ? fine : null;
         _refresh = BackgroundWork.Run(() => ReadRefresh(rectangles, drawn));
     }
 
@@ -619,10 +686,17 @@ public sealed class TerrainStreamer : IDisposable
         {
             var (column0, row0, column1, row1) = rectangles[k];
             areas[k] = _map.ReadWindow(column0, row0, column1 - column0, row1 - row0);
+            if (_planet is not null) PlanetWindows.Taper(areas[k]);
             bounds[k] = _terrain.MeasureBounds(areas[k]);
         }
 
-        var fine = drawn is null ? null : _map.ReadWindow(drawn.Column0, drawn.Row0, drawn.Columns, drawn.Rows, drawn.Step);
+        HeightWindow? fine = null;
+        if (drawn is not null)
+        {
+            fine = _planet is null
+                ? _map.ReadWindow(drawn.Column0, drawn.Row0, drawn.Columns, drawn.Rows, drawn.Step)
+                : _planet.Window(PlanetFace.PositiveY, drawn.Column0, drawn.Row0, drawn.Columns, drawn.Step);
+        }
         return new GroundRefresh(rectangles, areas, bounds, fine, fine is null ? null : _terrain.MeasureBounds(fine));
     }
 

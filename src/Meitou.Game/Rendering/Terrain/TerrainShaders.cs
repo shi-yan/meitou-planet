@@ -2388,6 +2388,13 @@ static partial class TerrainShaders
                 vec2 wuv = (vWorld.xz - uRegion.xy) * uRegion.zw;
                 nearWeight = clamp(min(min(wuv.x, 1.0 - wuv.x), min(wuv.y, 1.0 - wuv.y)) / (3000.0 * uRegion.z), 0.0, 1.0);
             }
+            // On a shared land edge the overlay atlas ends at the chart boundary. Continue the boundary material layers
+            // across the projected ground without wrapping paint or road masks from the opposite side of the map.
+            vec2 beyondChart = abs(vWorld.xz) - uHalfWorld;
+            float edgeDistance = max(beyondChart.x, beyondChart.y);
+            bool projected = any(lessThan(uCoarseRect.xy, vec2(-uHalfWorld))) || any(greaterThan(uCoarseRect.zw, vec2(uHalfWorld)));
+            float edgeWeight = projected ? smoothstep(-3000.0, 0.0, edgeDistance) : 0.0;
+            if (uMapState == 2) nearWeight = max(nearWeight, edgeWeight);
             nearWeight *= 1.0 - smoothstep(uFarStart, uFarEnd, distance);
 
             vec4 albedo = vec4(0.0);
@@ -2548,6 +2555,8 @@ static partial class TerrainShaders
                     map.r = max(map.r, map.g);
                     if (uFeature) map.a *= rockGroundBlend;
                     colour = texture(uColour, fract((texWorld.xz + uHalfWorld) * uRegion.zw)) * 1.2;
+                    map *= 1.0 - edgeWeight;
+                    colour = mix(colour, vec4(1.0), edgeWeight);
                 }
                 if (uTextured)
                 {

@@ -41,6 +41,11 @@ public sealed class HeightWindow
     /// </summary>
     public int Rows { get; }
     /// <summary>
+    /// Optional lower resolution context for a view spanning multiple planet charts. The pair moves together through standby and upload.
+    /// </summary>
+    public HeightWindow? Surroundings { get; init; }
+
+    /// <summary>
     /// Raw samples, row-major.
     /// </summary>
     public ushort[] Raw { get; }

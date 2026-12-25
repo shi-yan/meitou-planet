@@ -490,7 +490,7 @@ public sealed unsafe class WaterRenderer : IDisposable
             vec3 waterColour = texture(uColourMap, map).rgb;
             // Past the world's edge the data's last pixels would stretch outwards: fade to the open sea instead.
             vec2 beyond = abs(vWorld.xz) - uHalfWorld;
-            float outside = max(max(beyond.x, beyond.y), 0.0);
+            float outside = fineWeight(vWorld.xz) > 0.0 ? 0.0 : max(max(beyond.x, beyond.y), 0.0);
             // The data is shallow-coast colours right up to its edge: fade into the open sea across the edge, from inside it, so there is no straight seam.
             float sea = smoothstep(-30000.0, 12000.0, max(beyond.x, beyond.y));
             pa = mix(pa, uSeaA, sea);
@@ -918,7 +918,7 @@ public sealed unsafe class WaterRenderer : IDisposable
             float spacing = max(sqrt(radius * radius + h * h), 1.0) * uGridStep;
             vec3 w = vec3(p.x, uWaterHeight, p.y);
             float dist = distance(w, uEye);
-            bool inside = max(abs(p.x), abs(p.y)) < uHalfWorld;
+            bool inside = max(abs(p.x), abs(p.y)) < uHalfWorld || fineWeight(p) > 0.0;
             if (dist < uWaveFade.w && inside && r < 1.0e5)
             {
                 float fade = 1.0 - smoothstep(uWaveFade.x, uWaveFade.y, dist), shoreFade = 1.0 - smoothstep(uWaveFade.z, uWaveFade.w, dist);
@@ -1160,7 +1160,7 @@ public sealed unsafe class WaterRenderer : IDisposable
             vec4 pb = texture(uParamsB, map);
             HALF vec3 waterColour = texture(uColourMap, map).rgb;
             vec2 beyond = abs(p) - uHalfWorld;
-            float outside = max(max(beyond.x, beyond.y), 0.0);
+            float outside = fineWeight(p) > 0.0 ? 0.0 : max(max(beyond.x, beyond.y), 0.0);
             HALF float sea = smoothstep(-30000.0, 12000.0, max(beyond.x, beyond.y));
             pa = mix(pa, uSeaA, sea);
             pb = mix(pb, uSeaB, sea);
@@ -3768,7 +3768,8 @@ public sealed unsafe class WaterRenderer : IDisposable
     {
         (waves, swell, chop, distance) = (null, 0, 0, 1e6f);
         if (!Meitou || _windWaves is not { Ready: true } ready) return false;
-        if (MathF.Max(MathF.Abs(x), MathF.Abs(z)) >= WorldLayout.HalfWorldSize) return false;
+        if (MathF.Max(MathF.Abs(x), MathF.Abs(z)) >= WorldLayout.HalfWorldSize
+            && (_rippleHeights is not { } grid || !grid.Fine.TryHeightAt(x, z, out _))) return false;
 
         float open = 0;
         if (_shore is { } shore && shore.TrySample(x, z, out float sampledDist, out float sampledOpen))

@@ -13,7 +13,7 @@ Node.js regenerates biome and moisture grids at launch.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
 construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
-The camera draws one chart at a time and switches at a crossing.
+The camera uses one coordinate frame with a [bounded view across neighbouring charts](render-terrain.md#planetary-gameplay-window).
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
@@ -42,9 +42,8 @@ terrain heights. Climate paint does not supply simulation weather or resource fi
 
 **Observed** in [PlanetCanopy](../src/Meitou.Simulation/Planet/PlanetCanopy.cs). The simulation
 reads the same placements as the renderer. Mars foot movement checks the scaled navigation cutters.
-Flight checks transformed bounds of the trunk and leaves, including neighbouring zones. The client
-starts reading the next coarse grid one zone before the +Y east / +X west seam. The camera follows
-the lead across it and projects held crew just beyond the edge while their stations straddle it.
+Flight checks transformed bounds of the trunk and leaves, including neighbouring zones. The camera follows
+the lead across edges and projects held crew just beyond the edge while their stations straddle it.
 See the [tested scout route](planet-gameplay.md#fly-the-route).
 
 **Verified** by [MarsLandscapeTests](../tests/Meitou.Tests/World/MarsLandscapeTests.cs).

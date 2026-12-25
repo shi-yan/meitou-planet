@@ -21,6 +21,11 @@ internal readonly struct HeightSnapshot
     readonly int _coarseSize;
 
     /// <summary>
+    /// Origin and spacing of the visible coarse samples, including a projected horizon.
+    /// </summary>
+    readonly float _originX, _originZ, _spacing;
+
+    /// <summary>
     /// The streamed fine window.
     /// </summary>
     readonly HeightWindow _fine;
@@ -47,8 +52,12 @@ internal readonly struct HeightSnapshot
     public HeightSnapshot(ushort[] coarse, int coarseSize, HeightWindow fine, float fineBand, int version = 0)
     {
         Version = version;
-        this._coarse = coarse;
-        this._coarseSize = coarseSize;
+        _coarse = fine.Surroundings?.Raw ?? coarse;
+        _coarseSize = fine.Surroundings?.Columns ?? coarseSize;
+        _spacing = fine.Surroundings?.Spacing ?? WorldLayout.WorldSize / (float)(coarseSize - 1);
+        var origin = fine.Surroundings?.WorldOf(0, 0) ?? WorldLayout.FromSample(0, 0);
+        _originX = (float)origin.X;
+        _originZ = (float)origin.Z;
         this._fine = fine;
         this._fineBand = fineBand;
         var (x0, z0) = fine.WorldOf(0, 0);
@@ -66,8 +75,7 @@ internal readonly struct HeightSnapshot
         float w = Math.Clamp(Math.Min(Math.Min(x - _fx0, _fx1 - x), Math.Min(z - _fz0, _fz1 - z)) / _fineBand, 0, 1);
         if (w >= 1f) return Bilinear(_fine.Raw, _fine.Columns, _fine.Rows, x - _fx0, z - _fz0, _fine.Spacing);
 
-        float h = WorldLayout.HalfWorldSize;
-        float c = Bilinear(_coarse, _coarseSize, _coarseSize, x + h, z + h, WorldLayout.WorldSize / (float)(_coarseSize - 1));
+        float c = Bilinear(_coarse, _coarseSize, _coarseSize, x - _originX, z - _originZ, _spacing);
         if (w <= 0f) return c;
         return c + (Bilinear(_fine.Raw, _fine.Columns, _fine.Rows, x - _fx0, z - _fz0, _fine.Spacing) - c) * w;
     }
@@ -86,9 +94,7 @@ internal readonly struct HeightSnapshot
         }
         else
         {
-            float h = WorldLayout.HalfWorldSize;
-            float coarseSpacing = WorldLayout.WorldSize / (float)(_coarseSize - 1);
-            height = BilinearWithGradient(_coarse, _coarseSize, _coarseSize, x + h, z + h, coarseSpacing, out dhdx, out dhdz);
+            height = BilinearWithGradient(_coarse, _coarseSize, _coarseSize, x - _originX, z - _originZ, _spacing, out dhdx, out dhdz);
             if (w > 0f)
             {
                 float fH = BilinearWithGradient(_fine.Raw, _fine.Columns, _fine.Rows, x - _fx0, z - _fz0, _fine.Spacing, out float fDx, out float fDz);
@@ -109,8 +115,7 @@ internal readonly struct HeightSnapshot
     /// </summary>
     public float SmoothHeightAt(float x, float z)
     {
-        float h = WorldLayout.HalfWorldSize;
-        float c = Bilinear(_coarse, _coarseSize, _coarseSize, x + h, z + h, WorldLayout.WorldSize / (float)(_coarseSize - 1));
+        float c = Bilinear(_coarse, _coarseSize, _coarseSize, x - _originX, z - _originZ, _spacing);
         float w = Math.Clamp(Math.Min(Math.Min(x - _fx0, _fx1 - x), Math.Min(z - _fz0, _fz1 - z)) / _fineBand, 0, 1);
         if (w <= 0) return c;
         return c + (Bicubic(_fine.Raw, _fine.Columns, _fine.Rows, x - _fx0, z - _fz0, _fine.Spacing) - c) * w;

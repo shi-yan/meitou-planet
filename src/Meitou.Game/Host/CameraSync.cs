@@ -49,11 +49,6 @@ sealed class CameraSync(GameHost host)
 
 
     /// <summary>
-    /// Preserve the foliage setting across ocean charts.
-    /// </summary>
-    bool? _homeFoliage;
-
-    /// <summary>
     /// A selected walker crossing the edge changes the camera's chart. Keep the rig distance and avoid interpolating across the map.
     /// </summary>
     internal void FollowPlanet()
@@ -62,18 +57,15 @@ sealed class CameraSync(GameHost host)
 
         if (!local.FollowPlanet()) return;
 
+        // PrepareWorldFrame can see a crossing after MoveCamera. Stream and draw from the new eye in that same frame.
+        ApplyCamera(local.Camera.Current);
+
         if (host.Gpu?.Streamer is { } streamer)
         {
             streamer.ViewFace = local.ViewFace;
             bool home = local.ViewFace == PlanetFace.PositiveY;
             host.ActiveObjects?.ShowLevel(home);
-            if (host.Gpu.Foliage is { } foliage)
-            {
-                _homeFoliage ??= foliage.Enabled;
-                var mars = streamer.Landscapes.GetValueOrDefault(local.ViewFace);
-                foliage.ChangeLandscape(mars);
-                foliage.Enabled = (home || mars is not null) && _homeFoliage.Value;
-            }
+            host.Gpu.Foliage?.ChangeLandscape(streamer);
         }
 
         ResetFocusSent();

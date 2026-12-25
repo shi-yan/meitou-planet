@@ -1,3 +1,4 @@
+using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Game.Rendering.Frame;
 
@@ -14,51 +15,94 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     readonly PlanetChartFiles _atlas = new(home, marsPath);
 
     /// <summary>
+    /// Hold a single projected horizon across nearby detail reads. The worker replaces it on a chart or terrain revision change.
+    /// </summary>
+    (PlanetFace Face, HeightWindow? Grid, TerrainPatches? Revision) _horizon;
+
+    /// <summary>
     /// One complete change of chart, published together when the fine texture is ready.
     /// </summary>
     internal sealed record Chart(PlanetFace Face, ushort[] Coarse, HeightWindow Fine, TerrainHeightBounds Bounds);
 
     /// <summary>
-    /// A single speculative coarse grid. The home revision prevents publishing terrain from before an edit.
+    /// One likely landing window, including its coarse heights and culling pyramid. Never share a stream with the main window worker.
     /// </summary>
-    (PlanetFace Face, TerrainPatches? Revision, Task<ushort[]>? Read) _ahead;
+    (PlanetFace Face, Vector3 Centre, TerrainPatches? Revision, Task<Chart>? Read) _ahead;
 
     /// <summary>
-    /// Start the continent-wide read a zone before the shared ocean edge. The worker owns its source even if the camera turns back.
+    /// Predict the nearest edge in either axis. At a corner the actual crossing can still choose the other chart.
     /// </summary>
-    internal void Prepare(PlanetFace face, float x)
+    internal static SurfacePosition? Destination(PlanetFace face, Vector3 eye)
     {
-        const float approach = WorldLayout.HalfWorldSize - WorldLayout.ZoneSize;
-        PlanetFace target;
-        if (face == PlanetFace.PositiveY && x >= approach) target = PlanetFace.PositiveX;
-        else if (face == PlanetFace.PositiveX && x <= -approach) target = PlanetFace.PositiveY;
-        else return;
+        const int edge = WorldLayout.HalfWorldSize;
+        float ax = Math.Abs(eye.X), az = Math.Abs(eye.Z);
+        if (Math.Max(ax, az) < edge - WorldLayout.ZoneSize) return null;
 
-        if (_ahead.Read is not null || home.FilePath is not { } path) return;
+        double x = Math.Clamp(eye.X, -edge, edge), z = Math.Clamp(eye.Z, -edge, edge);
+        if (ax >= az) x = Math.CopySign(edge + 1, x);
+        else z = Math.CopySign(edge + 1, z);
 
-        var edits = home.Edits;
-        var revision = target == PlanetFace.PositiveY ? edits?.Current : null;
-        _ahead = (target, revision, BackgroundWork.Run(() =>
+        return PlanetSurface.Resolve(face, x, z);
+    }
+
+    /// <summary>
+    /// Keep at most one speculative job, replacing a completed read when travelling along the edge.
+    /// </summary>
+    internal void Prepare(PlanetFace face, Vector3 eye, int cells, int step)
+    {
+        if (_ahead.Read is { IsCompleted: false } || home.FilePath is not { } path) return;
+        if (Destination(face, eye) is not { } target)
         {
-            using var map = target == PlanetFace.PositiveY
-                ? TerrainHeightmap.Open(path, edits)
-                : TerrainHeightmap.OpenUnrepaired(_atlas.FileFor(target));
+            _ahead = default;
+            return;
+        }
 
-            return Coarse(target, map);
+        var centre = new Vector3((float)target.X, 0, (float)target.Z);
+        var edits = home.Edits;
+        if (Prepared(target.Face, centre, edits?.Current)) return;
+
+        var (column, row) = Origin(centre, cells, step);
+        _ahead = (target.Face, centre, edits?.Current, BackgroundWork.Run(() =>
+        {
+            using var map = TerrainHeightmap.Open(path, edits);
+            using var reader = new PlanetWindows(map, marsPath);
+            return reader.Read(target.Face, column, row, cells, step);
         }));
     }
 
     /// <summary>
-    /// Reuse a finished read for the requested chart only. Never wait on another worker from the window thread.
+    /// Reject stale edits even when home is visible only in the overhang.
     /// </summary>
-    internal ushort[]? TakePrepared(PlanetFace face)
-    {
-        var ready = _ahead;
-        _ahead = default;
-        if (ready.Face != face || ready.Read is not { IsCompletedSuccessfully: true }) return null;
-        if (face == PlanetFace.PositiveY && !ReferenceEquals(ready.Revision, home.Edits?.Current)) return null;
+    bool Prepared(PlanetFace face, Vector3 eye, TerrainPatches? revision) =>
+        _ahead.Read is { IsFaulted: false, IsCanceled: false } && _ahead.Face == face && ReferenceEquals(revision, _ahead.Revision)
+        && Math.Max(Math.Abs(_ahead.Centre.X - eye.X), Math.Abs(_ahead.Centre.Z - eye.Z)) <= WorldLayout.ZoneSize;
 
-        return ready.Read.Result;
+    /// <summary>
+    /// Reuse an in-flight read at the same edge. A teleport to another location needs a different window.
+    /// </summary>
+    internal Task<Chart> Request(PlanetFace face, Vector3 eye, int cells, int step)
+    {
+        if (Prepared(face, eye, home.Edits?.Current))
+        {
+            var read = _ahead.Read!;
+            _ahead = default;
+            return read;
+        }
+
+        var (column, row) = Origin(eye, cells, step);
+        return BackgroundWork.Run(() => Read(face, column, row, cells, step));
+    }
+
+    /// <summary>
+    /// Centre the texture across the edge. Cap free camera excursions so all rays stay in the chart's forward hemisphere.
+    /// </summary>
+    internal static (int Column, int Row) Origin(Vector3 eye, int cells, int step)
+    {
+        int align = step * 64;
+        var (x, z) = WorldLayout.ToSample(eye.X, eye.Z);
+        int Axis(double s) => (int)Math.Round((Math.Clamp(s, 0, WorldLayout.HeightmapSize - 1) - cells * step * .5) / align) * align;
+
+        return (Axis(x), Axis(z));
     }
 
     /// <summary>
@@ -76,13 +120,50 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     }
 
     /// <summary>
+    /// Project the distant landscape as well as the detailed ground. The outer grid spans 32 zones across at the normal coarse spacing.
+    /// At most two neighbours contribute to the view, each downsampled once instead of opening hundreds of source tiles per window.
+    /// </summary>
+    HeightWindow? Surroundings(PlanetFace face, HeightWindow fine)
+    {
+        const int stride = WorldFrame.CoarseStep;
+        const int cells = (WorldLayout.HeightmapSize - 1) / (2 * stride);
+        const int side = cells + 1;
+        var (x, z) = fine.WorldOf(fine.Columns / 2, fine.Rows / 2);
+        var eye = new Vector3((float)x, 0, (float)z);
+        var (column, row) = Origin(eye, cells, stride);
+        int span = cells * stride;
+        if (column >= 0 && row >= 0 && column <= span && row <= span) return null;
+
+        var revision = home.Edits?.Current;
+        if (_horizon.Face == face && _horizon.Grid is { } grid && ReferenceEquals(_horizon.Revision, revision)
+            && TerrainStreamer.Within(grid, eye, .0625)) return grid;
+
+        var raw = _atlas.Source(face)?.ReadWindow(column, row, side, side, stride);
+        var coarse = raw ?? new HeightWindow(column, row, stride, side, side, new ushort[side * side]);
+        if (raw is not null && PlanetTerrain.NeedsTaper(face, _atlas.Coordinated)) Taper(coarse);
+
+        var sources = new Dictionary<PlanetFace, HeightWindow?>();
+        HeightWindow? Neighbour(PlanetZone zone)
+        {
+            if (sources.TryGetValue(zone.Face, out var known)) return known;
+
+            const int extent = 2 * cells + 1;
+            return sources[zone.Face] = _atlas.Source(zone.Face)?.ReadWindow(0, 0, extent, extent, stride);
+        }
+
+        new PlanetWindowBorder(Neighbour, _atlas.Coordinated).Fill(face, coarse);
+        _horizon = (face, coarse, revision);
+        return coarse;
+    }
+
+    /// <summary>
     /// The global low resolution grid and just the window under the new camera.
     /// </summary>
-    internal Chart Read(PlanetFace face, int column, int row, int cells, int step, ushort[]? prepared = null)
+    internal Chart Read(PlanetFace face, int column, int row, int cells, int step)
     {
         const int stride = WorldFrame.CoarseStep;
         const int side = WorldLayout.WorldSize / (stride * WorldLayout.SampleSpacing) + 1;
-        var coarse = prepared ?? Coarse(face, _atlas.Source(face));
+        var coarse = Coarse(face, _atlas.Source(face));
         var fine = Window(face, column, row, cells + 1, step);
         return new(face, coarse, fine, new(coarse, side, fine));
     }
@@ -93,11 +174,14 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     internal HeightWindow Window(PlanetFace face, int column, int row, int side, int step)
     {
         var source = _atlas.Source(face);
-        if (source is null) return new(column, row, step, side, side, new ushort[side * side]);
+        var window = source?.ReadWindow(column, row, side, side, step) ?? new HeightWindow(column, row, step, side, side, new ushort[side * side]);
+        if (source is not null && PlanetTerrain.NeedsTaper(face, _atlas.Coordinated)) Taper(window);
 
-        var window = source.ReadWindow(column, row, side, side, step);
-        if (PlanetTerrain.NeedsTaper(face, _atlas.Coordinated)) Taper(window);
-        return window;
+        var border = new PlanetWindowBorder(zone => PlanetWindowBorder.Read(zone, _atlas.Source(zone.Face)), _atlas.Coordinated);
+        border.Fill(face, window);
+        if (Surroundings(face, window) is not { } context) return window;
+
+        return new HeightWindow(column, row, step, side, side, window.Raw) { Surroundings = context };
     }
 
     /// <summary>

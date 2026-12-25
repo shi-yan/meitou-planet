@@ -137,6 +137,16 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     MarsLandscape? _mars;
 
     /// <summary>
+    /// Planetary source charts and the bounds of the texture that their projected roots can stand on.
+    /// </summary>
+    TerrainStreamer? _planet;
+
+    /// <summary>
+    /// The chart owning the display zone keys. Ocean charts have no local foliage.
+    /// </summary>
+    PlanetFace _face = PlanetFace.PositiveY;
+
+    /// <summary>
     /// The meshes by their record.
     /// </summary>
     readonly Dictionary<FoliageMesh, FoliageMeshAsset> _assetsByMesh = [];
@@ -1002,7 +1012,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     {
         _dropping.Clear();
         foreach (var state in _zones.Values)
-            if (state.Job is null && OnlyLoadedZones && !_loadedZones.Contains(state.Zone)) _dropping.Add(state);
+            if (state.Job is null && !CanDisplay(state.Zone)) _dropping.Add(state);
             else if (state.Job is null && Load(ZoneDistance(state.Zone, eye),
                     eye) > farReach + WorldLayout.ZoneSize && !(Ahead is { } arrivalAt && ZoneDistance(state.Zone,
                     arrivalAt) <= nearReach + WorldLayout.ZoneSize)
@@ -1066,6 +1076,17 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
+    /// Outside the chart, only build foliage on the fully resolved part of the neighbouring terrain.
+    /// </summary>
+    bool CanDisplay(ZoneCoordinate zone)
+    {
+        if (!zone.IsInsideGrid) return _planet is not null && PlanetFoliage.Covered(zone, _planet.DrawnWindow);
+        if (_face != PlanetFace.PositiveY && _mars is null) return false;
+
+        return !OnlyLoadedZones || _loadedZones.Contains(zone);
+    }
+
+    /// <summary>
     /// The candidates that lack what their tier needs into <see cref="_wanted"/>, most urgent first, and the nearest incomplete and unlaid zones.
     /// </summary>
     void RankWanted(Vector3 eye, Vector3 predicted, Vector3? arrival, float arrivalReach, IReadOnlyList<Vector3> keptPoints,
@@ -1078,8 +1099,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             : FoliageZoneTier.Far;
         foreach (var z in _candidates)
         {
-            if (!z.IsInsideGrid) continue;
-            if (OnlyLoadedZones && !_loadedZones.Contains(z)) continue;
+            if (!CanDisplay(z)) continue;
 
             float d = Load(ZoneDistance(z, eye), eye), dp = Load(ZoneDistance(z, predicted), eye), da = arrival is { } a ? ZoneDistance(z,
                 a) : float.PositiveInfinity;
@@ -1142,36 +1162,52 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             started++;
             if (forKept) keptWaiting--;
             bool farOnly = !whole;
-            Func<GroupedFoliageZone> job = () =>
+            var face = _face;
+            var charts = _planet?.Landscapes;
+            GroupedFoliageZone? Load(PlanetZone address)
             {
-                if (mars is not null) return mars.Layout(zone, _catalog, farOnly, towns.Towns);
+                if (address.Face == PlanetFace.PositiveY) return HomeLayout(address.Local, farOnly, towns);
 
-                if (!_worlds.TryTake(out var world))
-                {
-                    world = new FoliageWorld(_install, _db, _levels, _catalog, cache: LayoutCache);
-                    lock (_allWorlds) _allWorlds.Add(world);
-                }
-                try
-                {
-                    world.ExtraTowns = towns.Towns;
+                return charts?.GetValueOrDefault(address.Face)?.Layout(address.Local, _catalog, farOnly, []);
+            }
 
-                    // Grouped on the worker (thousands of instances cost 15 to 20 ms on the render thread), straight from the cache file's records
-                    // when it has the zone.
-                    return world.LoadGrouped(zone, farOnly);
-                }
-                finally
-                {
-                    _worlds.Add(world);
-                }
-            };
+            GroupedFoliageZone Layout()
+            {
+                if (!zone.IsInsideGrid) return new PlanetFoliage(face, zone, Load).Build(farOnly);
+
+                return mars is null ? HomeLayout(zone, farOnly, towns) : mars.Layout(zone, _catalog, farOnly, towns.Towns);
+            }
 
             // Whole layouts go ahead of the grass pages and texture decodes queued meanwhile (a dozen grass pages could hold every worker).
-            state.Job = whole ? BackgroundWork.RunUrgent(job) : BackgroundWork.Run(job);
+            state.Job = whole ? BackgroundWork.RunUrgent(Layout) : BackgroundWork.Run(Layout);
         }
 
         // Needed but not started yet (the workers are busy); a kept point's zones not counted, so a far squad member does not hold up the loading
         // screen.
         _zonesWaiting = _wanted.Count - started - keptWaiting;
+    }
+
+    /// <summary>
+    /// Grouped on the worker (thousands of instances cost 15 to 20 ms on the render thread), straight from the cache file's records
+    /// when it has the zone.
+    /// </summary>
+    GroupedFoliageZone HomeLayout(ZoneCoordinate zone, bool farOnly, PlayerFoliageTowns towns)
+    {
+        if (!_worlds.TryTake(out var world))
+        {
+            world = new FoliageWorld(_install, _db, _levels, _catalog, cache: LayoutCache);
+            lock (_allWorlds) _allWorlds.Add(world);
+        }
+
+        try
+        {
+            world.ExtraTowns = towns.Towns;
+            return world.LoadGrouped(zone, farOnly);
+        }
+        finally
+        {
+            _worlds.Add(world);
+        }
     }
 
     /// <summary>
@@ -1481,10 +1517,13 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// <summary>
     /// A local zone number has a new meaning after a crossing. Detach outstanding jobs so their old results cannot be accepted.
     /// </summary>
-    internal void ChangeLandscape(MarsLandscape? mars)
+    internal void ChangeLandscape(TerrainStreamer streamer)
     {
-        if (ReferenceEquals(_mars, mars)) return;
+        var mars = streamer.Landscapes.GetValueOrDefault(streamer.ViewFace);
+        _planet = streamer;
+        if (ReferenceEquals(_mars, mars) && _face == streamer.ViewFace) return;
 
+        _face = streamer.ViewFace;
         _mars = mars;
         foreach (var state in _zones.Values.ToArray())
         {
