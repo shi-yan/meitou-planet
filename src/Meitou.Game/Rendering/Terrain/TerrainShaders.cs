@@ -309,7 +309,8 @@ static partial class TerrainShaders
             n = terrainNormal(p.xz);
             if (!uTextured) return;
             vec2 xz = p.xz;
-            vec2 world01 = (xz + uHalfWorld) / (2.0 * uHalfWorld);
+            vec3 address = materialAddress(xz);
+            vec2 world01 = (address.xy + uHalfWorld) / (2.0 * uHalfWorld);
             ivec2 cell = clamp(ivec2(floor(world01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
             uvec4 slots = texelFetch(uCells, ivec2(cell.x * 2, cell.y), 0);
             uint slot4 = texelFetch(uCells, ivec2(cell.x * 2 + 1, cell.y), 0).r;
@@ -318,7 +319,8 @@ static partial class TerrainShaders
             vec4 overlay = vec4(0.0);
             if (uHasMaps && uMapState == 2)
             {
-                overlay = textureLod(uOverlay, fract((xz + uHalfWorld) * uRegion.zw), 0.0);
+                overlay = address.z > 0.0 ? planetOverlay(address, 0.0)
+                    : textureLod(uOverlay, fract((address.xy + uHalfWorld) * uRegion.zw), 0.0);
                 overlay.r = max(overlay.r, overlay.g);
             }
             float slope = 1.0 - n.y;
@@ -389,7 +391,7 @@ static partial class TerrainShaders
             ivec2 field = fieldTile(xz, inside);
             if (field.x >= 0) return field.y == 2 ? inside : 0.0;
 
-            vec2 w01 = clamp((xz + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
+            vec2 w01 = clamp((materialAddress(xz).xy + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
             ivec2 cell = clamp(ivec2(floor(w01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
             uvec4 slots = texelFetch(uCells, ivec2(cell.x * 2, cell.y), 0);
             uint slot4 = texelFetch(uCells, ivec2(cell.x * 2 + 1, cell.y), 0).r;
@@ -636,7 +638,7 @@ static partial class TerrainShaders
         {
             if (!uTextured) return 0.0;
             vec2 xz = p.xz;
-            vec2 w01 = clamp((xz + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
+            vec2 w01 = clamp((materialAddress(xz).xy + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
             ivec2 cell = clamp(ivec2(floor(w01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
             uvec4 slots = texelFetch(uCells, ivec2(cell.x * 2, cell.y), 0);
             uint slot4 = texelFetch(uCells, ivec2(cell.x * 2 + 1, cell.y), 0).r;
@@ -937,7 +939,7 @@ static partial class TerrainShaders
         int pickRockBiome(vec2 xz)
         {
             if (!uTextured) return -1;
-            vec2 w01 = clamp((xz + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
+            vec2 w01 = clamp((materialAddress(xz).xy + uHalfWorld) / (2.0 * uHalfWorld), 0.0, 0.999999);
             ivec2 cell = clamp(ivec2(floor(w01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
             uvec4 slots = texelFetch(uCells, ivec2(cell.x * 2, cell.y), 0);
             uint slot4 = texelFetch(uCells, ivec2(cell.x * 2 + 1, cell.y), 0).r;
@@ -1524,6 +1526,21 @@ static partial class TerrainShaders
         // coordinate is the point scaled, but the cliff's vertical one (cliffVert), whose derivative cliffVert works out.
         struct GradCoord { vec2 p, dx, dy; float lod; };
         vec3 texDx, texDy;
+        // The bake and height grids stay in view coordinates. Layer tiling follows the source chart.
+        vec2 layerPoint;
+        void groundMaps(vec3 address, vec2 dx, vec2 dy, out vec4 mask, out vec4 tint)
+        {
+            tint = vec4(1.0);
+            if (address.z > 0.0) mask = planetOverlay(address, max(length(dx), length(dy)));
+            else
+            {
+                vec2 uv = fract((address.xy + uHalfWorld) * uRegion.zw);
+                mask = textureGrad(uOverlay, uv, dx * uRegion.zw, dy * uRegion.zw);
+                tint = textureGrad(uColour, uv, dx * uRegion.zw, dy * uRegion.zw) * 1.2;
+            }
+            mask.r = max(mask.r, mask.g);
+        }
+
         GradCoord gradCoord(vec2 p, vec2 dx, vec2 dy)
         {
             GradCoord c; c.p = p; c.dx = dx; c.dy = dy;
@@ -1532,11 +1549,11 @@ static partial class TerrainShaders
             c.lod = log2(max(hi / min(ceil(hi / lo), 16.0), 1e-6));
             return c;
         }
-        // A ground layer's coordinate at tiling s (texWorld.xz / 5000 is the unscaled one).
-        GradCoord groundCoord(vec2 s) { return gradCoord(texWorld.xz / 5000.0 * s, texDx.xz / 5000.0 * s, texDy.xz / 5000.0 * s); }
+        // A ground layer's coordinate at tiling s (layerPoint / 5000 is the unscaled one).
+        GradCoord groundCoord(vec2 s) { return gradCoord(layerPoint / 5000.0 * s, texDx.xz / 5000.0 * s, texDy.xz / 5000.0 * s); }
         // The cliff's two projections at tiling s: (z, vert) and (x, vert), vert from cliffVert with its derivatives (vd).
-        GradCoord cliffCoordX(float vert, vec2 vd, vec2 s) { return gradCoord(vec2(texWorld.z / 5000.0, vert) * s, vec2(texDx.z / 5000.0, vd.x) * s, vec2(texDy.z / 5000.0, vd.y) * s); }
-        GradCoord cliffCoordZ(float vert, vec2 vd, vec2 s) { return gradCoord(vec2(texWorld.x / 5000.0, vert) * s, vec2(texDx.x / 5000.0, vd.x) * s, vec2(texDy.x / 5000.0, vd.y) * s); }
+        GradCoord cliffCoordX(float vert, vec2 vd, vec2 s) { return gradCoord(vec2(layerPoint.y / 5000.0, vert) * s, vec2(texDx.z / 5000.0, vd.x) * s, vec2(texDy.z / 5000.0, vd.y) * s); }
+        GradCoord cliffCoordZ(float vert, vec2 vd, vec2 s) { return gradCoord(vec2(layerPoint.x / 5000.0, vert) * s, vec2(texDx.x / 5000.0, vd.x) * s, vec2(texDy.x / 5000.0, vd.y) * s); }
         vec4 tex(sampler2DArray s, GradCoord c, float layer) { return textureGrad(s, vec3(c.p, layer), c.dx, c.dy); }
 
         #ifdef TERRAIN_FEEDBACK
@@ -1902,9 +1919,9 @@ static partial class TerrainShaders
         float cliffVert(int b, out vec2 vd)
         {
             vec4 distort = P(b, 10);
-            float k = -distort.x * distort.y, sx = sin(texWorld.x * distort.x), sz = sin(texWorld.z * distort.x);
+            float k = -distort.x * distort.y, sx = sin(layerPoint.x * distort.x), sz = sin(layerPoint.y * distort.x);
             vd = vec2(-texDx.y / 5000.0 + k * (sx * texDx.x + sz * texDx.z), -texDy.y / 5000.0 + k * (sx * texDy.x + sz * texDy.z));
-            return 1.0 - texWorld.y / 5000.0 + (cos(texWorld.x * distort.x) + cos(texWorld.z * distort.x)) * distort.y;
+            return 1.0 - texWorld.y / 5000.0 + (cos(layerPoint.x * distort.x) + cos(layerPoint.y * distort.x)) * distort.y;
         }
 
         // Cliff: two vertical projections, weighted by how much the surface faces X or Z (meshes: per vertex).
@@ -2373,7 +2390,8 @@ static partial class TerrainShaders
             #endif
             // Map features clamp the slope at 1, so overhangs (normal pointing down) keep the cliff layer.
             float slope = uFeature ? min(1.0, 1.0 - n.y) : 1.0 - n.y;
-            vec2 world01 = (texWorld.xz + uHalfWorld) / (2.0 * uHalfWorld);
+            vec3 address = materialAddress(texWorld.xz, layerPoint);
+            vec2 world01 = (address.xy + uHalfWorld) / (2.0 * uHalfWorld);
             #ifdef TERRAIN_TRAILS
             trailShown = trailEdge(texWorld.xz) * smoothstep(0.55, 0.7, n.y);
             trailPoint = texWorld.xz;
@@ -2385,16 +2403,16 @@ static partial class TerrainShaders
             if (uMapState == 1) nearWeight = 0.0;
             else if (uMapState == 2)
             {
-                vec2 wuv = (vWorld.xz - uRegion.xy) * uRegion.zw;
-                nearWeight = clamp(min(min(wuv.x, 1.0 - wuv.x), min(wuv.y, 1.0 - wuv.y)) / (3000.0 * uRegion.z), 0.0, 1.0);
+                vec2 wuv = ((terrain.planetView == 0 ? vWorld.xz : address.xy) - uRegion.xy) * uRegion.zw;
+                vec2 border = min(wuv, 1.0 - wuv) / uRegion.zw;
+                // Only fade at streaming boundaries. At a chart edge the next chart supplies its own material.
+                if (terrain.planetView != 0)
+                {
+                    if (address.z > 0.0) border = vec2(3000.0);
+                    else border = mix(border, vec2(3000.0), greaterThan(abs(address.xy), vec2(uHalfWorld - 3000.0)));
+                }
+                nearWeight = clamp(min(border.x, border.y) / 3000.0, 0.0, 1.0);
             }
-            // On a shared land edge the overlay atlas ends at the chart boundary. Continue the boundary material layers
-            // across the projected ground without wrapping paint or road masks from the opposite side of the map.
-            vec2 beyondChart = abs(vWorld.xz) - uHalfWorld;
-            float edgeDistance = max(beyondChart.x, beyondChart.y);
-            bool projected = any(lessThan(uCoarseRect.xy, vec2(-uHalfWorld))) || any(greaterThan(uCoarseRect.zw, vec2(uHalfWorld)));
-            float edgeWeight = projected ? smoothstep(-3000.0, 0.0, edgeDistance) : 0.0;
-            if (uMapState == 2) nearWeight = max(nearWeight, edgeWeight);
             nearWeight *= 1.0 - smoothstep(uFarStart, uFarEnd, distance);
 
             vec4 albedo = vec4(0.0);
@@ -2551,12 +2569,8 @@ static partial class TerrainShaders
                 vec4 colour = vec4(1.0);
                 if (uHasMaps)
                 {
-                    map = texture(uOverlay, fract((texWorld.xz + uHalfWorld) * uRegion.zw));
-                    map.r = max(map.r, map.g);
+                    groundMaps(address, texDx.xz, texDy.xz, map, colour);
                     if (uFeature) map.a *= rockGroundBlend;
-                    colour = texture(uColour, fract((texWorld.xz + uHalfWorld) * uRegion.zw)) * 1.2;
-                    map *= 1.0 - edgeWeight;
-                    colour = mix(colour, vec4(1.0), edgeWeight);
                 }
                 if (uTextured)
                 {
@@ -2640,15 +2654,11 @@ static partial class TerrainShaders
                             texWorld.xz = rockFoldXz;
                             texDx.xz = rockFoldDx;
                             texDy.xz = rockFoldDy;
-                            vec2 gWorld01 = (rockFoldXz + uHalfWorld) / (2.0 * uHalfWorld);
+                            vec2 savedPoint = layerPoint;
+                            vec3 fold = materialAddress(rockFoldXz, layerPoint);
+                            vec2 gWorld01 = (fold.xy + uHalfWorld) / (2.0 * uHalfWorld);
                             vec4 gMap = vec4(0.0), gColour = vec4(1.0);
-                            if (uHasMaps)
-                            {
-                                vec2 rockFoldUv = fract((rockFoldXz + uHalfWorld) * uRegion.zw);
-                                gMap = textureGrad(uOverlay, rockFoldUv, rockFoldDx * uRegion.zw, rockFoldDy * uRegion.zw);
-                                gMap.r = max(gMap.r, gMap.g);
-                                gColour = textureGrad(uColour, rockFoldUv, rockFoldDx * uRegion.zw, rockFoldDy * uRegion.zw) * 1.2;
-                            }
+                            if (uHasMaps) groundMaps(fold, rockFoldDx, rockFoldDy, gMap, gColour);
                             ivec2 gCell = clamp(ivec2(floor(gWorld01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
                             uvec4 gSlots = texelFetch(uCells, ivec2(gCell.x * 2, gCell.y), 0);
                             uint gSlot4 = texelFetch(uCells, ivec2(gCell.x * 2 + 1, gCell.y), 0).r;
@@ -2686,6 +2696,7 @@ static partial class TerrainShaders
                                 gTot += gwk;
                             }
                             #endif
+                            layerPoint = savedPoint;
                             texWorld = savedWorld;
                             texDx = savedDx;
                             texDy = savedDy;
@@ -2800,7 +2811,7 @@ static partial class TerrainShaders
             {
                 // Far: the blended biome ground colour (what the textured layers fade to), tinted by the colour map.
                 vec3 far = uHasGround && uTextured ? texture(uGround, world01).rgb : heightTint(vWorld.y);
-                if (uHasWorldColour && uTextured) far *= texture(uWorldColour, world01).rgb * 1.2;
+                if (uHasWorldColour && uTextured && address.z == 0.0) far *= texture(uWorldColour, world01).rgb * 1.2;
                 albedo = mix(vec4(far, 0.2), albedo, nearWeight);
                 absorbance = mix(0.5, absorbance, nearWeight);
             }
@@ -3070,6 +3081,10 @@ static partial class TerrainShaders
             uint normalHigh;
             vec4 puddleHollowRect;
             uint puddleHollow;
+            int planetView;
+            uint planetPaint;
+            uint planetMask;
+            vec4 planetSlots[6];
         } terrain;
         #ifdef TERRAIN_FEEDBACK
         layout(std430, set = 2, binding = 1) buffer TerrainFeedbackBuffer
@@ -3225,7 +3240,7 @@ static partial class TerrainShaders
         int at = text.IndexOf(preludeEnd, StringComparison.Ordinal);
         if (at < 0)
             throw new InvalidOperationException("TerrainShaders.Native: the native prelude no longer ends with the gl_VertexID define.");
-        text = text.Insert(at + preludeEnd.Length, ConstantsBlock);
+        text = text.Insert(at + preludeEnd.Length, ConstantsBlock + PlanetMaterialShader.Lookups);
         if (text.Contains(DerivativeControl, StringComparison.Ordinal))
         {
             text = text.Replace(DerivativeControl, "", StringComparison.Ordinal).Replace("#version 450\n", "#version 450\n" + DerivativeControl,
@@ -3605,10 +3620,6 @@ static partial class TerrainShaders
             "textureLod(uWeatherGround, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w), 0.0)");
         f = ResolvePatch(f, "texture(uAtmoAmbientMap, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w))",
             "textureLod(uAtmoAmbientMap, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w), 0.0)");
-        f = ResolvePatch(f, "map = texture(uOverlay, fract((texWorld.xz + uHalfWorld) * uRegion.zw));",
-            "map = textureGrad(uOverlay, fract((texWorld.xz + uHalfWorld) * uRegion.zw), texDx.xz * uRegion.zw, texDy.xz * uRegion.zw);");
-        f = ResolvePatch(f, "colour = texture(uColour, fract((texWorld.xz + uHalfWorld) * uRegion.zw)) * 1.2;",
-            "colour = textureGrad(uColour, fract((texWorld.xz + uHalfWorld) * uRegion.zw), texDx.xz * uRegion.zw, texDy.xz * uRegion.zw) * 1.2;");
         f = ResolvePatch(f, "vec4 weights = texture(uBlendMap, world01);",
             "vec4 weights = textureGrad(uBlendMap, world01, texDx.xz / (2.0 * uHalfWorld), texDy.xz / (2.0 * uHalfWorld));");
         f = ResolvePatch(f, "texture(uGround, world01).rgb",
@@ -3691,7 +3702,11 @@ static partial class TerrainShaders
         if (uTextured && uParallax > 0.0)
         {
             vec4 bm = vec4(0.0);
-            if (uHasMaps) { bm = texture(uOverlay, fract((texWorld.xz + uHalfWorld) * uRegion.zw)); bm.r = max(bm.r, bm.g); }
+            if (uHasMaps)
+            {
+                vec4 tint;
+                groundMaps(address, texDx.xz, texDy.xz, bm, tint);
+            }
             ivec2 bc = clamp(ivec2(floor(world01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
             uvec4 bs = texelFetch(uCells, ivec2(bc.x * 2, bc.y), 0);
             uint b4 = texelFetch(uCells, ivec2(bc.x * 2 + 1, bc.y), 0).r;
@@ -3889,7 +3904,7 @@ static partial class TerrainShaders
 /// The C# side of <see cref="TerrainShaders.ConstantsBlock"/> (std140; offsets checked against the reflection by a test). GLSL bools are 32-bit (0 /
 /// 1).
 /// </summary>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 1248)]
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 1344)]
 struct TerrainConstants
 {
     /// <summary>
@@ -4288,6 +4303,34 @@ struct TerrainConstants
     /// Bindless index of <c>uPuddleHollow</c> (<see cref="PuddleHollow"/>).
     /// </summary>
     [System.Runtime.InteropServices.FieldOffset(1232)] public uint PuddleHollow;
+    /// <summary>
+    /// Zero for a flat map, otherwise the view face plus one.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1236)] public int PlanetView;
+    /// <summary>
+    /// Bindless generated paint texture.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1240)] public uint PlanetPaint;
+    /// <summary>
+    /// Bit per generated face with a published placement.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1244)] public uint PlanetMask;
+    /// <summary>
+    /// Source and atlas origins indexed by PlanetFace.
+    /// </summary>
+    [System.Runtime.InteropServices.FieldOffset(1248)] public PlanetPlacements PlanetSlots;
+}
+
+/// <summary>
+/// One std140 vec4 per chart.
+/// </summary>
+[System.Runtime.CompilerServices.InlineArray(6)]
+struct PlanetPlacements
+{
+    /// <summary>
+    /// First placement.
+    /// </summary>
+    System.Numerics.Vector4 _first;
 }
 
 /// <summary>

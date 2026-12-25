@@ -20,8 +20,18 @@ An unprepared crossing can wait for the destination upload before drawing in the
 
 **Observed** in [PlanetFoliage](../src/Meitou.Game/Rendering/Foliage/PlanetFoliage.cs) and TerrainShaders.
 Complete neighbouring zones inside the fine blend band project source trees and grass coverage.
-The outer terrain extends boundary material layers and suppresses wrapped overlay paint.
-Face-specific paint and foliage layouts refresh when the camera changes chart.
+Foliage layouts refresh when the camera changes chart.
+
+**Verified** by [PlanetMaterialTests](../tests/Meitou.Tests/World/PlanetMaterialTests.cs).
+[PlanetMaterials](../src/Meitou.Game/Rendering/Terrain/PlanetMaterials.cs) tracks the view and both
+neighbours within six zones of a corner. Generated charts have separate paint and biome addresses
+even when their local coordinates and layer IDs coincide. Home keeps its own overlay and colour window.
+
+**Observed** in [PlanetMaterialShader](../src/Meitou.Game/Rendering/Terrain/PlanetMaterialShader.cs).
+The terrain shader resolves projected samples with the chart axes from PlanetSurface. Generated
+paint has a dedicated 2048² texture. Its four slots correspond to the central 16×16 zones of the
+biome grid, reused only while the home centre is out of view. The renderer publishes each seven-zone
+window with its biome cells. Distant generated terrain extends the nearest window samples.
 
 ## Geometry and material
 

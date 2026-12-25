@@ -66,7 +66,7 @@ near the corner toward +X (−146975, 147350) at automatic ocean cruise height.
 1. **Flight rehearsal.** Check tree clearance along the canyon, landing near buildings, walking
    through the clearing and first construction in a populated session. Inspect terrain edits and
    distant shore transitions from altitude on Vulkan and Metal.
-2. **Continuous view.** Match the neighbouring terrain materials, reflections and foliage through the
+2. **Continuous view.** Check [terrain materials](render-terrain.md#planetary-gameplay-window), reflections and foliage through the
    handoff. Measure live frame times with the loaded scout on a cold approach in both directions.
 3. **Capture.** Rehearse the whole route with two crew. Record a repeatable chase-camera pass
    and verify the landing and first build in the same session. Let terrain, foliage and exposure
@@ -98,7 +98,7 @@ separate from the recording milestone.
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
-| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Stream adjacent biome paint, structures and actors. Measure cold crossings, tree redraw, weather changes and shadow continuity on both backends. |
+| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Stream adjacent structures and actors. Measure cold crossings, tree redraw, weather changes and shadow continuity on both backends. |
 | Navigation and views | Verify long trips, picking, camera tracking and switching between distant squads. Check terrain and vegetation streaming with multiple occupied faces. |
 | Persistence | Round-trip settlements, crew, cargo and craft through saves. Exercise replacement terrain under attached buildings, steep slopes and flooded sites. Define in-flight recovery for craft and projectiles. |
 | Multiplayer | Run a dedicated world and two remote GPU clients on different faces. Verify map agreement, independent zone subscriptions, construction, crossings, save and reconnect. |

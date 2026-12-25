@@ -134,6 +134,11 @@ public sealed class MapPatch : GridPatch
     /// </summary>
     public MapPatch WithId(string id) => new(Kind, id, Column0, Row0, Columns, Rows, _samples, OwnedMarks, Biome);
 
+    /// <summary>
+    /// Place the same samples and ownership mask at another origin in a renderer's map atlas.
+    /// </summary>
+    public MapPatch Placed(string id, int column, int row) => new(Kind, id, column, row, Columns, Rows, _samples, OwnedMarks, Biome);
+
     #endregion
 
     #region Checks and hash

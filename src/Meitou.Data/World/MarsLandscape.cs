@@ -29,11 +29,16 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     static readonly byte[] Blank = new byte[FoliageOverlay.TilePixels * FoliageOverlay.TilePixels * 4];
 
     /// <summary>
+    /// Number of zones across one generated material window.
+    /// </summary>
+    public const int WindowZones = 7;
+
+    /// <summary>
     /// Paint seven zones across. Retain overlapping paint tiles when moving the window.
     /// </summary>
     public GroundMaps Window(ZoneCoordinate centre, GroundMaps previous)
     {
-        const int radius = 3, side = radius * 2 + 1;
+        const int side = WindowZones, radius = side / 2;
         const int last = WorldLayout.ZoneCount - side;
         var start = new ZoneCoordinate(Math.Clamp(centre.X - radius, 0, last), Math.Clamp(centre.Y - radius, 0, last));
         var (x, z) = WorldLayout.ZoneOrigin(start);

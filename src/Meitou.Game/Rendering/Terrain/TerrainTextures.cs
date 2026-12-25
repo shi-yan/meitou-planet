@@ -362,7 +362,7 @@ public sealed unsafe class TerrainTextures : IDisposable
             tier.Normal?.Dispose();
         }
         foreach (var t in new[] { _diffuseFar, _normalFar, _heightArray, _reliefTexture, _paramTexture, _cellTexture,
-            _blendTexture, _overlayTexture, _colourTexture, _groundTexture, _giGroundTexture, _worldColourTexture, _fieldTexture })
+            _blendTexture, _overlayTexture, _colourTexture, _groundTexture, _giGroundTexture, _worldColourTexture, _fieldTexture, PlanetPaint })
             t?.Dispose();
         foreach (var m in _mapStandbys)
         {
@@ -998,7 +998,14 @@ public sealed unsafe class TerrainTextures : IDisposable
             while (_decoded.TryDequeue(out var d)) Install(d, uploads);
             UpdateBiomes(eye, materialDistance, ahead, kept);
         }
-        UpdateMaps(eye, uploads, kept);
+        if (_view != Planet?.View)
+        {
+            _view = Planet?.View;
+            MaterialVersion++;
+        }
+
+        var home = Planet?.Eyes.GetValueOrDefault(PlanetFace.PositiveY) ?? eye;
+        UpdateMaps(home, uploads, _view is null or PlanetFace.PositiveY ? kept : null);
         if (_cellsDirty)
         {
             UploadCells();
@@ -1105,7 +1112,19 @@ public sealed unsafe class TerrainTextures : IDisposable
                 }
         }
         if (ahead is { } arrival) Gather(arrival, 0);
-        Gather(eye, ahead is null ? 0 : radius, EyeLift.Of(eye, GroundUnderEye), checkFront: true);
+        if (Planet is { } planet)
+        {
+            foreach (var (face, centre) in planet.Eyes)
+            {
+                if (face == PlanetFace.PositiveY) Gather(centre, 0, checkFront: face == planet.View);
+                else if (Published is { } atlas && atlas.Sources.ContainsKey(face))
+                {
+                    var p = atlas.Placement(face);
+                    Gather(centre + new Vector3(p.Z - p.X, 0, p.W - p.Y), 0, checkFront: face == planet.View);
+                }
+            }
+        }
+        else Gather(eye, ahead is null ? 0 : radius, EyeLift.Of(eye, GroundUnderEye), checkFront: true);
         // Kept points (the player's characters) come after the eye's own cells.
         if (kept is not null)
         {
@@ -2091,7 +2110,27 @@ public sealed unsafe class TerrainTextures : IDisposable
     /// <summary>
     /// Camera-local maps. Null follows home edits. Other charts never publish into the shared simulation layer.
     /// </summary>
-    internal GroundMaps? ChartMaps { get; set; }
+    internal PlanetMaterials? Planet { get; set; }
+
+    /// <summary>
+    /// Generated paint, independent of the home overlay and colour stream.
+    /// </summary>
+    internal TerrainTexture? PlanetPaint { get; private set; }
+
+    /// <summary>
+    /// Placement of the currently uploaded biome cells and paint.
+    /// </summary>
+    internal PlanetMaterials.Atlas? Published { get; private set; }
+
+    /// <summary>
+    /// Atlas captured by the current biome job.
+    /// </summary>
+    PlanetMaterials.Atlas? _requested;
+
+    /// <summary>
+    /// Last view, for invalidating baked pages on a chart switch.
+    /// </summary>
+    PlanetFace? _view;
 
     /// <summary>
     /// Background biome derivation in flight, or null.
@@ -2111,7 +2150,13 @@ public sealed unsafe class TerrainTextures : IDisposable
     /// <summary>
     /// Changed biome cells ready for upload on the render thread.
     /// </summary>
-    sealed record BiomeUpdate(BiomeLand? Land, int Side, List<(int X, int Z, byte[] Blend, byte[] Ground)> Cells);
+    sealed record BiomeUpdate(BiomeLand? Land, int Side, List<(int X, int Z, byte[] Blend, byte[] Ground)> Cells)
+    {
+        /// <summary>
+        /// Changed generated paint tiles with mip chains prepared off the render thread.
+        /// </summary>
+        internal readonly List<(int X, int Z, int Side, byte[][] Levels)> Paint = [];
+    }
 
     /// <summary>
     /// Identity object for <see cref="TerrainRenderer.FeatureBiomes"/>: changes whenever a biome patch update lands so cached rock biome rows
@@ -2157,12 +2202,33 @@ public sealed unsafe class TerrainTextures : IDisposable
         }
         if (_biomeJob is not null) return;
 
-        var patches = (ChartMaps ?? TerrainEditLayer.Shared.Maps).Biome;
-        if (ReferenceEquals(patches, _biomesSeen)) return;
+        var atlas = Planet?.Requested;
+        var patches = atlas?.Home ?? TerrainEditLayer.Shared.Maps.Biome;
+        if (ReferenceEquals(patches, _biomesSeen) && ReferenceEquals(atlas, _requested)) return;
+
+        _requested = atlas;
 
         var before = _land;
         _biomesSeen = patches;
-        _biomeJob = BackgroundWork.Run(() => PrepareBiomeUpdate(patches, before));
+        var prior = Published;
+        _biomeJob = BackgroundWork.Run(() =>
+        {
+            var result = PrepareBiomeUpdate(atlas?.Biomes() ?? patches, before);
+            if (atlas is null) return result;
+
+            foreach (var (face, maps) in atlas.Sources)
+            {
+                if (ReferenceEquals(maps, prior?.Sources.GetValueOrDefault(face))) continue;
+                foreach (var tile in maps.Paint.All)
+                {
+                    var (x, z) = atlas.PaintOrigin(face, tile);
+                    var bytes = MemoryMarshal.AsBytes(tile.Samples).ToArray();
+                    result.Paint.Add((x, z, tile.Columns, Mips(bytes, tile.Columns, tile.Rows, MapLevels)));
+                }
+            }
+
+            return result;
+        });
     }
 
     /// <summary>
@@ -2203,6 +2269,17 @@ public sealed unsafe class TerrainTextures : IDisposable
             _cellsDirty = true;
         }
 
+        if (result.Paint.Count > 0)
+        {
+            PlanetPaint ??= EmptyMap(InternalFormat.Rgba8, PlanetMaterials.PaintSide, MapLevels, "planet paint");
+            using var batch = Gpu.Uploads.Begin();
+            foreach (var (x, z, side, levels) in result.Paint)
+            for (int i = 0; i < levels.Length; i++)
+                batch.Write(PlanetPaint.Texture, i, 0, Rect(x >> i, z >> i, side >> i, side >> i), levels[i]);
+        }
+
+        if (!ReferenceEquals(Published, _requested)) MaterialVersion++;
+        Published = _requested;
         _land = result.Land;
     }
 
@@ -3575,7 +3652,7 @@ public sealed unsafe class TerrainTextures : IDisposable
     /// </summary>
     bool FollowPaint()
     {
-        var paint = (ChartMaps ?? TerrainEditLayer.Shared.Maps).Paint;
+        var paint = TerrainEditLayer.Shared.Maps.Paint;
         if (ReferenceEquals(paint, _paintSeen) || _mapWindows is not { } windows) return false;
 
         var changed = paint.ChangedSince(_paintSeen);

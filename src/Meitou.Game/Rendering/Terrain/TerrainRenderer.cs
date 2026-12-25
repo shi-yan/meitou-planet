@@ -2223,6 +2223,20 @@ public sealed unsafe class TerrainRenderer : IDisposable
         c.Cells = Index(set.Cells, BindlessKind.UintTexture2D, _standInUInt);
         c.BlendMap = Index(set.BlendMap, BindlessKind.Texture2D, _standIn2D);
         c.Overlay = Index(set.Overlay, BindlessKind.Texture2D, _standIn2D);
+        if (t.Planet is { } planet)
+        {
+            c.PlanetView = (int)planet.View + 1;
+            c.PlanetPaint = Index(t.PlanetPaint, BindlessKind.Texture2D, _standIn2D);
+            if (t.Published is { } atlas)
+            {
+                foreach (var face in atlas.Sources.Keys)
+                {
+                    c.PlanetMask |= 1u << (int)face;
+                    c.PlanetSlots[(int)face] = atlas.Placement(face);
+                }
+            }
+        }
+
         c.Colour = Index(set.Colour, BindlessKind.Texture2D, _standIn2D);
         c.Ground = Index(set.Ground, BindlessKind.Texture2D, _standIn2D);
         c.WorldColour = Index(set.WorldColour, BindlessKind.Texture2D, _standIn2D);

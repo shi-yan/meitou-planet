@@ -127,19 +127,9 @@ public sealed class TerrainStreamer : IDisposable
     internal IReadOnlyDictionary<PlanetFace, MarsLandscape> Landscapes { get; set; } = new Dictionary<PlanetFace, MarsLandscape>();
 
     /// <summary>
-    /// Current material window and the next one being derived off the render thread.
+    /// Near material windows follow the view and each visible edge independently.
     /// </summary>
-    MarsMaterialWindow _materials = new();
-
-    /// <summary>
-    /// One speculative edge window, promoted on a crossing. Never apply its patches to the current face.
-    /// </summary>
-    MarsMaterialWindow _nextMaterials = new();
-
-    /// <summary>
-    /// Face owning the speculative material job.
-    /// </summary>
-    PlanetFace? _nextFace;
+    readonly PlanetMaterials _materials = new();
 
     /// <summary>
     /// Whole-chart switch on the same worker as fine windows.
@@ -406,26 +396,16 @@ public sealed class TerrainStreamer : IDisposable
 
         if (_textures is not null)
         {
-            if (_planet is not null) _textures.ChartMaps = ChartMaterials(eye);
+            if (_planet is not null)
+            {
+                _materials.Update(ViewFace, eye, Landscapes, TerrainEditLayer.Shared.Maps.Biome);
+                _textures.Planet = _materials;
+            }
             (_textures.GroundUnderEye, _textures.EyeForward, _textures.Guard, _textures.Areas) = (GroundUnderEye, EyeForward, Guard, Areas);
         }
 
         _textures?.Update(eye, MaterialDistance, _uploads, Ahead, Kept);
         _uploads.Run(budgetMs);
-    }
-
-    /// <summary>
-    /// Start the likely neighbour's paint with the heights. Retain the outgoing window for a turn back.
-    /// </summary>
-    GroundMaps? ChartMaterials(Vector3 eye)
-    {
-        if (PlanetWindows.Destination(ViewFace, eye) is { } target && Landscapes.TryGetValue(target.Face, out var landscape))
-        {
-            _nextFace = target.Face;
-            _nextMaterials.Update(target.Face, landscape, new((float)target.X, 0, (float)target.Z));
-        }
-
-        return _materials.Update(ViewFace, Landscapes.GetValueOrDefault(ViewFace), eye);
     }
 
     /// <summary>
@@ -473,12 +453,6 @@ public sealed class TerrainStreamer : IDisposable
         _swapping = true;
         _terrain.ChangeChart(chart, _uploads, () =>
         {
-            if (_nextFace == chart.Face)
-            {
-                (_materials, _nextMaterials) = (_nextMaterials, _materials);
-                _nextFace = DrawnFace;
-            }
-
             DrawnFace = chart.Face;
             _swapping = false;
             HeightWindows++;
