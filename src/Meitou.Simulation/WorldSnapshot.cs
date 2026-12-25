@@ -1536,6 +1536,11 @@ public sealed record WorldSnapshot(
     public IReadOnlyList<Construction.BuildingSnapshot> Buildings { get; init; } = [];
 
     /// <summary>
+    /// Visible chart for mod renderers and picking.
+    /// </summary>
+    public Data.World.PlanetFace ViewFace { get; init; }
+
+    /// <summary>
     /// Select sites and associated machine views from the same immutable tick. Original level objects only exist on the home chart.
     /// </summary>
     public WorldSnapshot OnChart(Data.World.PlanetFace face)
@@ -1546,6 +1551,7 @@ public sealed record WorldSnapshot(
 
         return this with
         {
+            ViewFace = face,
             Buildings = Buildings.Where(b => b.Face == face).ToArray(),
             Outposts = Outposts.Where(t => t.Face == face).ToArray(),
             OwnedTowns = OwnedTowns.Where(t => t.Face == face).ToArray(),

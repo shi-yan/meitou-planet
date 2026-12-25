@@ -135,12 +135,40 @@ public sealed class WorldSession : ClientSession
         {
             if (actor.Face == ViewFace) continue;
 
-            view = view with { Characters = source.Characters.Where(c => c.Face == ViewFace).ToArray() };
+            view = view with { Characters = VisibleCrew(source).ToArray() };
             break;
         }
 
         cache = (source, ViewFace, view);
         return view;
+    }
+
+    /// <summary>
+    /// Keep passengers visible through the few frames in which their stations occupy different charts.
+    /// Ordinary actors remain strictly local. Never mutate the authoritative snapshot.
+    /// </summary>
+    IEnumerable<CharacterSnapshot> VisibleCrew(WorldSnapshot source)
+    {
+        foreach (var actor in source.Characters)
+        {
+            if (actor.Face == ViewFace)
+            {
+                yield return actor;
+                continue;
+            }
+
+            if (actor.HeldBy.IsNone) continue;
+
+            var at = actor.Position;
+            var address = new SurfacePosition(actor.Face, at.X, at.Z, at.Y);
+            if (!PlanetSurface.TryView(ViewFace, address, 128, out var local, out var turn)) continue;
+
+            var shown = actor.Copy();
+            shown.Position = new((float)local.X, at.Y, (float)local.Z);
+            shown.Yaw += (float)turn;
+            shown.DrawYaw += (float)turn;
+            yield return shown;
+        }
     }
 
     /// <summary>
@@ -312,8 +340,10 @@ public sealed class WorldSession : ClientSession
 
         var view = Camera.Current;
         var at = lead.Position;
+        var position = new SurfacePosition(lead.Face, at.X, at.Z, at.Y);
+        float turn = PlanetSurface.TryView(ViewFace, position, 256, out _, out var angle) ? -(float)angle : 0;
         ViewFace = lead.Face;
-        Camera.Place(new(at.X, at.Z), view.Yaw, view.Pitch, view.Distance, at.Y);
+        Camera.Place(new(at.X, at.Z), view.Yaw + turn, view.Pitch, view.Distance, at.Y);
         return true;
     }
 

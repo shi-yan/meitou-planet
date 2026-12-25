@@ -14,13 +14,31 @@ position, crew, HP, glide time, propeller angle in radians and last result. Comm
 2. Optionally use `zeppelin mount` or `zeppelin remove` while parked. The second crew member operates the separate
    crossbow automatically when a hostile is in range and arc. Changing equipment spends no resources.
 3. Run `zeppelin up`. After the hatch closes and the scout rises 14 m, give the selected pilot a normal
-   move order. The scout turns up to 45° per second before flying level. Use `zeppelin stop` to hover.
+   move order. The scout turns up to 45° per second before advancing. Use `zeppelin stop` to hover.
 4. Run `zeppelin land` over dry, clear terrain. If blocked, move to another spot and retry.
    Run `zeppelin leave` once parked to release both crew.
 
 The craft checks swept boxes against streamed collision, samples terrain, and checks for characters
 under the gondola on descent. These conservative checks can reject tight spaces. When a turn is blocked,
 order a move behind the craft to back away. An incapacitated pilot cannot steer. Single player only.
+
+## Planetary flight
+
+**Observed** in [Flight](Flight.cs) and [ScoutPlacement](ScoutPlacement.cs). Run
+[`./planet.sh --zeppelin`](../../planet.sh) from this checkout with a current Release client.
+With the pilot selected in flight, use `zeppelin fly mars X Z` or `zeppelin fly home X Z` with
+integer destination coordinates. Normal move orders use the clicked chart. `zeppelin stop`
+cancels a route. Arrival holds altitude until the pilot orders another move or landing.
+
+The scout follows a great circle, looking up to 720 units ahead. It aims to keep the skids
+90 units above water, relief and crowns, climbing at most 35 and descending at most 18 units
+per simulation second. Sweeps check the gondola and envelope separately. Pending collision
+pauses travel. The scout can climb vertically at a blocked step if it has enough lift and clear
+space above. A damaged scout at 150 HP or less loses lift instead. Flat games retain level flight.
+
+**Verified** by [PlanetFlightTests](../../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs)
+and [MarsLandscapeTests](../../tests/Meitou.Tests/World/MarsLandscapeTests.cs). See the
+[Hub to woodland route](../../docs/planet-gameplay.md#fly-the-route) for the landing approach.
 
 ## Cargo
 

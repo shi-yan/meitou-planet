@@ -8,6 +8,16 @@ namespace Meitou.Simulation.Planet;
 /// </summary>
 public sealed class PlanetNavigation(PlanetTerrain terrain)
 {
+    /// <summary>
+    /// Flight obstacles and local foot clearance share the same deterministic layouts.
+    /// </summary>
+    public PlanetCanopy? Canopy { get; internal set; }
+
+    /// <summary>
+    /// Building floors at a prospective dismount. Bare charts have terrain only.
+    /// </summary>
+    public IWalkability? Floors(SurfacePosition point) => Mesh(point)?.Walk;
+
     #region Streaming
 
     /// <summary>
@@ -38,6 +48,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         if (_home is null) return;
 
         Kenshi!.Stream(world, space);
+        Canopy?.Refresh(world);
         var current = (world.Buildings.Revision, world.Buildings.Moves);
         if (_seen != current)
         {
@@ -60,6 +71,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// </summary>
     internal void Release()
     {
+        Canopy?.Dispose();
         Kenshi?.Release();
         foreach (var chart in _charts.Values) chart.Dispose();
         _charts.Clear();
@@ -68,7 +80,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// <summary>
     /// Physics also queries charts whose first building appeared after a body was created.
     /// </summary>
-    internal RagdollGeometry? Buildings(PlanetFace face) => _charts.GetValueOrDefault(face)?.Geometry;
+    public RagdollGeometry? Buildings(PlanetFace face) => _charts.GetValueOrDefault(face)?.Geometry;
 
     /// <summary>
     /// The native mesh responsible for this address, if any.
@@ -175,6 +187,12 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// </summary>
     Passage Segment(SurfacePosition from, SurfacePosition to, double radius, out double height)
     {
+        if (to.Face == PlanetFace.PositiveX && Canopy?.BlocksFoot(to, radius) == true)
+        {
+            height = from.Height;
+            return Passage.Blocked;
+        }
+
         if (from.Face == to.Face && Mesh(to) is { } mesh && mesh.Contains(from))
             return mesh.Step(from, to, radius, out height);
 

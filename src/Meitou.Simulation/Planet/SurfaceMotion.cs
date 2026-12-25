@@ -10,7 +10,7 @@ public readonly record struct SurfaceMotion(SurfacePosition Position, double Yaw
     /// <summary>
     /// Aim along the shorter arc, retaining the supplied heading when the destination has no tangent direction.
     /// </summary>
-    internal static SurfaceMotion Towards(SurfacePosition start, SurfacePosition target, double fallback = 0)
+    public static SurfaceMotion Towards(SurfacePosition start, SurfacePosition target, double fallback = 0)
     {
         var local = PlanetSurface.Frame(start).Local(PlanetSurface.Direction(target));
         return new(start, local.X == 0 && local.Z == 0 ? fallback : StrictMath.Atan2(local.X, local.Z));

@@ -1,3 +1,4 @@
+using Meitou.Data.World;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,12 +13,17 @@ namespace Zeppelin;
 /// <summary>
 /// Two fixed crew stations with a shared carrier identity.
 /// </summary>
-internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots)
+internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots, Meitou.Simulation.Ragdolls.IRagdollEnvironment? environment)
 {
     /// <summary>
     /// Shared hold owned by this craft only.
     /// </summary>
     readonly CharacterHold _hold = new(carrier);
+
+    /// <summary>
+    /// Current vehicle frame for boarding, dismounts and carried positions.
+    /// </summary>
+    internal ScoutPlacement Sites { get; } = new(environment);
 
     /// <summary>
     /// Helm occupant.
@@ -56,7 +62,7 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
         for (int i = 0; i < table.HighWater; i++)
         {
             if (!table.Next[i].Alive || table.Cold(i)?.IsPlayer != true) continue;
-            if (AtDoor(table.Next[i].Position, hinge)) return true;
+            if (table.Next[i].Surface.Face == Sites.Face && AtDoor(table.Next[i].Position, hinge)) return true;
         }
 
         return false;
@@ -78,7 +84,8 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
         foreach (var id in world.Ordered(command, command.Crew))
         {
             if (!Pilot.IsNone && !Gunner.IsNone) break;
-            if (!table.TryResolveNext(id, out int slot) || !AtDoor(table.Next[slot].Position, hinge)) continue;
+            if (!table.TryResolveNext(id, out int slot) || table.Next[slot].Surface.Face != Sites.Face
+                || !AtDoor(table.Next[slot].Position, hinge)) continue;
             if (table.Cold(slot) is not { IsPlayer: true, ModHold: null, CarriedTurret: null, Aboard: null, InSomething: HeldState.None } cold) continue;
             if (CharacterFacts.Down(cold) || !cold.Carrying.IsNone) continue;
 
@@ -105,8 +112,8 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
     /// </summary>
     internal bool TryLeave(World world, Vector3 at, float yaw)
     {
-        if (!ScoutPlacement.Exit(world.Walkability, at, yaw, false, out var helm)
-            || !ScoutPlacement.Exit(world.Walkability, at, yaw, true, out var bow)) return false;
+        if (!Sites.Exit(world, at, yaw, false, out var helm)
+            || !Sites.Exit(world, at, yaw, true, out var bow)) return false;
 
         Release(world.Characters, Pilot, helm, yaw);
         Release(world.Characters, Gunner, bow, yaw);
@@ -141,7 +148,11 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
     {
         if (!table.TryResolveNext(id, out int slot) || table.Cold(slot)?.ModHold != _hold) return CharacterId.None;
 
-        table.Place(slot, at, yaw + BowMount.Forward);
+        var point = PlanetSurface.Resolve(Sites.Face, at.X, at.Z);
+        table.Next[slot].Surface = point;
+        var local = new Vector3((float)point.X, at.Y, (float)point.Z);
+        if (point.Face != Sites.Face) yaw += (float)PlanetSurface.ChartTurn(Sites.Face, point);
+        table.Place(slot, local, yaw + BowMount.Forward);
         return id;
     }
 }

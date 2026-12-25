@@ -1,3 +1,4 @@
+using Meitou.Data.World;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -41,7 +42,7 @@ public sealed class ScoutMod : IMod
         var cargo = new Cargo(context, pivots);
         context.AddWorldObjects(cargo.Pick);
         context.AddFrame(new ScoutView(context, pivots).Draw);
-        context.AddConsoleCommand("zeppelin", "zeppelin [board|up|land|leave|stop|mount|remove|damage N|repair|cargo]", "Scout controls", Control);
+        context.AddConsoleCommand("zeppelin", "zeppelin [board|up|fly home/mars X Z|land|leave|stop|mount|remove|damage N|repair|cargo]", "Scout controls", Control);
     }
 
     /// <summary>
@@ -74,6 +75,18 @@ public sealed class ScoutMod : IMod
 
         if (command.Arguments.Count == 0) return state + GunStatus(command.Snapshot, state);
         string action = command.Arguments[0].ToLowerInvariant();
+        if (action == "fly")
+        {
+            const string usage = "zeppelin fly home|mars X Z";
+            if (command.Arguments.Count != 4 || command.Arguments[1] is not ("home" or "mars")) return usage;
+            if (!int.TryParse(command.Arguments[2], out int x) || !int.TryParse(command.Arguments[3], out int z)
+                || Math.Max(Math.Abs((long)x), Math.Abs((long)z)) > WorldLayout.HalfWorldSize) return usage;
+
+            var face = command.Arguments[1] == "home" ? PlanetFace.PositiveY : PlanetFace.PositiveX;
+            command.Enqueue(new ScoutOrder(action, command.Selected, 0, new(face, x, z)) { Tick = command.Tick });
+            return "Queued " + face;
+        }
+
         if (action == "cargo")
         {
             command.Enqueue(new Meitou.Simulation.Items.OpenContainerOrder(command.Selected, Cargo.Key) { Tick = command.Tick });
@@ -87,7 +100,7 @@ public sealed class ScoutMod : IMod
                 return "zeppelin damage 1..300";
         }
         else if (action is not ("board" or "up" or "land" or "leave" or "stop" or "mount" or "remove" or "repair"))
-            return "zeppelin [board|up|land|leave|stop|mount|remove|damage N|repair|cargo]";
+            return "zeppelin [board|up|fly home/mars X Z|land|leave|stop|mount|remove|damage N|repair|cargo]";
 
         command.Enqueue(new ScoutOrder(action, command.Selected, damage) { Tick = command.Tick });
         return "Queued " + action;
@@ -147,10 +160,10 @@ internal sealed class ScoutView
     /// </summary>
     internal void Draw(ModFrame frame)
     {
-        if (frame.TitleOpen || frame.Snapshot.Extra<ScoutState>() is not { } state) return;
+        if (frame.TitleOpen || ScoutState.Visible(frame.Snapshot) is not { } state) return;
 
         Warn(frame, state);
-        var before = frame.PreviousSnapshot.Extra<ScoutState>() ?? state;
+        var before = ScoutState.Visible(frame.PreviousSnapshot) ?? state;
         float alpha = frame.Alpha;
         var pose = Matrix4x4.CreateRotationY(Interp.LerpAngle(before.Yaw, state.Yaw, alpha));
         pose.Translation = Interp.Lerp(before.Position, state.Position, alpha);

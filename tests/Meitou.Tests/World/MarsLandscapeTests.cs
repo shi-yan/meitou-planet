@@ -1,4 +1,8 @@
+using System.Numerics;
 using Meitou.Data.World;
+using Meitou.Simulation;
+using Meitou.Simulation.Planet;
+using Zeppelin;
 using Meitou.Game.Rendering.Terrain;
 
 namespace Meitou.Tests.World;
@@ -75,6 +79,39 @@ public sealed class MarsLandscapeTests : IDisposable
 
         File.WriteAllBytes(path, TerrainTests.Tiff(3, 3, (_, _) => 0));
         Assert.Equal(0, mars.Layout(zone, catalog, false, []).InstanceCount);
+    }
+
+    /// <summary>
+    /// A real placed tree blocks both the skids and a dismount at the trunk. Its crown determines the minimum flight height.
+    /// </summary>
+    [Fact, Slow]
+    public void Scout_clears_the_placed_crown_and_cannot_land_in_it()
+    {
+        var install = InstallData.Install;
+        Assert.SkipWhen(install is null, "Requires Kenshi");
+        var db = InstallData.BaseGame!;
+        string path = Path.Combine(_dir, "terrain.tif");
+        File.WriteAllBytes(path, TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300)));
+        var mars = new MarsLandscape(path, Climate(), db);
+        var zone = WorldLayout.ZoneOf(0, 0);
+        var layout = mars.Layout(zone, FoliageCatalog.Load(db), false, []);
+        using var map = TerrainHeightmap.OpenUnrepaired(path);
+        using var world = new Meitou.Simulation.World(new WorldSettings(), new OpenGroundWalkability((_, _) => 300), [], null, new PlanetTerrain(map));
+        var canopy = world.Planet!.Navigation.Canopy = new PlanetCanopy(install, db, new(), mars);
+        const PlanetFace face = PlanetFace.PositiveX;
+        var site = new ScoutPlacement(null) { Face = face };
+        var tree = layout.Zone.Instances.First(i => i.Mesh.Record.GetFloat("navmesh cutter") > 0);
+        var root = tree.Position with { Y = 300 };
+        var box = new Vector3(100, 10000, 100);
+        float top = canopy.Top(face, root - box, root + box);
+        Assert.True(top > 310);
+        Assert.True(canopy.BlocksFoot(new(face, root.X, root.Z, 300), 2));
+        Assert.False(site.Clear(world, root + Vector3.UnitY * 2, root + Vector3.UnitY * 3, 0));
+        Assert.False(site.Landing(world, root with { Y = top + 10 }, 0, out _));
+        Assert.True(site.CruiseHeight(world, root, Vector3.UnitX, 500) >= top + 89);
+        var above = root with { Y = top + 5 };
+        Assert.True(site.Clear(world, above, above, 0));
+        Assert.Equal(float.NegativeInfinity, canopy.Top(PlanetFace.NegativeX, root - box, root + box));
     }
 
     /// <summary>

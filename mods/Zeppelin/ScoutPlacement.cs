@@ -18,6 +18,50 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
     readonly List<Vector3> _triangles = [];
 
     /// <summary>
+    /// Current chart of the skids. A horizontal step commits this together with the pose.
+    /// </summary>
+    internal PlanetFace Face { get; set; }
+
+    /// <summary>
+    /// Ground under a sample, including the coastal taper on either side of an edge.
+    /// </summary>
+    internal float Ground(World world, float x, float z) => world.Planet is { } planet
+        ? (float)planet.Terrain.Ground(PlanetSurface.Resolve(Face, x, z))
+        : world.Walkability.TerrainHeight(x, z);
+
+    /// <summary>
+    /// Only the inland home chart uses the original level and its streaming gate.
+    /// </summary>
+    bool Home(World world, float x, float z) => world.Planet is null ||
+        Face == PlanetFace.PositiveY && Math.Max(Math.Abs(x), Math.Abs(z)) <= WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
+
+    /// <summary>
+    /// Smoothly follow the highest terrain or foliage in a corridor ahead of the basket.
+    /// </summary>
+    internal float CruiseHeight(World world, Vector3 at, Vector3 direction, float distance)
+    {
+        float height = WorldWater.Height + 90;
+        var planet = world.Planet!;
+        for (int d = 0; d <= Math.Min(720, distance + 36); d += 36)
+        {
+            var sample = at + direction * d;
+            var point = PlanetSurface.Resolve(Face, sample.X, sample.Z);
+            var centre = new Vector3((float)point.X, 0, (float)point.Z);
+            var size = new Vector3(100, 100000, 100);
+            float top = planet.Navigation.Canopy?.Top(point.Face, centre - size, centre + size) ?? float.NegativeInfinity;
+            for (int i = -1; i <= 1; i++)
+            {
+                var p = sample + new Vector3(-direction.Z, 0, direction.X) * (i * 42);
+                top = Math.Max(top, Ground(world, p.X, p.Z));
+            }
+
+            height = Math.Max(height, top + 90 - Math.Max(0, d - 90) * .38f);
+        }
+
+        return height;
+    }
+
+    /// <summary>
     /// Search outward with the hatch facing the player.
     /// </summary>
     internal bool Find(World world, Vector3 at, out Vector3 position, out float yaw)
@@ -40,7 +84,6 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
     /// </summary>
     internal bool Landing(World world, Vector3 at, float yaw, out Vector3 pad)
     {
-        var walk = world.Walkability;
         pad = at;
         var turn = Matrix4x4.CreateRotationY(yaw);
         float high = float.NegativeInfinity;
@@ -50,8 +93,8 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
             for (int z = -12; z <= 12; z += 12)
             {
                 var p = at + Vector3.TransformNormal(new Vector3(x, 0, z), turn);
-                float y = walk.TerrainHeight(p.X, p.Z);
-                if (!float.IsFinite(y) || y <= WorldWater.Height || walk.AwaitsMesh(p.X, p.Z)) return false;
+                float y = Ground(world, p.X, p.Z);
+                if (!float.IsFinite(y) || y <= WorldWater.Height || Home(world, p.X, p.Z) && world.Walkability.AwaitsMesh(p.X, p.Z)) return false;
 
                 low = Math.Min(low, y);
                 high = Math.Max(high, y);
@@ -60,20 +103,34 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
         }
 
         pad.Y = high + 1;
-        if (!Exit(walk, pad, yaw, false, out _) || !Exit(walk, pad, yaw, true, out _)) return false;
+        if (!Exit(world, pad, yaw, false, out _) || !Exit(world, pad, yaw, true, out _)) return false;
 
         var top = pad with { Y = Math.Max(at.Y, pad.Y) };
-        return Clear(walk, pad, top, yaw);
+        return Clear(world, pad, top, yaw);
     }
 
     /// <summary>
     /// Separate dismounts outside the door, on the terrain layer.
     /// </summary>
-    internal static bool Exit(IWalkability walk, Vector3 pad, float yaw, bool gunner, out Vector3 p)
+    internal bool Exit(World world, Vector3 pad, float yaw, bool gunner, out Vector3 p)
     {
         p = pad + Vector3.TransformNormal(new Vector3(gunner ? 1 : 16, 0, 29), Matrix4x4.CreateRotationY(yaw));
-        float y = walk.TerrainHeight(p.X, p.Z);
-        if (y <= WorldWater.Height || walk.AwaitsMesh(p.X, p.Z) || Math.Abs(y - pad.Y) > 10) return false;
+        float y = Ground(world, p.X, p.Z);
+        if (y <= WorldWater.Height || Home(world, p.X, p.Z) && world.Walkability.AwaitsMesh(p.X, p.Z) || Math.Abs(y - pad.Y) > 10) return false;
+        IWalkability? walk = world.Walkability;
+        if (world.Planet is { } planet)
+        {
+            var point = PlanetSurface.Resolve(Face, p.X, p.Z) with { Height = y };
+            if (point.Face != Face || planet.Navigation.Canopy?.BlocksFoot(point, 3) == true) return false;
+
+            walk = planet.Navigation.Floors(point);
+            if (walk is null)
+            {
+                p.Y = y;
+                return true;
+            }
+        }
+
         if (!walk.TryStand(p.X, p.Z, y, out float floor) || Math.Abs(y - floor) > 3) return false;
 
         p.Y = floor;
@@ -83,7 +140,7 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
     /// <summary>
     /// Check the entire step and stop at missing collision data.
     /// </summary>
-    internal bool Clear(IWalkability walk, Vector3 from, Vector3 to, float yaw, float turn = 0)
+    internal bool Clear(World world, Vector3 from, Vector3 to, float yaw, float turn = 0)
     {
         Unloaded = false;
         float middle = yaw + turn / 2;
@@ -94,8 +151,8 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
         var hull = Extents(60, 19);
         var bag = Extents(83, 31);
 
-        return Empty(walk, min - hull, max + hull + Vector3.UnitY * 37)
-            && Empty(walk, min - bag + Vector3.UnitY * 32, max + bag + Vector3.UnitY * 95);
+        return Empty(world, min - hull, max + hull + Vector3.UnitY * 37)
+            && Empty(world, min - bag + Vector3.UnitY * 32, max + bag + Vector3.UnitY * 95);
 
         // No corner travels farther from its mid-turn position than its arc length.
         Vector3 Extents(float length, float width)
@@ -113,15 +170,16 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
     /// <summary>
     /// Bound triangle extents conservatively. The host streams nearby collision asynchronously.
     /// </summary>
-    bool Empty(IWalkability walk, Vector3 min, Vector3 max)
+    bool Empty(World world, Vector3 min, Vector3 max)
     {
-        if (environment is null) return false;
+        if (world.Planet?.Navigation.Canopy?.Top(Face, min, max) >= min.Y) return false;
+
         for (float x = min.X; x <= max.X; x += 10)
         {
             for (float z = min.Z; z <= max.Z; z += 10)
             {
-                float y = walk.TerrainHeight(x, z);
-                if (!float.IsFinite(y) || walk.AwaitsMesh(x, z))
+                float y = Ground(world, x, z);
+                if (!float.IsFinite(y) || Home(world, x, z) && world.Walkability.AwaitsMesh(x, z))
                 {
                     Unloaded = true;
                     return false;
@@ -131,9 +189,13 @@ internal sealed class ScoutPlacement(IRagdollEnvironment? environment)
             }
         }
 
+        bool home = Home(world, (min.X + max.X) / 2, (min.Z + max.Z) / 2);
+        var geometry = home ? environment : world.Planet?.Navigation.Buildings(Face);
+        if (geometry is null) return !home;
+
         _triangles.Clear();
-        if (!environment.Buildings(min, max, _triangles) || !environment.Roofs(min, max, _triangles)
-            || !environment.Features(min, max, _triangles) || !environment.Foliage(min, max, _triangles))
+        if (!geometry.Buildings(min, max, _triangles) || !geometry.Roofs(min, max, _triangles)
+            || home && (!geometry.Features(min, max, _triangles) || !geometry.Foliage(min, max, _triangles)))
         {
             Unloaded = true;
             return false;

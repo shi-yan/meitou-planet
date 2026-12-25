@@ -20,12 +20,12 @@ internal static class Impact
     /// <summary>
     /// Same simulation assembly as MedicalState.
     /// </summary>
-    static readonly Type s_medical = typeof(MedicalState).Assembly.GetType("Meitou.Simulation.Bodies.MedicalBody", true)!;
+    static readonly Type Medical = typeof(MedicalState).Assembly.GetType("Meitou.Simulation.Bodies.MedicalBody", true)!;
 
     /// <summary>
     /// Use the same context as other effects outside the medical tick.
     /// </summary>
-    static readonly Resolve s_body = AccessTools.Method(s_medical, "Of").CreateDelegate<Resolve>();
+    static readonly Resolve Body = AccessTools.Method(Medical, "Of").CreateDelegate<Resolve>();
 
     /// <summary>
     /// Prefer local exits around the wreck. Check the launch area as a fallback if enclosed by buildings.
@@ -42,9 +42,9 @@ internal static class Impact
                 {
                     float angle = i * MathF.PI / 8;
                     var at = centre + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * (ring * 25);
-                    if (world.Walkability.AwaitsMesh(at.X, at.Z)) continue;
+                    if (world.Planet is null && world.Walkability.AwaitsMesh(at.X, at.Z)) continue;
 
-                    at.Y = world.Walkability.TerrainHeight(at.X, at.Z);
+                    at.Y = crew.Sites.Ground(world, at.X, at.Z);
                     if (!float.IsFinite(at.Y)) continue;
                     if (crew.TryLeave(world, at, yaw)) return true;
                 }
@@ -59,7 +59,7 @@ internal static class Impact
     /// </summary>
     internal static void Injure(World world, PopulationData data, CharacterId id, float force)
     {
-        if (s_body(world, data, id) is not var (body, context) || body.Dead) return;
+        if (Body(world, data, id) is not var (body, context) || body.Dead) return;
 
         int part = body.ChoosePart(context);
         if (part >= 0) body.ApplyHit(part, new HitDamage(0, force, 0), context);

@@ -6,6 +6,24 @@ namespace Meitou.Data.World;
 public sealed class PlanetTerrain
 {
     /// <summary>
+    /// Apply the same coast to rendered windows and the foliage used for collision.
+    /// </summary>
+    public static void Taper(HeightWindow window)
+    {
+        const int margin = PlanetTerrain.CoastWidth / WorldLayout.SampleSpacing;
+        const int last = WorldLayout.HeightmapSize - 1 - margin;
+        if (window.Column0 >= margin && window.Row0 >= margin && window.Column0 + (window.Columns - 1) * window.Step <= last
+            && window.Row0 + (window.Rows - 1) * window.Step <= last) return;
+
+        for (int j = 0; j < window.Rows; j++)
+        for (int i = 0; i < window.Columns; i++)
+        {
+            var (x, z) = window.WorldOf(i, j);
+            int index = j * window.Columns + i;
+            window.Raw[index] = (ushort)Math.Round(window.Raw[index] * PlanetTerrain.CoastWeight(x, z));
+        }
+    }
+    /// <summary>
     /// Immutable source selection for each chart. A null entry is open sea with a zero-height bed.
     /// </summary>
     readonly TerrainHeightmap?[] _maps;

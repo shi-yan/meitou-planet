@@ -14,11 +14,18 @@ construction, combat and player pickup and put-down orders. The carry system exc
 loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
 The camera draws one chart at a time and switches at a crossing.
 
-**Observed** in [MarsLandscape](../src/Meitou.Game/Rendering/Terrain/MarsLandscape.cs).
+**Observed** in [MarsLandscape](../src/Meitou.Data/World/MarsLandscape.cs).
 `MEITOU_PLANET_CLIMATE` points to the class grid with moisture in its `.wet` companion.
 The renderer streams a seven-by-seven zone window of blended materials and ground cover on +X.
 Foliage uses the same [climate and runoff rules](../src/Meitou.Data/World/MarsClimate.cs) and
-tapered relief. These layers are visual only. They do not supply weather, resources or navigation.
+tapered relief. Climate paint does not supply simulation weather or resource fields.
+
+**Observed** in [PlanetCanopy](../src/Meitou.Simulation/Planet/PlanetCanopy.cs). The simulation
+reads the same placements as the renderer. Mars foot movement checks the scaled navigation cutters.
+Flight checks transformed bounds of the trunk and leaves, including neighbouring zones. The client
+starts reading the next coarse grid one zone before the +Y east / +X west seam. The camera follows
+the lead across it and projects held crew just beyond the edge while their stations straddle it.
+See the [tested scout route](planet-gameplay.md#fly-the-route).
 
 **Verified** by [MarsLandscapeTests](../tests/Meitou.Tests/World/MarsLandscapeTests.cs).
 A flat woodland fixture with base-game layers produces repeatable placements at the alternate terrain

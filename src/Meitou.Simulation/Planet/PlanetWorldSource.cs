@@ -24,6 +24,11 @@ public sealed class PlanetWorldSource
     public bool HostStreamsLevels { get; init; }
 
     /// <summary>
+    /// Optional native Mars vegetation, shared with the renderer.
+    /// </summary>
+    public MarsLandscape? Mars { get; init; }
+
+    /// <summary>
     /// Home-chart queries and fixture door callbacks for the host.
     /// </summary>
     public IWalkability Walkability { get; }
@@ -62,6 +67,7 @@ public sealed class PlanetWorldSource
     {
         var world = new World(settings, Walkability, systems, null, terrain);
         world.Planet!.Navigation.AttachKenshi(_kenshi, HostStreamsLevels);
+        world.Planet.Navigation.Canopy = _kenshi.CreateCanopy(Mars);
         return world;
     }
 }

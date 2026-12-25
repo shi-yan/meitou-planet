@@ -1,14 +1,12 @@
 using System.Numerics;
-using Meitou.Data;
-using Meitou.Data.World;
 
-namespace Meitou.Game.Rendering.Terrain;
+namespace Meitou.Data.World;
 
 /// <summary>
-/// The +X renderer's immutable inputs. Each zone uses the same tapered height samples for ground cover and roots.
+/// Shared inputs for +X rendering and collision. Each zone uses the same tapered height samples for ground cover and roots.
 /// Workers own their height readers and never touch the simulation's terrain cache or the home layout files.
 /// </summary>
-internal sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase db)
+public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase db)
 {
     /// <summary>
     /// Biome index colours from the active mod list.
@@ -23,7 +21,7 @@ internal sealed class MarsLandscape(string path, MarsClimate climate, GameDataba
     /// <summary>
     /// Paint seven zones across. Retain overlapping paint tiles when moving the window.
     /// </summary>
-    internal GroundMaps Window(ZoneCoordinate centre, GroundMaps previous)
+    public GroundMaps Window(ZoneCoordinate centre, GroundMaps previous)
     {
         const int radius = 3, side = radius * 2 + 1;
         const int last = WorldLayout.ZoneCount - side;
@@ -59,7 +57,7 @@ internal sealed class MarsLandscape(string path, MarsClimate climate, GameDataba
     {
         const int n = WorldLayout.SamplesPerZone;
         var window = map.ReadWindow(zone.X * n, zone.Y * n, n + 1, n + 1);
-        PlanetWindows.Taper(window);
+        PlanetTerrain.Taper(window);
         return window;
     }
 
@@ -75,7 +73,7 @@ internal sealed class MarsLandscape(string path, MarsClimate climate, GameDataba
     /// <summary>
     /// Place game and mod foliage on the new surface without reading level buildings, towns or precomputed home layouts.
     /// </summary>
-    internal GroupedFoliageZone Layout(ZoneCoordinate zone, FoliageCatalog catalog, bool farOnly, IReadOnlyList<FoliageTown> towns)
+    public GroupedFoliageZone Layout(ZoneCoordinate zone, FoliageCatalog catalog, bool farOnly, IReadOnlyList<FoliageTown> towns)
     {
         using var map = TerrainHeightmap.OpenUnrepaired(path);
         var window = Read(map, zone);

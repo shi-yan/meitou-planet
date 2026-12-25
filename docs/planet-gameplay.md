@@ -12,40 +12,41 @@ follow a canyon and land in a clearing. Disembark, walk and place a first outpos
 Record the actual flight with a continuous camera. Ocean footage can be sped up. Keep the crossing
 at normal speed so terrain swaps, camera jumps and crew movement are visible for review.
 
-**Observed** in one no-GPU Faithful Wanderer session with only Zeppelin enabled. The Release client
-loaded the API 10 mod built by [build.sh](../mods/Zeppelin/build.sh). One pilot boarded on +Y, rose
-140 units, flew from Z 2932 to 3232 near X −50937, returned, landed and disembarked at 300 hull HP.
-This checks piloted flight on Kenshi. The [walking crossing](planet.md#local-planetary-client)
-is a separate check.
+## Fly the route
 
-## Demo work in order
+**Observed** in a Vulkan Wanderer session. [`./planet.sh --zeppelin`](../planet.sh) builds the
+scout in an isolated installation and starts it at the Hub. Requires Node.js, the .NET SDK and
+the [Mars crop](planet.md#local-planetary-client). Rebuild the Release client after engine edits.
+The mod is for local play. Only its cargo persists across saves.
 
-1. **Mars ground and climate.** Check the [streamed climate window](planet.md#local-planetary-client)
-   along the flight corridor. Inspect distant ground and shore transitions from altitude.
-2. **Vegetation.** Share tree obstacles with navigation and flight. Check stable placement across
-   zone edges, revisits and terrain edits on Vulkan and Metal.
-3. **Planetary scout.** Carry the face, heading and destination through flight, orders, crew
-   placement, collision, picking and rendering. Keep pilot, gunner and cargo together. Fly both
-   ways across the seam and land on +X. Check that actors and obstacles at identical coordinates
-   on another face cannot board, block or hit the craft.
-4. **Low flight.** Look ahead along the course and control climb and descent smoothly over land,
-   sea and canopy. Check the basket and envelope during turns. Stop safely when clearance runs
-   out. Keep manual hover, landing and exit checks.
-5. **Continuous view.** Prefetch the destination terrain, materials and foliage before crossing.
-   Transform camera and craft poses together. Inspect frame times and footage for missing ground,
-   stale scenery, abrupt lighting changes or a jump in heading at the seam.
-6. **Capture.** Rehearse the whole route with two crew. Record a repeatable chase-camera pass
+**Verified** by [PlanetFlightTests](../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs).
+On the surveyed crop, the following route takes the pilot and gunner from the Hub to the woodland
+and a nearby clearing. The installed regression runs the mod with the original building collision,
+terrain and vegetation, open walking floors and no NPC population. It skips unless both
+`MEITOU_MARS` and `MEITOU_PLANET_CLIMATE` point to the surveyed TIFF and matching class grid.
+The flat terrain case checks both directions and the separation of the two crew stations at the seam.
+
+1. Select the pilot and optional gunner beside the hatch. Run `zeppelin board`, then `zeppelin up`.
+   Let the simulation advance between commands. Use `zeppelin` to check the phase and position.
+2. Once flying, keep the pilot selected and run `zeppelin fly mars -79884 57024`. Wait for
+   `Hovering`. The craft follows the route across the ocean without a new order at the seam.
+   This site blocks landing.
+3. Run `zeppelin fly mars -80100 57024` and wait for the next hover. Run `zeppelin land`.
+   When parked, use `zeppelin leave`. See [scout controls](../mods/Zeppelin/README.md#flying).
+
+## Remaining demo checks
+
+1. **Flight rehearsal.** Check tree clearance along the canyon, landing near buildings, walking
+   through the clearing and first construction in a populated session. Inspect terrain edits and
+   distant shore transitions from altitude on Vulkan and Metal.
+2. **Continuous view.** Check the chase camera with two crew and cargo. Inspect frame times,
+   material and foliage arrival, exposure and camera heading during both crossings.
+3. **Capture.** Rehearse the whole route with two crew. Record a repeatable chase-camera pass
    and verify the landing and first build in the same session. Let terrain, foliage and exposure
    settle before recording. Start on a fully lit shot of the scout with no fade-in. Decode frame
    zero of the exported MP4 and check the first half-second for a dark opening before sharing.
    Run [`tools/check-demo-opening.sh video.mp4`](../tools/check-demo-opening.sh) to flag black
    frames or a large rise in brightness for visual review.
-
-**Observed** in [CameraSync](../src/Meitou.Game/Host/CameraSync.cs) and
-[TerrainStreamer](../src/Meitou.Game/Rendering/Terrain/TerrainStreamer.cs). The client disables
-home foliage away from +Y and requests a new terrain window after the view changes.
-[Flight](../mods/Zeppelin/Flight.cs) keeps a local position and constant cruise altitude.
-[ScoutPlacement](../mods/Zeppelin/ScoutPlacement.cs) samples the home walkability service.
 
 ### First Mars flight corridor
 
@@ -53,9 +54,11 @@ home foliage away from +Y and requests a new terrain window after the view chang
 [landing.cjs](../tools/MarsTerrain/landing.cjs). Along Z 57024, the first west-to-east height
 sample above sea level is at X −97992. The first 32 climate cells from this shore include grassland, water
 and woodland. The landing search picks cell (235, 710) on a grassland–woodland boundary near
-X −79884, Z 57024. **Observed** in the single-world Vulkan client after a swimming
+X −79884, Z 57024.
+
+**Observed** in the single-world Vulkan client after a swimming
 crossing and teleport to this site. The ground view shows shrubs and grass between groves of tall
-trees. Check canopy clearance with the scout before attempting the long flight.
+trees.
 
 ## Full gameplay beyond the demo
 

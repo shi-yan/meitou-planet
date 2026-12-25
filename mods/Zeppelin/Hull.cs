@@ -1,3 +1,4 @@
+using Meitou.Data.World;
 using System;
 using System.Collections;
 using System.Numerics;
@@ -23,7 +24,7 @@ internal sealed class Hull
     /// <summary>
     /// World lifetime follows the simulation, including across new games.
     /// </summary>
-    static readonly ConditionalWeakTable<World, Hull> s_active = new();
+    static readonly ConditionalWeakTable<World, Hull> Active = new();
 
     /// <summary>
     /// Native segment against a box whose origin is at bottom centre.
@@ -33,7 +34,7 @@ internal sealed class Hull
     /// <summary>
     /// Reuse the engine's slab test in local coordinates.
     /// </summary>
-    static readonly Box s_box = AccessTools.Method(typeof(CombatSystem), "HitHull").CreateDelegate<Box>();
+    static readonly Box HitBox = AccessTools.Method(typeof(CombatSystem), "HitHull").CreateDelegate<Box>();
 
     /// <summary>
     /// Use the same local slab test for the canvas packs, with world distances for the host's depth comparison.
@@ -41,24 +42,24 @@ internal sealed class Hull
     internal static float BagDistance(Vector3 origin, Vector3 direction, Vector3 centre)
     {
         const float reach = 10000;
-        return s_box(origin, direction * reach, centre - Vector3.UnitY * 5, new(6, 5, 3.6f), out float hit)
+        return HitBox(origin, direction * reach, centre - Vector3.UnitY * 5, new(6, 5, 3.6f), out float hit)
             ? hit * reach : float.PositiveInfinity;
     }
 
     /// <summary>
     /// Internal projectile data on the host's simulation assembly.
     /// </summary>
-    static readonly Type s_bolt = typeof(CombatSystem).Assembly.GetType("Meitou.Simulation.Combat.Projectile", true)!;
+    static readonly Type Bolt = typeof(CombatSystem).Assembly.GetType("Meitou.Simulation.Combat.Projectile", true)!;
 
     /// <summary>
     /// Position before the step.
     /// </summary>
-    static readonly FieldInfo s_position = s_bolt.GetField("Position")!;
+    static readonly FieldInfo PositionField = Bolt.GetField("Position")!;
 
     /// <summary>
     /// Rolled pierce damage.
     /// </summary>
-    static readonly FieldInfo s_damage = s_bolt.GetField("Damage")!;
+    static readonly FieldInfo DamageField = Bolt.GetField("Damage")!;
 
     /// <summary>
     /// Current integrity.
@@ -69,6 +70,16 @@ internal sealed class Hull
     /// Local origin and heading from the last completed tick.
     /// </summary>
     Vector3 _origin;
+
+    /// <summary>
+    /// A bolt in another chart cannot hit the same local coordinates.
+    /// </summary>
+    PlanetFace _face;
+
+    /// <summary>
+    /// Planetary launch frame carried by the projectile.
+    /// </summary>
+    static readonly FieldInfo LaunchField = Bolt.GetField("Origin")!;
 
     /// <summary>
     /// Rotation from world to craft.
@@ -82,14 +93,16 @@ internal sealed class Hull
     {
         s_scout = scout;
         harmony.Patch(AccessTools.Method(typeof(CombatSystem), "AimPoint"), postfix: new HarmonyMethod(typeof(Hull), nameof(Aim)));
-        var flight = s_bolt.Assembly.GetType("Meitou.Simulation.Combat.ProjectileFlight", true)!;
+        var flight = Bolt.Assembly.GetType("Meitou.Simulation.Combat.ProjectileFlight", true)!;
         harmony.Patch(AccessTools.Method(flight, "Step"), new HarmonyMethod(typeof(Hull), nameof(Clip)), new HarmonyMethod(typeof(Hull), nameof(Resolve)));
     }
 
     /// <summary>
     /// Keep native hostility, lead, range and shot timing. From below, aim at the ironwork under the targeted passenger.
     /// </summary>
+#pragma warning disable IDE1006 // Harmony binds the special arguments by name.
     static void Aim(Vector3 barrel, CharacterCold? cold, in CharacterHot target, ref Vector3 __result)
+#pragma warning restore IDE1006
     {
         if (cold?.ModHold?.By != s_scout || barrel.Y >= target.Position.Y) return;
 
@@ -99,11 +112,12 @@ internal sealed class Hull
     /// <summary>
     /// Track the pose used by the next projectile phase.
     /// </summary>
-    internal void Sync(World world, Vector3 at, float yaw)
+    internal void Sync(World world, Vector3 at, float yaw, PlanetFace face)
     {
+        _face = face;
         _origin = at;
         _inverse = Matrix4x4.CreateRotationY(-yaw);
-        if (!s_active.TryGetValue(world, out _)) s_active.Add(world, this);
+        if (!Active.TryGetValue(world, out _)) Active.Add(world, this);
     }
 
     /// <summary>
@@ -135,19 +149,23 @@ internal sealed class Hull
 
         void Test(float x, float y, float length, float height, float width)
         {
-            if (s_box(from, seg, new(x, y, 0), new(length, height, width), out float hit)) best = Math.Min(best, hit);
+            if (HitBox(from, seg, new(x, y, 0), new(length, height, width), out float hit)) best = Math.Min(best, hit);
         }
     }
 
     /// <summary>
     /// Shorten only the collision query. The engine still owns obstructions, friendly passes and its own projectile list.
     /// </summary>
+#pragma warning disable IDE1006 // Harmony binds the special arguments by name.
     static void Clip(World world, IList ____projectiles, int k, ref Vector3 seg, out Hull? __state)
+#pragma warning restore IDE1006
     {
         __state = null;
-        if (!s_active.TryGetValue(world, out var hull) || hull.Hp <= 0) return;
+        if (!Active.TryGetValue(world, out var hull) || hull.Hp <= 0) return;
 
-        var from = (Vector3)s_position.GetValue(____projectiles[k])!;
+        if (world.Planet is not null && (LaunchField.GetValue(____projectiles[k]) as SurfacePosition?)?.Face != hull._face) return;
+
+        var from = (Vector3)PositionField.GetValue(____projectiles[k])!;
         float fraction = hull.Intersect(from, seg);
         if (fraction > 1) return;
 
@@ -158,11 +176,13 @@ internal sealed class Hull
     /// <summary>
     /// A nearer native hit has already consumed the bolt. Otherwise consume it here, following Fly's index convention.
     /// </summary>
+#pragma warning disable IDE1006 // Harmony binds the special arguments by name.
     static void Resolve(IList ____projectiles, ref int k, Hull? __state, ref bool __result)
+#pragma warning restore IDE1006
     {
         if (__state is null || __result) return;
 
-        __state.Damage((float)s_damage.GetValue(____projectiles[k])!);
+        __state.Damage((float)DamageField.GetValue(____projectiles[k])!);
         ____projectiles.RemoveAt(k--);
         __result = true;
     }

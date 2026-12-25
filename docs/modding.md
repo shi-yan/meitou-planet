@@ -1653,6 +1653,10 @@ type 1000 (VARIABLE) refuse a mod as taken by `BFrizz_Extra_Extensions` ([dialog
   - `CharacterCold.ModHold = new CharacterHold(carrier) { Lean }`: the mod holds the character in place, beside the game's own holds (a
     shoulder, a bed, a cage). Its own movement, separation and facing stop, and the snapshot draws it where the mod puts it each tick, leaned
     by `Lean` (`CharacterSnapshot.HeldBy` names the carrier).
+  - **Verified** by [PlanetFlightTests](../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs). In a local planetary session,
+    resolve each station with `PlanetSurface.Resolve` and set its `CharacterHot.Surface` before calling `CharacterTable.Place`.
+    Render a carrier in `WorldSnapshot.ViewFace` with `PlanetSurface.TryView` to keep it visible while the crew straddle an edge.
+    Extended coordinates are for display only. See the [scout](../mods/Zeppelin/Flight.cs).
   - `CharacterCold.ModClip = new ModClip(name, until)`: the character plays that clip, whatever its task, while the tick is at most
     `until` + 1 (`long.MaxValue`: until cleared). A seat's clip; a mod's handiwork, set every tick it works. `Name` is an ANIMATION record's
     name (a clip only a COMBAT_TECHNIQUE names is not found). Optional: `Start` (a tick) drives the clip's time from the elapsed game seconds

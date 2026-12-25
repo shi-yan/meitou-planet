@@ -33,7 +33,7 @@ internal sealed class Cargo(ModContext context, Dictionary<string, float[]> pivo
     /// </summary>
     internal UiWorldObject? Pick(UiPickContext pick)
     {
-        if (pick.Purpose != UiPickPurpose.Target || pick.Snapshot.Extra<ScoutState>() is not { } state) return null;
+        if (pick.Purpose != UiPickPurpose.Target || ScoutState.Visible(pick.Snapshot) is not { } state) return null;
 
         var inverse = Matrix4x4.CreateRotationY(-state.Yaw);
         var origin = Vector3.TransformNormal(pick.Origin - state.Position, inverse);

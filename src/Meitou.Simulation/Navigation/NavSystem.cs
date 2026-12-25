@@ -14,6 +14,11 @@ namespace Meitou.Simulation.Navigation;
 /// </summary>
 public sealed class NavSystem : IDisposable
 {
+    /// <summary>
+    /// A separate layout reader for simulation-thread flight and trunk queries.
+    /// </summary>
+    internal Planet.PlanetCanopy CreateCanopy(MarsLandscape? mars) => new(_install, _db, _levels, mars);
+
     #region Zones
 
     /// <summary>

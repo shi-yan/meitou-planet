@@ -198,6 +198,28 @@ public static class PlanetSurface
     }
 
     /// <summary>
+    /// Extend a chart just far enough to draw a rigid vehicle while its occupants straddle a seam.
+    /// The returned coordinates are for display only and must never be stored as a surface address.
+    /// </summary>
+    public static bool TryView(PlanetFace view, SurfacePosition source, double margin, out Vector3d position, out double turn)
+    {
+        position = new(source.X, source.Height, source.Z);
+        turn = 0;
+        if (source.Face == view) return true;
+
+        var local = Faces[(int)view].Local(Direction(source));
+        if (local.Y <= 0) return false;
+
+        double x = Chart(local.X, local.Y);
+        double z = Chart(local.Z, local.Y);
+        if (Math.Max(Math.Abs(x), Math.Abs(z)) > WorldLayout.HalfWorldSize + margin) return false;
+
+        position = new(x, source.Height, z);
+        turn = -ChartTurn(view, source);
+        return true;
+    }
+
+    /// <summary>
     /// Inverse projection. Exact ties take the first face in enum order.
     /// </summary>
     public static SurfacePosition FromCartesian(Vector3d position)

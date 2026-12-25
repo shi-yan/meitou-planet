@@ -1,9 +1,8 @@
 # Sourced by the two PlanetCircuit entry points. Keep game data and saves isolated.
 cd "$(dirname "$0")/../.."
 export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
-source_dir="${KENSHI_PATH:-$(python3 -c 'import json; print(json.load(open("meitou.local.json"))["kenshiPath"])')}"
-source_dir=$(realpath "$source_dir")
-[[ -d "$source_dir/data" ]] || { echo "Cannot locate Kenshi data" >&2; exit 1; }
+source mods/isolated-install.sh
+locate_kenshi_source
 if [[ -z "${MEITOU_MARS:-}" ]]; then
     candidates=(Mars-*.tif)
     if (( ${#candidates[@]} > 1 )); then
@@ -31,11 +30,7 @@ if [[ "${MEITOU_HYBRID:-}" == 1 ]]; then
 fi
 export KENSHI_PATH="$work/install" MEITOU_DATA_DIR="$work/user"
 mkdir -p "$KENSHI_PATH/mods" "$work/control" "$work/user"
-for item in "$source_dir"/*; do
-    if [[ ${item##*/} == data && -n "${MEITOU_FACE:-}" && "$MEITOU_FACE" != PositiveY ]]; then continue; fi
-    case "${item##*/}" in mods|save|saves) continue ;; esac
-    ln -s "$item" "$KENSHI_PATH/"
-done
+link_kenshi_source "${MEITOU_FACE:-}"
 bash mods/PlanetCircuit/build.sh "$KENSHI_PATH/mods/PlanetCircuit"
 echo PlanetCircuit.mod > "$work/mods.cfg"
 if [[ -n "${MEITOU_FACE:-}" ]]; then source mods/PlanetCircuit/prepare-face.sh; fi

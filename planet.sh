@@ -24,5 +24,22 @@ client=src/Meitou.Game/bin/Release/net11.0/MeitouClient
 if [[ ! -x "$client" ]]; then
     "$DOTNET_ROOT/dotnet" build src/Meitou.Game -c Release
 fi
-exec "$client" --windowed --size 1280x720 --new-game Wanderer --time 12 --distance 440 --pitch 32 \
+if [[ "${1:-}" == --zeppelin ]]; then
+    shift
+    source mods/isolated-install.sh
+    locate_kenshi_source
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    export KENSHI_PATH="$work/install" MEITOU_BIN="$PWD/${client%/*}"
+    mkdir -p "$KENSHI_PATH/mods"
+    link_kenshi_source
+    bash mods/Zeppelin/build.sh "$KENSHI_PATH/mods/Zeppelin"
+    cfg="$work/mods.cfg"
+    echo Zeppelin.mod > "$cfg"
+fi
+display=(--windowed)
+for option in "$@"; do
+    case "$option" in --headless|--no-gpu) display=() ;; esac
+done
+"$client" "${display[@]}" --size 1280x720 --new-game Wanderer --time 12 --distance 440 --pitch 32 \
     --radius 0.6 --object-distance 6500 --range-large 9500 --shadow-range 5000 --mods-cfg "$cfg" "$@"

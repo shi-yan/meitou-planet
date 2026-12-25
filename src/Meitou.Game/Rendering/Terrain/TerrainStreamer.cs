@@ -383,7 +383,12 @@ public sealed class TerrainStreamer : IDisposable
         ApplyFinishedJob();
         ApplyFinishedRefresh();
         if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) ChangeChart(_planet, eye);
-        else RequestWindow(eye);
+        else
+        {
+            _planet?.Prepare(ViewFace, eye.X);
+            RequestWindow(eye);
+        }
+
         if (_textures is not null)
         {
             if (_planet is not null) _textures.ChartMaps = _materials.Update(ViewFace, Mars, eye);
@@ -405,7 +410,8 @@ public sealed class TerrainStreamer : IDisposable
             _standbys.DropAll();
             var face = ViewFace;
             var (column, row) = Origin(eye);
-            _chart = BackgroundWork.Run(() => planet.Read(face, column, row, _cells, _step));
+            var prepared = planet.TakePrepared(face);
+            _chart = BackgroundWork.Run(() => planet.Read(face, column, row, _cells, _step, prepared));
             return;
         }
 

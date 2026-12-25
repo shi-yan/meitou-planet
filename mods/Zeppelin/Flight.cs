@@ -1,3 +1,5 @@
+using Meitou.Data.World;
+using Meitou.Simulation.Planet;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -19,13 +21,34 @@ namespace Zeppelin;
 /// <summary>
 /// A local console instruction, applied only on the simulation thread.
 /// </summary>
-internal sealed record ScoutOrder(string Action, IReadOnlyList<CharacterId> Crew, int Damage) : SimCommand;
+internal sealed record ScoutOrder(string Action, IReadOnlyList<CharacterId> Crew, int Damage, SurfacePosition? Destination = null) : SimCommand;
 
 /// <summary>
 /// The render pose and console readout published alongside the crew.
 /// </summary>
 internal sealed record ScoutState(Vector3 Position, float Yaw, float Open, float Spin, float Hp, float GlideSeconds, CharacterId Pilot,
-    CharacterId Gunner, string Phase, string? Weapon, string Result, int CargoStacks);
+    CharacterId Gunner, string Phase, string? Weapon, string Result, int CargoStacks, PlanetFace Face)
+{
+    /// <summary>
+    /// Keep the whole scout in the pilot's view when one station crosses before the skids.
+    /// </summary>
+    internal static ScoutState? Visible(WorldSnapshot snapshot)
+    {
+        var state = snapshot.Extra<ScoutState>();
+        if (state is null || snapshot.ViewFace == state.Face) return state;
+
+        var at = state.Position;
+        var point = new SurfacePosition(state.Face, at.X, at.Z, at.Y);
+        if (!PlanetSurface.TryView(snapshot.ViewFace, point, 128, out var local, out var turn)) return null;
+
+        return state with
+        {
+            Position = new((float)local.X, at.Y, (float)local.Z),
+            Yaw = state.Yaw + (float)turn,
+            Face = snapshot.ViewFace
+        };
+    }
+}
 
 /// <summary>
 /// One experimental single-player scout. Turns in place before advancing.
@@ -48,7 +71,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// <summary>
     /// Native inventory hashing is internal to Simulation.
     /// </summary>
-    static readonly GridHash s_hash = HarmonyLib.AccessTools.Method(typeof(Inventory), "Hash").CreateDelegate<GridHash>();
+    static readonly GridHash HashInventory = HarmonyLib.AccessTools.Method(typeof(Inventory), "Hash").CreateDelegate<GridHash>();
 
     /// <summary>
     /// A transient fixture carries the live inventory at the scout's current position.
@@ -77,6 +100,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         if (site != Cargo.Key) return false;
         if (_crew.Contains(world.Characters.IdOf(slot))) return true;
         if (_stage is not (Stage.Parked or Stage.Wrecked)) return false;
+
+        if (world.Characters.Next[slot].Surface.Face != Sites.Face) return false;
 
         var delta = world.Characters.Next[slot].Position - _at;
         return Math.Abs(delta.Y) <= 20 && delta.LengthSquared() <= ContainerAccess.TradingRange * ContainerAccess.TradingRange;
@@ -119,12 +144,12 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// <summary>
     /// Collision scratch shared by all movement and touchdown decisions.
     /// </summary>
-    readonly ScoutPlacement _sites = new(environment);
+    ScoutPlacement Sites => _crew.Sites;
 
     /// <summary>
     /// Crew and shared hold.
     /// </summary>
-    readonly Crew _crew = new(carrier, pivots);
+    readonly Crew _crew = new(carrier, pivots, environment);
 
     /// <summary>
     /// Damage from the projectile phase or console.
@@ -135,6 +160,21 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// Launch site retained for emergency recovery.
     /// </summary>
     Vector3 _launch;
+
+    /// <summary>
+    /// Never recover passengers at a launch site in another chart.
+    /// </summary>
+    PlanetFace _launchFace;
+
+    /// <summary>
+    /// Planetary leg. The vertical phases continue to use the local goal.
+    /// </summary>
+    SurfacePosition? _destination;
+
+    /// <summary>
+    /// Reuse a short stretch of the lookahead between samples.
+    /// </summary>
+    float _clearance, _probeRemaining;
 
     /// <summary>
     /// Remaining pilot control after critical damage, in simulation seconds.
@@ -201,14 +241,14 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     bool CanLand(World world, out Vector3 pad)
     {
-        if (!_sites.Landing(world, _at, _yaw, out pad) || pad.Y > _at.Y) return false;
+        if (!Sites.Landing(world, _at, _yaw, out pad) || pad.Y > _at.Y) return false;
 
         var table = world.Characters;
         var inverse = Matrix4x4.CreateRotationY(-_yaw);
         for (int i = 0; i < table.HighWater; i++)
         {
             ref var person = ref table.Next[i];
-            if (!person.Alive || _crew.Contains(new CharacterId(i, person.Generation))) continue;
+            if (!person.Alive || person.Surface.Face != Sites.Face || _crew.Contains(new CharacterId(i, person.Generation))) continue;
 
             var local = Vector3.TransformNormal(person.Position - pad, inverse);
             if (local.Y < -20 || person.Position.Y > _at.Y + 37) continue;
@@ -250,7 +290,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
             if (_stage == Stage.Flying && ordered.Contains(_crew.Pilot) && _crew.CanFly(world))
             {
                 _reverse = 0;
-                _goal = move.Target with { Y = _at.Y };
+                if (world.Planet is null) _goal = move.Target with { Y = _at.Y };
+                else Course(PlanetSurface.Resolve(move.TargetFace ?? Sites.Face, move.Target.X, move.Target.Z));
                 _result = "Course set";
             }
 
@@ -273,8 +314,18 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
             return "Hull damaged";
         }
 
+        if (order.Destination is { } target)
+        {
+            if (world.Planet is null) return "Requires planetary mode";
+            if (_stage != Stage.Flying || !_crew.CanFly(world) || !order.Crew.Contains(_crew.Pilot)) return "Select the airborne pilot";
+
+            Course(target);
+            return "Course set";
+        }
+
         if (order.Action == "stop" && _stage == Stage.Flying)
         {
+            _destination = null;
             _goal = _at;
             return "Hovering";
         }
@@ -283,6 +334,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         {
             if (!CanLand(world, out var pad)) return "Landing area blocked";
 
+            _destination = null;
             _goal = pad;
             _stage = Stage.Descending;
             return "Descending";
@@ -311,6 +363,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
                 if (Critical) return "Repair before launching";
                 if (!_crew.CanFly(world)) return "Board a pilot first";
 
+                _launchFace = Sites.Face;
                 _launch = _at;
                 _goal = _at + Vector3.UnitY * 140;
                 _stage = Stage.Closing;
@@ -337,7 +390,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         _open = Math.Clamp(_open + (near ? world.TickSeconds : -world.TickSeconds), 0, 1);
         Fly(world);
         Spin(world.TickSeconds);
-        _hull.Sync(world, _at, _yaw);
+        _hull.Sync(world, _at, _yaw, Sites.Face);
         if (_stage == Stage.Wrecked)
         {
             if ((!_crew.Pilot.IsNone || !_crew.Gunner.IsNone) && world.Tick % 30 == 0) Recover(world);
@@ -400,9 +453,9 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         bool landing = CanLand(world, out var pad) && next.Y <= pad.Y;
         if (landing) next = pad;
 
-        if (!_sites.Clear(world.Walkability, _at, next, _yaw))
+        if (!Sites.Clear(world, _at, next, _yaw))
         {
-            if (_sites.Unloaded) _result = "Waiting for collision";
+            if (Sites.Unloaded) _result = "Waiting for collision";
             else Crash(world, 85);
             return;
         }
@@ -424,6 +477,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
 
         if (_stage == Stage.Falling) HurtCrew(world, 25);
         _stage = Stage.Parked;
+        _destination = null;
         _goal = _at;
         _result = "Emergency landing";
     }
@@ -455,7 +509,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     void Recover(World world)
     {
-        _result = Impact.Recover(world, _crew, _at, _launch, _yaw) ? "Wrecked" : "Awaiting crew recovery";
+        var launch = Sites.Face == _launchFace ? _launch : _at;
+        _result = Impact.Recover(world, _crew, _at, launch, _yaw) ? "Wrecked" : "Awaiting crew recovery";
     }
 
     /// <summary>
@@ -468,7 +523,8 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         {
             if (!table.Next[i].Alive || table.Cold(i)?.IsPlayer != true) continue;
 
-            return _sites.Find(world, table.Next[i].Position, out _at, out _yaw);
+            Sites.Face = table.Next[i].Surface.Face;
+            return Sites.Find(world, table.Next[i].Position, out _at, out _yaw);
         }
 
         return false;
@@ -489,12 +545,19 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
 
         float limit = TurnRate * world.TickSeconds * (Critical ? .6f : 1);
         float turn = Math.Clamp(error, -limit, limit);
-        if (!_sites.Clear(world.Walkability, _at, _at, _yaw, turn))
+        if (!Sites.Clear(world, _at, _at, _yaw, turn))
         {
+            if (Sites.Unloaded)
+            {
+                _result = "Waiting for collision";
+                return true;
+            }
+
             _reverse = 30;
             if (BackAway(world, delta)) return true;
 
             _goal = _at;
+            _destination = null;
             _result = "Turn blocked";
             return true;
         }
@@ -519,12 +582,127 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
 
         float step = Math.Min(_reverse, Math.Min(distance, 24 * world.TickSeconds));
         var next = _at + stern * step;
-        if (!_sites.Clear(world.Walkability, _at, next, _yaw)) return false;
+        if (!Sites.Clear(world, _at, next, _yaw)) return false;
 
         _reverse -= step;
-        _at = delta.Length() <= step + .003f ? _goal : next;
+        _at = _destination is null && delta.Length() <= step + .003f ? _goal : next;
         _result = _at == _goal ? "Hovering" : "Reversing";
         return true;
+    }
+
+    /// <summary>
+    /// Horizontal speed follows remaining hull health.
+    /// </summary>
+    float Cruise => 32 + 33 * (_hull.Hp / 300);
+
+    /// <summary>
+    /// Invalidate the old lookahead whenever the pilot changes course.
+    /// </summary>
+    void Course(SurfacePosition target)
+    {
+        _destination = target;
+        _reverse = 0;
+        _probeRemaining = 0;
+    }
+
+    /// <summary>
+    /// Follow a great circle. Never interpolate the local coordinates of different charts.
+    /// </summary>
+    void Navigate(World world, SurfacePosition target)
+    {
+        var start = new SurfacePosition(Sites.Face, _at.X, _at.Z, _at.Y);
+        double distance = PlanetSurface.Distance(start, target);
+        if (distance < .03)
+        {
+            _destination = null;
+            _goal = _at;
+            _result = "Hovering";
+            return;
+        }
+
+        var course = SurfaceMotion.Towards(start, target);
+        float heading = (float)course.Yaw;
+        var direction = new Vector3(MathF.Sin(heading), 0, MathF.Cos(heading));
+        if (Turn(world, direction * (float)distance)) return;
+
+        float step = Math.Min((float)distance, Cruise * world.TickSeconds);
+        var motion = course.Advance(step);
+        var point = motion.Position;
+        float altitude = Altitude(world, direction, (float)distance, step);
+        var next = new Vector3((float)point.X, altitude, (float)point.Z);
+        float yaw = Interp.WrapAngle((float)motion.Yaw - BowMount.Forward);
+        if (!Sweep(world, point.Face, next, yaw))
+        {
+            if (Sites.Unloaded) _result = "Waiting for collision";
+            else ClimbOrStop(world);
+            return;
+        }
+
+        _at = _goal = next;
+        _yaw = yaw;
+        _result = "Cruising";
+    }
+
+    /// <summary>
+    /// Respect the normal lift rate. A damaged airship cannot gain height from the autopilot.
+    /// </summary>
+    float Altitude(World world, Vector3 direction, float distance, float step)
+    {
+        if (_hull.Hp <= 150) return _at.Y;
+        if (_probeRemaining <= 0)
+        {
+            _clearance = Sites.CruiseHeight(world, _at, direction, distance);
+            _probeRemaining = 18;
+        }
+
+        _probeRemaining -= step;
+        return _at.Y + Math.Clamp(_clearance - _at.Y, -18 * world.TickSeconds, 35 * world.TickSeconds);
+    }
+
+    /// <summary>
+    /// The step is shorter than either hull half-width. Overlapping endpoint volumes cover both sides of a seam.
+    /// </summary>
+    bool Sweep(World world, PlanetFace face, Vector3 next, float yaw)
+    {
+        var before = Sites.Face;
+        if (before == face) return Sites.Clear(world, _at, next, _yaw, Interp.WrapAngle(yaw - _yaw));
+        if (!Sites.Clear(world, _at, _at, _yaw)) return false;
+
+        Sites.Face = face;
+        if (Sites.Clear(world, next, next, yaw))
+        {
+            _probeRemaining = 0;
+            return true;
+        }
+
+        Sites.Face = before;
+        return false;
+    }
+
+    /// <summary>
+    /// A cliff or a building can outrun the preview. Ascend vertically while keeping the course if the overhead sweep permits.
+    /// </summary>
+    void ClimbOrStop(World world)
+    {
+        var up = _at + Vector3.UnitY * (35 * world.TickSeconds);
+        if (_hull.Hp > 150 && Sites.Clear(world, _at, up, _yaw))
+        {
+            _at = up;
+            _clearance = Math.Max(_clearance, up.Y + 8);
+            _probeRemaining = 12;
+            _result = "Climbing";
+            return;
+        }
+
+        if (Sites.Unloaded)
+        {
+            _result = "Waiting for collision";
+            return;
+        }
+
+        _destination = null;
+        _goal = _at;
+        _result = "Blocked";
     }
 
     /// <summary>
@@ -532,17 +710,27 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     void Advance(World world)
     {
-        if (_stage == Stage.Flying && !_crew.CanFly(world)) _goal = _at;
+        if (_stage == Stage.Flying && !_crew.CanFly(world))
+        {
+            _destination = null;
+            _goal = _at;
+        }
+
+        if (_stage == Stage.Flying && _destination is { } target)
+        {
+            Navigate(world, target);
+            return;
+        }
+
         if (_stage == Stage.Flying && Vector3.DistanceSquared(_at, _goal) < .0001f) return;
 
         var delta = _goal - _at;
         if (_stage == Stage.Flying && Turn(world, delta)) return;
         if (_stage == Stage.Flying) _result = "Cruising";
 
-        float cruise = 32 + 33 * (_hull.Hp / 300);
-        float step = world.TickSeconds * (_stage == Stage.Flying ? cruise : 35);
+        float step = world.TickSeconds * (_stage == Stage.Flying ? Cruise : 35);
         var next = delta.Length() <= step ? _goal : _at + Vector3.Normalize(delta) * step;
-        if (!_sites.Clear(world.Walkability, _at, next, _yaw)
+        if (!Sites.Clear(world, _at, next, _yaw)
             || (_stage == Stage.Descending && (!CanLand(world, out var pad) || pad != _goal)))
         {
             if (_stage == Stage.Rising && _goal.Y - _at.Y >= 140) _stage = Stage.Parked;
@@ -564,7 +752,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     /// </summary>
     public object? Publish(World world) => _stage == Stage.Waiting ? null :
         new ScoutState(_at, _yaw, _open, _spin, _hull.Hp, Critical && _stage is (Stage.Flying or Stage.Descending) ? _glide : 0,
-            _crew.Pilot, _crew.Gunner, _stage.ToString(), mount.Building, _result, _cargo.Items.Count);
+            _crew.Pilot, _crew.Gunner, _stage.ToString(), mount.Building, _result, _cargo.Items.Count, Sites.Face);
 
     /// <summary>
     /// Include the controls and crew that determine future motion.
@@ -577,6 +765,18 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         hasher.Add(_open);
         hasher.Add(_goal);
         hasher.Add(_launch);
+        hasher.Add((int)_launchFace);
+        hasher.Add((int)Sites.Face);
+        hasher.Add(_destination is not null);
+        if (_destination is { } point)
+        {
+            hasher.Add((int)point.Face);
+            hasher.Add(point.X);
+            hasher.Add(point.Z);
+        }
+
+        hasher.Add(_clearance);
+        hasher.Add(_probeRemaining);
         hasher.Add(_reverse);
         hasher.Add(_hull.Hp);
         hasher.Add(_glide);
@@ -585,7 +785,7 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
         hasher.Add(mount.Mounted);
         hasher.Add(_crew.Pilot);
         hasher.Add(_crew.Gunner);
-        s_hash(_cargo, ref hasher);
+        HashInventory(_cargo, ref hasher);
     }
 
     #endregion

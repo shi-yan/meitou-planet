@@ -18,7 +18,7 @@ internal sealed partial class ZoneGeometryGatherer
     /// <summary>
     /// How far (units) past the margin a foliage object may stand and still be used (engine choice; its collision reaches into the margin).
     /// </summary>
-    const float FoliageReach = 200;
+    internal const float FoliageReach = 200;
     /// <summary>
     /// The share of a foliage cutter's width its solid post takes (engine choice): the cutter's square spans the crown's low branches, the trunk
     /// is far thinner.
@@ -248,9 +248,14 @@ internal sealed partial class ZoneGeometryGatherer
     /// A cutter mesh's stored bounds: read without the geometry, else (when stored chunk lengths stop that walk) from the whole file; null when the
     /// file is missing or neither read gives a finite box. A file the whole read cannot parse is null too, so it never breaks a gather.
     /// </summary>
-    (Vector3 Min, Vector3 Max)? ReadCutterMeshBounds(string meshPath)
+    (Vector3 Min, Vector3 Max)? ReadCutterMeshBounds(string meshPath) => ReadMeshBounds(_install, meshPath);
+
+    /// <summary>
+    /// Bounds shared by navigation posts and airborne clearance.
+    /// </summary>
+    internal static (Vector3 Min, Vector3 Max)? ReadMeshBounds(Meitou.Content.GameInstall install, string meshPath)
     {
-        if (CollisionPaths.Resolve(_install, meshPath) is not { } file) return null;
+        if (CollisionPaths.Resolve(install, meshPath) is not { } file) return null;
 
         try
         {
