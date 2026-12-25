@@ -1,0 +1,6 @@
+{
+  "id": "Gallowmaw",
+  "apiVersion": 10,
+  "assemblies": ["Landing.dll"],
+  "entry": "Gallowmaw.Landing"
+}

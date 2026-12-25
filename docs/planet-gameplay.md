@@ -2,8 +2,8 @@
 
 The first milestone is a **continuous low flight from Kenshi to a vegetated Mars** using the
 [Zeppelin scout](../mods/Zeppelin/README.md) in the [single-world client](planet.md#local-planetary-client).
-Keep one clock, craft, crew and world throughout. Leave Mars free of seeded settlements, factions
-and NPCs. The separate face servers, projected landing zones and scripted globe replay are references.
+Keep one clock, craft, crew and world throughout. The base planet leaves Mars free of seeded settlements,
+factions and NPCs. The separate face servers, projected landing zones and scripted globe replay are references.
 
 ## Demo acceptance
 
@@ -18,6 +18,8 @@ at normal speed so terrain swaps, camera jumps and crew movement are visible for
 scout in an isolated installation and starts it at the Hub. Requires Node.js, the .NET SDK and
 the [Mars crop](planet.md#local-planetary-client). Rebuild the Release client after engine edits.
 The mod is for local play. Only its cargo persists across saves.
+
+For optional wildlife near the landing pad, use [`./planet.sh --zeppelin --gallowmaw`](../Worm/README.md#mars-landing-demo).
 
 **Verified** by [PlanetFlightTests](../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs).
 On the surveyed crop, the following route takes the pilot and gunner from the Hub to the woodland

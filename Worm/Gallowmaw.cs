@@ -1,13 +1,14 @@
 using Meitou.Data.Fcs;
 using static Meitou.Data.Fcs.FcsRecordType;
 
+bool landing = args.Length == 1;
 const string name = "Gallowmaw";
 const string jaws = "gallowmaw.mandibles";
 const string assets = @".\mods\Gallowmaw\Gallowmaw";
 var mod = new FcsFile
 {
     Author = name,
-    Description = "Solitary Gallowmaws hunt in the Great Desert.",
+    Description = landing ? "Gallowmaws roam the Mars landing site." : "Solitary Gallowmaws hunt in the Great Desert.",
     Merge = new FcsMergeInfo(1, 0, []),
     DeleteRequests = [],
     NextId = 10,
@@ -127,10 +128,14 @@ patrol.Bools["dont multiply"] = true;
 patrol.Floats["animal age random"] = 0.2f;
 patrol.Ints["force speed"] = 3;
 
-var desert = Add(0, BiomeGroup, "The Great Desert");
-desert.StringId = "55621-rebirth.mod";
-desert.References["homeless spawns"] = [new(patrol.StringId, 4, 0, 0)];
-FcsWriter.WriteFile(mod, "mods/Gallowmaw/Gallowmaw.mod");
+if (!landing)
+{
+    var desert = Add(0, BiomeGroup, "The Great Desert");
+    desert.StringId = "55621-rebirth.mod";
+    desert.References["homeless spawns"] = [new(patrol.StringId, 4, 0, 0)];
+}
+
+FcsWriter.WriteFile(mod, landing ? args[0] : "mods/Gallowmaw/Gallowmaw.mod");
 
 /// <summary>
 /// Record identifiers stay fixed across balance changes and save reloads.

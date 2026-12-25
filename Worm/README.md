@@ -7,6 +7,20 @@ Enable **Gallowmaw** in the Meitou launcher. For a separate install, extract `Ga
 The Great Desert's roaming list includes a solitary Gallowmaw with weight 4. It patrols aggressively and scavenges corpses and loose food.
 A debug session can place one with `spawn-at <x> <z> Gallowmaw --faction Gallowmaws` near the position from `observe --brief`.
 
+## Mars landing demo
+
+Run `./planet.sh --zeppelin --gallowmaw` from the repo root with the [surveyed crop](../docs/planet-gameplay.md#fly-the-route).
+The temporary install uses the SoftRim export in this folder when available (requires `unzip`), otherwise the exported
+mesh, skeleton and textures in `mods/Gallowmaw`. It omits the Great Desert spawn entry. Use a fresh session.
+
+[Landing.cs](Landing.cs) places three walkers when a player comes within 3,000 units of the clearing on +X.
+Each has a separate home range and starting age. The [growth system](../docs/game/animals.md#ageing) controls
+the drawn size, medical size and stat multiplier. The demo keeps no encounter state across saves.
+
+**Observed** in a Vulkan landing rehearsal. `animalage --id <character>` reported a pup (25), adult (100)
+and elder (150). With this species' scale range of 0.4 to 1, those correspond to 55%, 100% and 130%
+of adult size. The pup and elder patrol the same side of the clearing for side-by-side shots.
+
 ## Editing
 
 - [Gallowmaw.cs](Gallowmaw.cs) defines the records, including anatomy, growth, damage, loot and encounter weight. Keep record IDs stable.

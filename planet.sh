@@ -36,6 +36,11 @@ if [[ "${1:-}" == --zeppelin ]]; then
     bash mods/Zeppelin/build.sh "$KENSHI_PATH/mods/Zeppelin"
     cfg="$work/mods.cfg"
     echo Zeppelin.mod > "$cfg"
+    if [[ "${1:-}" == --gallowmaw ]]; then
+        shift
+        bash Worm/build.sh --landing "$KENSHI_PATH/mods/Gallowmaw"
+        echo Gallowmaw.mod >> "$cfg"
+    fi
 fi
 display=(--windowed)
 for option in "$@"; do
