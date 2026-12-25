@@ -25,7 +25,7 @@ static class WorldGpuBuilder
     /// The water reflection's range, a multiple of the haze distance (the game's own <c>reflection range</c> is 0.6; the viewer reflects further; the
     /// Tab slider moves it).
     /// </summary>
-    const float ReflectionRange = 3;
+    internal const float ReflectionRange = 3;
 
     /// <summary>
     /// The renderer for <paramref name="scene"/>. <paramref name="step"/> is called before each of its steps (terrain, biomes, sky, water, objects,
@@ -49,6 +49,7 @@ static class WorldGpuBuilder
             scene.Coarse)) : null;
 
         var (terrain, textures) = CreateTerrain(b, colourEncode, terrainSource);
+        if (withTextures) TerrainCacheUpkeep.MaintainInBackground();   // after this start's colour maps were read, so marked used
         var gpu = CreateSky(b, terrain);
         CreateWeather(b, gpu);
         if (particlesEnabled) CreateParticles(b, gpu, terrain);
@@ -274,6 +275,8 @@ static class WorldGpuBuilder
         sky.CloudShadows = o.CloudShadows;
         sky.CloudFog = o.CloudFog;
         sky.VolumetricHaze = o.VolumetricHaze;
+        sky.VolumetricHazeDayStrength = o.VolumetricHazeDayStrength;
+        sky.VolumetricHazeNightStrength = o.VolumetricHazeNightStrength;
         return gpu;
     }
 
@@ -431,6 +434,9 @@ static class WorldGpuBuilder
             o.ImpostorBudgetMb ?? f.ImpostorBudgetMb);
         if (o.LargeImpostorDistance is { } largeImpostor) f.LargeImpostorDistance = largeImpostor;
         if (o.GrassDensity is { } grassDensity) f.GrassDensitySetting = grassDensity;
+        if (o.FoliageRange is { } foliageRange) f.RangeSetting = foliageRange;
+        if (o.GrassRange is { } grassRange) f.GrassRangeSetting = grassRange;
+        if (o.FoliageLodScale is { } lodScale) f.LodTolerance = Foliage.FoliageRenderer.DefaultLodTolerance / lodScale;
         Console.WriteLine($"foliage   catalog and shaders ready ({f.LoadMs:0} ms)");
     }
 

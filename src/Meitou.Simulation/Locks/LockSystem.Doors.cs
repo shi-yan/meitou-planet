@@ -31,8 +31,9 @@ public sealed record DoorOrder(IReadOnlyList<CharacterId> Characters, string Doo
 /// The context menu's Lock (77) or Unlock (140) on one of the player's doors, or Lock (77) / Unlock (78) on one of its cages (<c>FUN_1407a6bc0</c>):
 /// the nearest of the characters (the selection when empty) walks to it and works the lock for <see cref="LockSystem.LockWorkSeconds"/>
 /// (Task_LockDoor / Task_UnlockDoor, whose update closes the target's door only when it has one, <c>FUN_140337670</c>); not the panel's instant
-/// toggle (<see cref="ToggleDoorLocksOrder"/>). A cage's unlock runs row 140, whose conditions are 78's. On an empty cage, a carrier puts the one
-/// it carries in instead (<see cref="LockSystem.CagesCarried"/>).
+/// toggle (<see cref="ToggleDoorLocksOrder"/>). Row 78 is a prisoner's and a crawler's too, where 140 is not: a character locked in its own
+/// faction's cage unlocks it from inside (<see cref="LockSystem.UnlocksOwnCage"/>, #3477). On an empty cage, a carrier puts the one it carries in
+/// instead (<see cref="LockSystem.CagesCarried"/>).
 /// </summary>
 public sealed record DoorLockOrder(IReadOnlyList<CharacterId> Characters, string Door, bool Lock) : OrderCommand;
 
@@ -89,6 +90,16 @@ public sealed partial class LockSystem
     /// The building registry revision the player's doors were last registered at (-1: never).
     /// </summary>
     long _buildingsRevision = -1;
+
+    /// <summary>
+    /// Scratch list of candidate closed doors near walkers or characters, sorted by registration order before running exact grid scans.
+    /// </summary>
+    readonly List<(Fixture Door, int Order)> _doorCandidates = [];
+
+    /// <summary>
+    /// Monotonic stamp counter for deduplicating <see cref="_doorCandidates"/> without hash sets.
+    /// </summary>
+    long _doorScanStamp;
 
     /// <summary>
     /// The door orders: toggling a building's doors, opening, closing, locking and unlocking one.
@@ -268,7 +279,8 @@ public sealed partial class LockSystem
     }
 
     /// <summary>
-    /// The lock-door order: the nearest player character able to locks or unlocks a door or cage the player owns.
+    /// The lock-door order: the nearest player character able to locks or unlocks a door or cage the player owns; of the prisoners only one
+    /// that unlocks the cage it is in (<see cref="UnlocksOwnCage"/>).
     /// </summary>
     void DoorLockInput(World world, DoorLockOrder order)
     {
@@ -283,11 +295,12 @@ public sealed partial class LockSystem
         var table = world.Characters;
         int best = -1;
         float bestDistance = float.MaxValue;
-        var row = order.Lock ? TaskType.LockDoor : TaskType.UnlockDoorPlayerOrder;
+        var row = order.Lock ? TaskType.LockDoor : door.Kind == FixtureKind.Cage ? TaskType.UnlockDoor : TaskType.UnlockDoorPlayerOrder;
         foreach (var id in world.Ordered(order, order.Characters))
         {
-            if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false, IsImprisoned: false } c
-                    || !c.CarriedBy.IsNone || !TaskStart.Eligible(world, c, row))
+            if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false } c
+                    || !c.CarriedBy.IsNone || !TaskStart.Eligible(world, c, row)
+                    || c.IsImprisoned && !UnlocksOwnCage(world, c, door))
                 continue;
 
             float d = Vector2.Distance(Flat(table.Next[s].Position), WorkSpot(world, door, Flat(table.Next[s].Position)).At);
@@ -295,8 +308,19 @@ public sealed partial class LockSystem
         }
 
         if (best < 0 || CagesCarried(world, best, door, order)) return;
-        StartWork(world, best, CharacterTask.GoTo, row, door.Id, queued: order.Queued);
+        StartWork(world, best, table.Cold(best)!.IsImprisoned ? CharacterTask.Idle : CharacterTask.GoTo, row, door.Id, queued: order.Queued);
     }
+
+    /// <summary>
+    /// Whether <paramref name="prisoner"/> may unlock <paramref name="cage"/>, the one it is held in, from inside: 78 Unlocking door is a row of the
+    /// imprisoned repertoire (not of a pole's chained one), at the cage by being in it (57), and Task_UnlockDoor takes the prisoner as its target
+    /// for the cage that holds it (<c>FUN_14033d420</c>). Its list B wants the cage to be the prisoner's (70 <c>isObjectMine</c>,
+    /// <c>FUN_1405a3c10</c>): its faction's, and for the player's own faction not while the town has occupiers (Town <c>+0x118</c>), so the squad
+    /// that took an outpost keeps its prisoners. <b>Verified</b>, decompile. A pure read.
+    /// </summary>
+    internal static bool UnlocksOwnCage(World world, CharacterCold prisoner, Fixture cage) =>
+        prisoner.InWhat == cage.Id && FixtureRegistry.OwnedBy(cage, prisoner.Faction) && TaskStart.Eligible(world, prisoner, TaskType.UnlockDoor)
+        && !(prisoner.IsPlayer && AiSystem.Occupied(world, world.Fixtures.TownOfFixture(world, cage)));
 
     /// <summary>
     /// Lock or Unlock on the player's own empty cage given to a character carrying someone puts the carried one in, as Put in (108) does, and the
@@ -326,14 +350,15 @@ public sealed partial class LockSystem
             ref var n = ref next[s];
             if (world.Fixtures.Find(job.Door) is not { Kind: FixtureKind.Door or FixtureKind.Cage, DoorBroken: false, Lock: { } l } door
                     || world.Offline.Frozen(door.Owner) || job.Lock == l.EffectivelyLocked
-                || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || c.IsImprisoned || c.InCombat
+                || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || c.InCombat
+                || c.IsImprisoned && (job.Lock || !UnlocksOwnCage(world, c, door))
                         || n.Task is not ((byte)CharacterTask.Idle or (byte)CharacterTask.GoTo))
             {
                 c.DoorJob = null;
                 continue;
             }
 
-            if (!AtWorkSpot(world, door, n, out var at, out float reach))
+            if (!AtWorkSpot(world, door, n, out var at, out float reach) && !c.IsImprisoned)
             {
                 // Still walking; another order (a new goal) or a failed path ends it, and so does being led away from the work.
                 if (job.Work > 0 || Redirected(n, at, reach)) c.DoorJob = null;
@@ -476,9 +501,15 @@ public sealed partial class LockSystem
     }
 
     /// <summary>
-    /// The player's finished buildings have their doors registered; a building no longer finished (dismantled, ruined) loses them, except a machine
-    /// being dismantled (its broken flag, docs/game/buildings-production.md "Broken machines"), which the original keeps standing: a cage or safe of
-    /// it stays, its lock counting as broken.
+    /// Door state saved while a standing building is hibernated off-map, restored on wake.
+    /// </summary>
+    readonly Dictionary<string, Fixture[]> _hibernatedDoors = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The player's finished buildings have their doors registered; a building no longer finished (dismantled, ruined) loses them, whoever is held in
+    /// it let out first (<see cref="FixtureRegistry.LetAllOut"/>), except a machine being dismantled (its broken flag,
+    /// docs/game/buildings-production.md "Broken machines"), which the original keeps standing: a cage or safe of it stays, its lock counting as
+    /// broken.
     /// </summary>
     internal void SyncPlayerBuildings(World world)
     {
@@ -498,23 +529,35 @@ public sealed partial class LockSystem
                 var site = reg.Find(b);
                 // A building a carrier carries has none meanwhile, and gets them again where it stands once it is let go. One without doors
                 // that is stowed keeps them (a bed is still lain in on a closed floor; the carrier's mod moves them, RelocateBuilding).
-                bool kept = site is { Stowed: false, Carried: null } || site is { Stowed: true } && fixtures.Doorless(data, site);
+                bool kept = site is { Hibernated: false, Stowed: false, Carried: null }
+                    || site is { Hibernated: false, Stowed: true } && fixtures.Doorless(data, site);
                 if (kept && site is { Destroyed: false } && Standing(site) && first.HostRecordId == site.Record) continue;
                 if (site is { Destroyed: false, Upgrading: true } or { Destroyed: false, Complete: true })
-                    carried[b] = [.. list];
+                {
+                    if (site.Hibernated) _hibernatedDoors[b] = [.. list];
+                    else carried[b] = [.. list];
+                }
+                else fixtures.LetAllOut(world, b);
 
                 fixtures.Unregister(world, b);
             }
+        }
+
+        if (_hibernatedDoors.Count > 0)
+        {
+            foreach (var id in _hibernatedDoors.Keys.ToArray())
+                if (reg.Find(id) is not { Destroyed: false }) _hibernatedDoors.Remove(id);
         }
 
         if (reg.Count == 0 || data is null) return;
         foreach (var site in reg.All)
         {
             if (world.Planet is not null && fixtures.Doorless(data, site)) continue;
-            if (Standing(site) && !site.Destroyed && (!site.Stowed || fixtures.Doorless(data, site)))
+            if (Standing(site) && !site.Destroyed && !site.Hibernated && (!site.Stowed || fixtures.Doorless(data, site)))
             {
                 fixtures.RegisterPlayerBuilding(world, data, site);
                 if (carried.Remove(site.Id, out var old)) fixtures.CarryDoors(site.Id, old);
+                else if (_hibernatedDoors.Remove(site.Id, out var hibOld)) fixtures.CarryDoors(site.Id, hibOld);
             }
         }
     }
@@ -560,61 +603,117 @@ public sealed partial class LockSystem
 
     /// <summary>
     /// Opens the closed, unlocked doors that walkers' paths run through; a walker at a locked one goes through it its own way or stops
-    /// (<see cref="AtLockedDoor"/>).
+    /// (<see cref="AtLockedDoor"/>). Uses <see cref="FixtureRegistry.DoorsByCell"/> to narrow candidates to doors near active walkers before running
+    /// the exact registration-ordered grid queries.
     /// </summary>
     void OpenForWalkers(World world)
     {
         var fixtures = world.Fixtures;
-        foreach (var f in fixtures.DoorFixtures)
+        var doorsByCell = fixtures.DoorsByCell(world.Grid.CellSize);
+        if (doorsByCell.Count == 0) return;
+
+        var table = world.Characters;
+        var prev = table.Previous;
+        var next = table.Next;
+        long stamp = ++_doorScanStamp;
+        _doorCandidates.Clear();
+
+        var nextTask = table.NextTaskColumn;
+        var posture = table.ColumnOf(ColdColumn.Posture);
+        var held = table.ColumnOf(ColdColumn.Held);
+        for (int slot = 0; slot < table.HighWater; slot++)
         {
-            if (f.OpenForEntry) continue;
-            bool frozen = world.Offline.Frozen(f.Owner);
-            if (frozen && !world.Players.InnRentals.DoorHasOnlineTenant(world, f) || fixtures.DoorSpotOf(f) is not { } spot) continue;
-            var scan = new WalkerScan { World = world, Door = f, Spot = spot, OpenerFaction = -1, OpenerSlot = -1 };
-            world.Grid.Query(spot.Centre.X, spot.Centre.Z, OpenReach + spot.HalfWidth, ref scan, static (int slot, ref WalkerScan s) =>
+            if (nextTask[slot] == HotColumns.DeadTask || held[slot] == (byte)HeldState.Imprisoned
+                || (posture[slot] & (byte)PostureBits.Incapacitated) != 0)
             {
-                if (s.Opened) return;
-                var table = s.World.Characters;
-                ref var n = ref table.Next[slot];
-                if (!n.Alive || table.Cold(slot) is not { } c || c.IsImprisoned) return;
-                if (MathF.Abs(n.Position.Y - s.Spot.Foot) > DoorHeight) return;
-                if (((MoveFlags)n.Flags & MoveFlags.HasPath) == 0 || c.Medical is { Incapacitated: true }) return;
-                float away = FromLeaf(n.Position, s.Spot);
-                if (away > OpenReach) return;
-                bool innTenant = s.World.Players.InnRentals.MayPassDoor(s.World, s.Door, c.Faction);
-                if (s.World.Offline.Frozen(s.Door.Owner) && !innTenant) return;
-                if (s.Door.Lock is { EffectivelyLocked: true } lockState)
-                {
-                    if (innTenant)
-                    {
-                        if (!Crosses(n.Position, c.Path, n.PathCursor, s.Spot, legs: 2)) return;
-                        s.Door.WantsLock = true;
-                        lockState.Locked = false;
-                        s.World.Fixtures.Touch(s.Door);
-                        s.Opened = FixtureRegistry.OpenDoor(s.Door) || s.Door.Motion == DoorMotion.Opening;
-                        if (s.Opened) (s.OpenerFaction, s.OpenerSlot, s.RelockBehind) = (c.Faction, slot, true);
-                        return;
-                    }
-
-                    // Task_OpenDoor fails at a locked door for anyone, the owner too (docs/game/locks.md "Doors").
-                    if (away > LockedReach || !Crosses(n.Position, c.Path, n.PathCursor, s.Spot, legs: 1)) return;
-                    (s.Stopped ??= []).Add(slot);
-                    return;
-                }
-
-                if (!Crosses(n.Position, c.Path, n.PathCursor, s.Spot, legs: 2)) return;
-                s.Opened = FixtureRegistry.OpenDoor(s.Door) || s.Door.Motion == DoorMotion.Opening;
-                if (s.Opened) (s.OpenerFaction, s.OpenerSlot) = (c.Faction, slot);
-            });
-            if (scan.Opened)
-            {
-                NoteDoorOpened(world, f, scan.OpenerFaction);
-                if (scan.RelockBehind) _closeBehind.NoteLocked(world, f, spot, scan.OpenerSlot);
-                else _closeBehind.Note(world, f, spot, scan.OpenerSlot);
+                continue;
             }
 
-            if (scan.Stopped is { } stopped) AtLockedDoor(world, f, stopped);
+            ref readonly var n = ref next[slot];
+            if (!n.Alive || ((MoveFlags)n.Flags & MoveFlags.HasPath) == 0) continue;
+
+            var pos = (uint)slot < (uint)prev.Length ? prev[slot].Position : n.Position;
+            if (!doorsByCell.TryGetValue(FixtureRegistry.DoorCellKey(pos.X, pos.Z), out var nearby)) continue;
+
+            for (int k = 0; k < nearby.Count; k++)
+            {
+                var (door, order) = nearby[k];
+                if (door.OpenForEntry || door.WalkCandidateStamp == stamp) continue;
+
+                door.WalkCandidateStamp = stamp;
+                _doorCandidates.Add((door, order));
+            }
         }
+
+        if (_doorCandidates.Count > 1) _doorCandidates.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+
+        foreach (var candidate in _doorCandidates) OpenForWalkersAt(world, candidate.Door);
+    }
+
+    /// <summary>
+    /// Lets the first eligible walker open the door, then handles any walkers stopped at its lock.
+    /// </summary>
+    void OpenForWalkersAt(World world, Fixture f)
+    {
+        if (f.OpenForEntry) return;
+
+        bool frozen = world.Offline.Frozen(f.Owner);
+        if (frozen && !world.Players.InnRentals.DoorHasOnlineTenant(world, f) || world.Fixtures.DoorSpotOf(f) is not { } spot) return;
+
+        var scan = new WalkerScan { World = world, Door = f, Spot = spot, OpenerFaction = -1, OpenerSlot = -1 };
+        world.Grid.Query(spot.Centre.X, spot.Centre.Z, OpenReach + spot.HalfWidth, ref scan, ScanWalker);
+
+        if (scan.Opened)
+        {
+            NoteDoorOpened(world, f, scan.OpenerFaction);
+            if (scan.RelockBehind) _closeBehind.NoteLocked(world, f, spot, scan.OpenerSlot);
+            else _closeBehind.Note(world, f, spot, scan.OpenerSlot);
+        }
+
+        if (scan.Stopped is { } stopped) AtLockedDoor(world, f, stopped);
+    }
+
+    /// <summary>
+    /// Checks a nearby walker against the leaf. The opening rows 72 and 74 share the same repertoire (0x41), which excludes animals.
+    /// </summary>
+    static void ScanWalker(int slot, ref WalkerScan s)
+    {
+        if (s.Opened) return;
+
+        var table = s.World.Characters;
+        ref var n = ref table.Next[slot];
+        if (!n.Alive || table.Cold(slot) is not { } c || c.IsImprisoned) return;
+        if (MathF.Abs(n.Position.Y - s.Spot.Foot) > DoorHeight) return;
+        if (((MoveFlags)n.Flags & MoveFlags.HasPath) == 0 || c.Medical is { Incapacitated: true }) return;
+
+        float away = FromLeaf(n.Position, s.Spot);
+        if (away > OpenReach || !TaskStart.Eligible(s.World, c, TaskType.OpenDoor)) return;
+
+        bool innTenant = s.World.Players.InnRentals.MayPassDoor(s.World, s.Door, c.Faction);
+        if (s.World.Offline.Frozen(s.Door.Owner) && !innTenant) return;
+
+        // Task_OpenDoor fails at a locked door for anyone, the owner too (docs/game/locks.md "Doors").
+        var lockState = s.Door.Lock;
+        bool locked = lockState is { EffectivelyLocked: true };
+        if (locked && !innTenant)
+        {
+            if (away > LockedReach || !Crosses(n.Position, c.Path, n.PathCursor, s.Spot, legs: 1)) return;
+
+            (s.Stopped ??= []).Add(slot);
+            return;
+        }
+
+        if (!Crosses(n.Position, c.Path, n.PathCursor, s.Spot, legs: 2)) return;
+
+        if (locked)
+        {
+            s.Door.WantsLock = true;
+            lockState!.Locked = false;
+            s.World.Fixtures.Touch(s.Door);
+        }
+
+        s.Opened = FixtureRegistry.OpenDoor(s.Door) || s.Door.Motion == DoorMotion.Opening;
+        if (s.Opened) (s.OpenerFaction, s.OpenerSlot, s.RelockBehind) = (c.Faction, slot, locked);
     }
 
     /// <summary>
@@ -740,56 +839,83 @@ public sealed partial class LockSystem
     public const float PassableOpen = 0.6f;
 
     /// <summary>
-    /// The state of one scan of the characters at a door's leaf.
-    /// </summary>
-    struct LeafScan
-    {
-        /// <summary>
-        /// The world scanned.
-        /// </summary>
-        public World World;
-        /// <summary>
-        /// Where the leaf is.
-        /// </summary>
-        public DoorSpot Spot;
-    }
-
-    /// <summary>
     /// A door less than <see cref="PassableOpen"/> open is solid: a character that moved this tick from one side of its leaf into or through it,
     /// within its width, is put back on its own side at its footprint radius, so a walker waits while the door it opened slides open (a gate takes
     /// seconds) instead of passing through the closed leaf. Engine stand-in for the original's door faces, which no path crosses before 0.6. Serial
     /// phases only.
     /// </summary>
-    static void HoldAtLeaves(World world)
+    void HoldAtLeaves(World world)
     {
         var fixtures = world.Fixtures;
-        foreach (var f in fixtures.DoorFixtures)
+        var grid = world.Grid;
+        var doorsByCell = fixtures.DoorsByCell(grid.CellSize);
+        if (doorsByCell.Count == 0) return;
+
+        var table = world.Characters;
+        int limit = Math.Min(table.HighWater, table.Previous.Length);
+        if (limit == 0) return;
+
+        const int block = 256;
+        int jobs = (limit + block - 1) / block;
+        world.ParallelFor(jobs, 4, job =>
         {
-            if (f.DoorBroken || f.OpenAmount >= PassableOpen || fixtures.DoorSpotOf(f) is not { } spot)
-                continue;
+            int from = job * block;
+            int to = Math.Min(from + block, limit);
+            HoldAtLeavesBlock(table, fixtures, grid, doorsByCell, from, to);
+        });
+    }
 
-            var scan = new LeafScan { World = world, Spot = spot };
-            world.Grid.Query(spot.Centre.X, spot.Centre.Z, spot.HalfWidth + DoorDepth, ref scan, static (int slot, ref LeafScan s) =>
+    /// <summary>
+    /// Applies <see cref="HoldAtLeaves"/> directly per character slot in [<paramref name="from"/>, <paramref name="to"/>), iterating each character's
+    /// 64-unit door cell list in ascending registration order and matching <see cref="SpatialGrid.Range"/> membership without grid queries.
+    /// </summary>
+    static void HoldAtLeavesBlock(CharacterTable table, FixtureRegistry fixtures, SpatialGrid grid,
+        Dictionary<long, List<(Fixture Door, int Order)>> doorsByCell, int from, int to)
+    {
+        var prev = table.Previous;
+        var next = table.Next;
+        for (int slot = from; slot < to; slot++)
+        {
+            if (!prev[slot].Alive || !next[slot].Alive || table.Has(ColdColumn.Carried, slot)) continue;
+
+            var prevPos = prev[slot].Position;
+            if (!doorsByCell.TryGetValue(FixtureRegistry.DoorCellKey(prevPos.X, prevPos.Z), out var nearby)) continue;
+
+            CharacterCold? c = null;
+            (int X, int Z) slotCell = default;
+            bool cellKnown = false;
+            ref var n = ref next[slot];
+            var was = new Vector2(prevPos.X, prevPos.Z);
+            for (int k = 0; k < nearby.Count; k++)
             {
-                var table = s.World.Characters;
-                ref var n = ref table.Next[slot];
-                if (!n.Alive || table.Cold(slot) is not { } c || !c.CarriedBy.IsNone || MathF.Abs(n.Position.Y - s.Spot.Foot) > DoorHeight)
-                    return;
+                var f = nearby[k].Door;
+                if (f.DoorBroken || f.OpenAmount >= PassableOpen || fixtures.DoorSpotOf(f) is not { } spot) continue;
+                if (MathF.Abs(n.Position.Y - spot.Foot) > DoorHeight) continue;
 
-                var c2 = new Vector2(s.Spot.Centre.X, s.Spot.Centre.Z);
-                var normal = new Vector2(s.Spot.Normal.X, s.Spot.Normal.Z);
-                var was = new Vector2(table.Previous[slot].Position.X, table.Previous[slot].Position.Z);
+                if (!cellKnown)
+                {
+                    slotCell = grid.Cell(prevPos);
+                    cellKnown = true;
+                }
+
+                if (!grid.Range(spot.Centre.X, spot.Centre.Z, spot.HalfWidth + DoorDepth).Holds(slotCell)) continue;
+
+                c ??= table.Cold(slot);
+                if (c is null || !c.CarriedBy.IsNone) break;
+
+                var c2 = new Vector2(spot.Centre.X, spot.Centre.Z);
+                var normal = new Vector2(spot.Normal.X, spot.Normal.Z);
                 var now = new Vector2(n.Position.X, n.Position.Z);
                 float before = Vector2.Dot(was - c2, normal), after = Vector2.Dot(now - c2, normal);
                 float r = c.FootprintRadius > 0 ? c.FootprintRadius : 4;
 
                 // Only one coming from a side; one already in the leaf (a door closed on it) is let out.
-                if (MathF.Abs(before) < r * 0.5f || (after > 0) == (before > 0) && MathF.Abs(after) >= r) return;
+                if (MathF.Abs(before) < r * 0.5f || (after > 0) == (before > 0) && MathF.Abs(after) >= r) continue;
                 var lateral = now - c2 - normal * after;
-                if (lateral.Length() > s.Spot.HalfWidth) return;
+                if (lateral.Length() > spot.HalfWidth) continue;
                 var back = normal * ((before > 0 ? r : -r) - after);
                 n.Position += new Vector3(back.X, 0, back.Y);
-            });
+            }
         }
     }
 

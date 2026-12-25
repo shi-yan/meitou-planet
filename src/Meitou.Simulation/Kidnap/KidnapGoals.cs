@@ -57,6 +57,11 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
     readonly SlotFinder _census = new();
 
     /// <summary>
+    /// Where <see cref="Relevant"/> may hold.
+    /// </summary>
+    static readonly SlotGate RelevantGate = new(PostureBits.Incapacitated, ColdColumn.CarryTarget, ColdColumn.Held);
+
+    /// <summary>
     /// Gather only characters weighing 254, then find victims from one stable view and resolve town factors in slot order.
     /// </summary>
     internal void Look(World world, int every)
@@ -83,7 +88,7 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
             _round.Run(world, this);
         }
 
-        Prune(table);
+        GoalPicks.Prune(table, _picks, static p => p.Id);
     }
 
     /// <summary>
@@ -96,7 +101,7 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
         _candidates.Clear();
         foreach (var act in _acting.Values) _claimed.Add(act.Victim);
 
-        foreach (int s in _census.Find(world, Relevant))
+        foreach (int s in _census.Find(world, RelevantGate, Relevant))
         {
             if (table.Next[s].Task == (byte)CharacterTask.PickUp && table.Cold(s)!.CarryTarget is { IsNone: false } target)
                 _claimed.Add(target);
@@ -109,10 +114,10 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
     }
 
     /// <summary>
-    /// Both sides of the pick-up census.
+    /// Both sides of the pick-up census: who lifts someone, and the downed.
     /// </summary>
     static bool Relevant(CharacterTable table, int s) =>
-        table.Next[s].Alive && (table.Next[s].Task == (byte)CharacterTask.PickUp || IsDowned(table, s));
+        table.Next[s].Alive && (table.Next[s].Task == (byte)CharacterTask.PickUp && !table.Cold(s)!.CarryTarget.IsNone || IsDowned(table, s));
 
     /// <summary>
     /// A living downed character of a carriable race, including a sleeper.
@@ -173,7 +178,7 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
     }
 
     /// <summary>
-    /// 254's desire factor of the town the member stands in (<c>FUN_1405a1280</c>, <b>Verified</b>): in its squad's home town the cage desire of an
+    /// 254's desire factor of the member's status town (<c>FUN_1405a1280</c>, <b>Verified</b>): in its squad's home town or nest the cage desire of an
     /// empty target (<c>FUN_1405a0f10</c>: 0 while the running package's mission town is set and is not this town,
     /// <see cref="TownDutySystem.OtherMissionTown"/>; else 1.0) times the free-cage finder (<c>FUN_1408d0d30</c>: 1.0 with a free cage it may use,
     /// <see cref="KidnapSystem.HasCage"/>, else 0); anywhere else 1.0.
@@ -181,23 +186,11 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
     float TownFactor(World world, int slot, CharacterCold cold, Blackboard board)
     {
         var at = world.Characters.Next[slot].Position;
-        var here = AiSystem.TownAt(data, world, at);
-        if (here.IsNone || here != board.HomeTown) return 1;
+        var here = AiSystem.HeldStatusTown(data, world, cold, at);
+        if (here.IsNone || here != SquadTown.Home(world, cold.Ai!.Squad, board)) return 1;
         if (TownDutySystem.OtherMissionTown(world, cold.SquadId, here)) return 0;
 
         return kidnap.HasCage(world, slot, at, cold) ? 1 : 0;
-    }
-
-    /// <summary>
-    /// Drops the picks of slots that no longer hold the character that looked.
-    /// </summary>
-    void Prune(CharacterTable table)
-    {
-        List<int>? stale = null;
-        foreach (var (slot, pick) in _picks)
-            if (!table.TryResolveNext(pick.Id, out int at) || at != slot) (stale ??= []).Add(slot);
-
-        if (stale is not null) foreach (int slot in stale) _picks.Remove(slot);
     }
 
     /// <summary>

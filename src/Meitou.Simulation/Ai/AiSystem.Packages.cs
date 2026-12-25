@@ -102,23 +102,21 @@ public sealed partial class AiSystem
     internal static CampaignTown TownAt(PopulationData data, World world, Vector3 p, Data.World.PlanetFace face = default)
     {
         var at = Flat(p);
-        var best = CampaignTown.None;
-        float bestD = float.MaxValue, bestR = 0;
-        if (face == default && data.TownIndex.Nearest(at) is ( >= 0 and var nearest, var nearestD))
-        {
-            var site = data.Sites[nearest];
-            (best, bestD, bestR) = (CampaignTown.OfSite(site.Index), nearestD, site.Town.Radius);
-        }
+        return NearestTown(data, world, at, face) is { } best && Vector2.DistanceSquared(at, best.Centre) <= best.Radius * best.Radius
+            ? best.Town
+            : CampaignTown.None;
+    }
 
-        foreach (var town in world.Buildings.Towns)
-        {
-            if (town.Face != face) continue;
+    /// <summary>
+    /// The town whose centre is nearest <paramref name="at"/>, however far: a placed one but a nest or its marker, or a player's; null when the world
+    /// has none.
+    /// </summary>
+    static PlacedTown? NearestTown(PopulationData data, World world, Vector2 at, Data.World.PlanetFace face = default)
+    {
+        var placed = face == default ? NearestSite(data, at, -1) : null;
+        if (NearestPlayerTown(world, at, face: face) is not { } built) return placed;
 
-            float d = Vector2.DistanceSquared(at, Flat(town.Position));
-            if (d < bestD) (best, bestD, bestR) = (CampaignTown.OfPlayer(town.Number), d, town.Radius);
-        }
-
-        return bestD <= bestR * bestR ? best : CampaignTown.None;
+        return placed is { } site && Vector2.DistanceSquared(at, site.Centre) <= Vector2.DistanceSquared(at, built.Centre) ? site : built;
     }
 
     /// <summary>
@@ -131,12 +129,20 @@ public sealed partial class AiSystem
         StatusTownAt(data, world, world.Characters.Next[slot].Position, cold.StatusTown);
 
     /// <summary>
-    /// The status town a character holds (<see cref="CharacterCold.StatusTown"/>, written on the spotting pass) or, while it holds none (made or
-    /// loaded since the last pass), the one at <paramref name="at"/> (<see cref="StatusTownAt"/> with no current town). The one way to read the held
+    /// The status town a character holds (<see cref="CharacterCold.StatusTown"/>, written on the spotting pass, none in no town) or, while none was
+    /// written yet (made or loaded since the last pass, <see cref="CharacterCold.StatusTownWritten"/>), the one at <paramref name="at"/> (<see cref="StatusTownAt"/> with no current town). The one way to read the held
     /// town with that fallback; never test <c>StatusTown.IsNone</c> and call <see cref="StatusTownAt"/> inline.
     /// </summary>
     internal static CampaignTown HeldStatusTown(PopulationData data, World world, CharacterCold cold, Vector3 at) =>
-        cold.StatusTown.IsNone ? StatusTownAt(data, world, at, CampaignTown.None) : cold.StatusTown;
+        cold.StatusTownWritten ? cold.StatusTown : StatusTownAt(data, world, at, CampaignTown.None);
+
+    /// <summary>
+    /// The status town of the character in <paramref name="slot"/> (<see cref="HeldStatusTown(PopulationData, World, CharacterCold, Vector3)"/> from
+    /// where it stands): the original's current town of a character (<c>getCurrentTownLocation</c>, Character vfunc 0x78), which its town goals read;
+    /// not the town whose radius its position is in (<see cref="TownAt(PopulationData, World, Vector3)"/>).
+    /// </summary>
+    internal static CampaignTown HeldStatusTown(PopulationData data, World world, int slot) =>
+        HeldStatusTown(data, world, world.Characters.Cold(slot)!, world.Characters.Next[slot].Position);
 
     /// <summary>
     /// The character's status town (the original's status <c>+0x88</c>, written by <c>FUN_1405a51e0</c> before each status update,
@@ -145,7 +151,8 @@ public sealed partial class AiSystem
     /// <see cref="TownExit.NearGate"/>), or, with none, the nearest placed town within its radius (or its gate's reach); else the nearest player
     /// town within the same reach (player towns stand in the original's first town list with the placed ones); else the nearest nest of the list's
     /// second list (<c>FUN_140927ad0</c>, <see cref="PopulationSystem.PlacedNests"/>) within the same reach of its radius
-    /// (<see cref="NestTownRadius"/>). A nest held as the current town is kept like any other. The original's building step is not modelled.
+    /// (<see cref="NestTownRadius"/>); else the town of the building it stands in (<see cref="BuildingTownAt"/>), so a character in an outpost's house
+    /// past the outpost's radius is in the outpost. A nest held as the current town is kept like any other.
     /// </summary>
     internal static CampaignTown StatusTownAt(PopulationData data, World world, Vector3 p, CampaignTown current)
     {
@@ -160,7 +167,29 @@ public sealed partial class AiSystem
         if (NearestPlayerTown(world, at) is { } built && (Reaches(at, built, reach) || TownExit.NearGate(world, data, regions, built.Town, p)))
             return built.Town;
 
-        return NearestNest(world, at) is { } nest && Reaches(at, nest, reach) ? nest.Town : CampaignTown.None;
+        return NearestNest(world, at) is { } nest && Reaches(at, nest, reach) ? nest.Town : BuildingTownAt(data, world, p);
+    }
+
+    /// <summary>
+    /// The town of the building whose room holds <paramref name="p"/> (<c>FUN_1400f6c20</c>, <b>Verified</b>): a player building's own
+    /// (<see cref="Construction.TownLookup.TownOf"/>), a level building's (<see cref="Locks.FixtureRegistry.LevelTownOf"/>), else the nearest town,
+    /// however far; none outdoors and for a building of no town.
+    /// </summary>
+    static CampaignTown BuildingTownAt(PopulationData data, World world, Vector3 p)
+    {
+        int room = world.Sight.PlaceAt(p);
+        if (room < 0) return CampaignTown.None;
+
+        string building = world.Sight.PlaceKey(room);
+        if (world.Buildings.Find(building) is { } site)
+        {
+            if (site.InNoTown) return CampaignTown.None;
+            if (Construction.TownLookup.TownOf(world, site) is { IsNone: false } own) return own;
+        }
+
+        if (world.Fixtures.LevelTownOf(building) is { IsNone: false } placed) return placed;
+
+        return NearestTown(data, world, Flat(p))?.Town ?? CampaignTown.None;
     }
 
     /// <summary>
@@ -267,7 +296,7 @@ public sealed partial class AiSystem
     /// The player town whose centre is nearest <paramref name="at"/> (optionally restricted to towns owned by <paramref name="owner"/>); null when
     /// none matches.
     /// </summary>
-    static PlacedTown? NearestPlayerTown(World world, Vector2 at, int? owner = null)
+    static PlacedTown? NearestPlayerTown(World world, Vector2 at, int? owner = null, Data.World.PlanetFace face = default)
     {
         PlacedTown? best = null;
         float bestD = float.MaxValue;
@@ -275,7 +304,7 @@ public sealed partial class AiSystem
         for (int i = 0; i < towns.Count; i++)
         {
             var town = towns[i];
-            if (town.Face != default || owner is { } faction && town.Owner != faction) continue;
+            if (town.Face != face || owner is { } faction && town.Owner != faction) continue;
             float d = Vector2.DistanceSquared(at, Flat(town.Position));
             if (d < bestD) (best, bestD) = (new PlacedTown(CampaignTown.OfPlayer(town.Number), Flat(town.Position), town.Radius), d);
         }
@@ -464,7 +493,7 @@ public sealed partial class AiSystem
     /// The update of Contract_HiredAlly (12), Contract_UntilOutOfDanger (14) and Contract_DefendPlayerBase (15) (<c>FUN_1402910e0</c>,
     /// <c>FUN_140290f90</c>, <c>FUN_140291410</c>, <b>Verified</b>): the package's mission target, when it is a character, is tagged TEMP ALLY (3)
     /// in the squad's memory each update; the defend package's is its town, so it tags nobody, and without a town it runs its start again
-    /// (<see cref="ContractStart"/>). The sensing hook (<see cref="AggroSystem"/> <c>EmployerTags</c>) tags the employer's faction as it is
+    /// (<see cref="ContractStart"/>). The sensing hook (<see cref="AggroSystem"/> <c>SenseHooks</c>) tags the employer's faction as it is
     /// seen, separately.
     /// </summary>
     void TagMissionTarget(World world, Squad squad, Blackboard board)
@@ -534,7 +563,7 @@ public sealed partial class AiSystem
     {
         if (board.Current == package && PatrolFinished(world, board)) return false;
         if (squad.Members.Count == 0 || !board.Intact || AnyCarrying(world, squad)) return false;
-        if (CannibalPatrolHeld(world, squad, board, package)) return false;
+        if (CannibalPatrolHeld(world, squad, package)) return false;
 
         var table = world.Characters;
         var lead = world.SystemOf<PopulationSystem>()?.EffectiveLeader(world, squad) ?? squad.Leader;
@@ -693,11 +722,15 @@ public sealed partial class AiSystem
     /// Whether a passing-by assault may start (vtable +0x60, <c>FUN_140290450</c>): attacks not set to Never; not spent; its leader in a town of the
     /// player's faction (Faction +0x250, an outpost or a placed town, <see cref="PlayerFactionPlace"/>) whose faction it is not allied with (same
     /// or relation ≥ 50, <c>FUN_1406b2630</c>); the squad intact; its faction's wait passed (<c>FUN_140290020</c>: free while another squad of the
-    /// faction assaults; a faction that never ended one is free and its clock starts now); and someone of the town's faction within 2500 of the town.
-    /// The town test vtable +0x2f0 (Town +0x3b0, <b>Unknown</b>) is taken as passing.
+    /// faction assaults; a faction that never ended one is free and its clock starts now, there too even
+    /// when the tests after it fail); and someone of the town's faction within 2500 of the town. The town test vtable +0x2f0 (Town +0x3b0,
+    /// <b>Unknown</b>) is taken as passing. The squad's wait is rolled as its package is made (<c>FUN_14028dc60</c>), here at the first test, so
+    /// every squad waits after its faction's last assault, one that never assaulted too.
     /// </summary>
     bool AssaultCanStart(World world, Squad squad, Blackboard board)
     {
+        if (board.AssaultCooldown < 0) board.AssaultCooldown = AssaultWait(world, squad, UnsetAssaultWait);
+
         if (Settings.TownAttacks >= 5 || board.AssaultDone || !world.Characters.IsAlive(squad.Leader) || !board.Intact) return false;
         if (PlayerFactionPlace(world, board.InTown) is not { } town) return false;
 
@@ -726,15 +759,30 @@ public sealed partial class AiSystem
     }
 
     /// <summary>
-    /// The assault's start (vtable +0x30): its faction's wait for next time by <see cref="AiSettings.TownAttacks"/> (<c>FUN_140286a70</c>, game
-    /// hours, uniform: Bombardment 0, High [6, 48), Normal [32, 96), Fewer [72, 144), Rare [130, 188)); the town its leader is in is its mission
+    /// The wait of a package made while attacks are set to Never, in hours (<c>FUN_14028dc60</c>, <b>Verified</b>).
+    /// </summary>
+    const float UnsetAssaultWait = 6;
+
+    /// <summary>
+    /// A squad's wait after its faction's last assault by <see cref="AiSettings.TownAttacks"/> (<c>FUN_140286a70</c>, game hours, uniform:
+    /// Bombardment 0, High [6, 48), Normal [32, 96), Fewer [72, 144), Rare [130, 188)); Never keeps <paramref name="kept"/>.
+    /// </summary>
+    float AssaultWait(World world, Squad squad, float kept)
+    {
+        if (Settings.TownAttacks >= 5) return kept;
+
+        var (min, max) = Settings.TownAttacks switch { 1 => (6f, 48f), 2 => (32f, 96f), 3 => (72f, 144f), 4 => (130f, 188f), _ => (0f, 0f) };
+        ulong key = (ulong)squad.Id << 32 ^ (ulong)world.Tick;
+        return min + (max - min) * Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Think, SeedSalts.AiAssaultWait));
+    }
+
+    /// <summary>
+    /// The assault's start (vtable +0x30): the squad's wait rolled anew (<see cref="AssaultWait"/>); the town its leader is in is its mission
     /// town, the town's faction its enemy, the start hour noted.
     /// </summary>
     void AssaultStarted(World world, Squad squad, Blackboard board)
     {
-        var (min, max) = Settings.TownAttacks switch { 1 => (6f, 48f), 2 => (32f, 96f), 3 => (72f, 144f), 4 => (130f, 188f), _ => (0f, 0f) };
-        ulong key = (ulong)squad.Id << 32 ^ (ulong)world.Tick;
-        board.AssaultCooldown = min + (max - min) * Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Think, SeedSalts.AiAssaultWait));
+        board.AssaultCooldown = AssaultWait(world, squad, board.AssaultCooldown < 0 ? UnsetAssaultWait : board.AssaultCooldown);
         board.Destination = board.InTown;
         board.AssaultStart = world.GameHours;
         board.AssaultEnemy = board.InTown.Owner(world, data);
@@ -1234,9 +1282,10 @@ public sealed partial class AiSystem
         squad.PlatoonId < 0 || world.Platoons.Find(squad.PlatoonId)?.Campaign is null;
 
     /// <summary>
-    /// <c>Campaign_DefendPlayerBase</c>'s finished test (<c>FUN_14028a760</c>, <b>Verified</b>): its employer turned on it (not modelled, as for
-    /// <c>Contract_DefendPlayerBase</c>), or its contract hours (+0x218) have passed and no hostile campaign runs (<c>FUN_1407f2e80</c>, the same
-    /// call as the defence's phase-1 victory; <see cref="PopulationSystem.HostileAgainstPlayer"/>).
+    /// <c>Campaign_DefendPlayerBase</c>'s finished test (<c>FUN_14028a760</c>, <b>Verified</b>): its employer turned on it (asked by the
+    /// board itself, for every contract that ends so, <see cref="Blackboard.EmployerTurned"/>), or its contract hours (+0x218) have passed and no
+    /// hostile campaign runs (<c>FUN_1407f2e80</c>, the same call as the defence's phase-1 victory;
+    /// <see cref="PopulationSystem.HostileAgainstPlayer"/>).
     /// </summary>
     internal bool CampaignDefendFinished(World world, Blackboard board) =>
         world.GameHours > board.ContractEnd && world.SystemOf<PopulationSystem>()?.HostileAgainstPlayer(world) != true;
@@ -1309,6 +1358,14 @@ public sealed partial class AiSystem
 
     /// <summary>
     /// Set by a think that acts 129 out (<see cref="AiMind.AnnounceAsk"/>).
+    /// </summary>
+    /// <summary>
+    /// Per-partition mailbox for slots asking to make a campaign announcement during parallel think.
+    /// </summary>
+    readonly SlotMailbox _announceMailbox = new();
+
+    /// <summary>
+    /// Set by a think that asked for an announcement (<see cref="AiMind.AnnounceAsk"/>).
     /// </summary>
     int _announcing;
 
@@ -1436,6 +1493,7 @@ public sealed partial class AiSystem
         }
 
         mind.AnnounceAsk = true;
+        PostSlot(_announceMailbox, slot);
         Interlocked.Exchange(ref _announcing, 1);
     }
 
@@ -1446,11 +1504,14 @@ public sealed partial class AiSystem
     /// </summary>
     void SendAnnouncements(World world)
     {
+        if (!_announceMailbox.Drain(_requestSlots)) return;
+
         var table = world.Characters;
         var population = world.SystemOf<PopulationSystem>();
-        foreach (int s in table.Slots(ColdColumn.Mind))
+        for (int k = 0; k < _requestSlots.Count; k++)
         {
-            if (table.Cold(s) is not { Ai: { AnnounceAsk: true } mind }) continue;
+            int s = _requestSlots[k];
+            if ((uint)s >= (uint)table.HighWater || table.Cold(s) is not { Ai: { AnnounceAsk: true } mind }) continue;
 
             mind.AnnounceAsk = false;
 

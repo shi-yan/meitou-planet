@@ -45,6 +45,7 @@ static class Leadership
         roles.Owner = next;
         roles.Demote(next);
         if (gone is not null) world.Post(faction, Loc.Tr("{1} now owns the faction.", NameOf(world, next)));
+        world.Departures.Return(world);
     }
 
     /// <summary>
@@ -71,6 +72,12 @@ static class Leadership
             return;
         }
 
+        if (command is SquadControlCommand { Member: SquadControlCommand.OfflineMembers } offline)
+        {
+            ClearOfflineControl(world, seat, offline);
+            return;
+        }
+
         int member = command switch
         {
             FactionRoleCommand role => role.Member,
@@ -84,7 +91,7 @@ static class Leadership
         }
 
         if (command is FactionRoleCommand change) SetRole(world, seat.Faction, other, change.Leader);
-        else if (command is TransferOwnershipCommand) TransferOwnership(world, seat, other);
+        else if (command is TransferOwnershipCommand) TransferOwnership(world, other, seat);
         else Control(world, seat, other, (SquadControlCommand)command);
     }
 
@@ -95,17 +102,37 @@ static class Leadership
     internal static bool Owns(World world, PlayerSeat seat) => seat.Id == 0 || seat.Faction.Roles.Owner == seat.MemberKey;
 
     /// <summary>
-    /// Transfers ownership of <paramref name="owner"/>'s faction to <paramref name="recipient"/>, making the former owner a leader.
+    /// The host can restore ownership to a connected member even when the previous owner has no seat.
     /// </summary>
-    static void TransferOwnership(World world, PlayerSeat owner, PlayerSeat recipient)
+    internal static PlayerSeat? RecoveryTarget(World world, RecoverOwnershipCommand recovery) =>
+        world.Players.Seats.FirstOrDefault(s => s.Id > 0 && !s.Away && s.PlayerId == recovery.Member
+            && s.Faction.Index == recovery.Faction && s.Faction.Exists && !s.Faction.Dissolved && !Owns(world, s));
+
+    /// <summary>
+    /// Rechecks membership at application time in case the recipient left or changed factions after confirmation.
+    /// </summary>
+    internal static void RecoverOwnership(World world, RecoverOwnershipCommand recovery)
     {
-        var faction = owner.Faction;
+        if (RecoveryTarget(world, recovery) is { } recipient) TransferOwnership(world, recipient, null);
+    }
+
+    /// <summary>
+    /// Transfers ownership to the recipient, making the former owner a leader. A host recovery has no initiating owner.
+    /// </summary>
+    static void TransferOwnership(World world, PlayerSeat recipient, PlayerSeat? owner)
+    {
+        var faction = recipient.Faction;
         var roles = faction.Roles;
         string? previous = roles.Owner;
         roles.Owner = recipient.MemberKey;
         roles.Demote(recipient.MemberKey);
         if (previous is not null && previous != recipient.MemberKey) roles.Promote(previous);
-        world.Post(faction, Loc.Tr("{1} transferred faction ownership to {2}.", owner.Name, recipient.Name));
+
+        string message = owner is null
+            ? Loc.Tr("{1} now owns the faction.", recipient.Name)
+            : Loc.Tr("{1} transferred faction ownership to {2}.", owner.Name, recipient.Name);
+        world.Post(faction, message);
+        world.Departures.Return(world);
     }
 
     /// <summary>
@@ -139,6 +166,27 @@ static class Leadership
 
         if (!command.Allowed) member.Selection.RemoveAll(id => SquadManagement.SquadOf(world, id) == squad.Id);
         if (!command.Allowed && member.Squad == squad.Id) SquadManagement.KeepActive(world);
+        world.Departures.Return(world);
+    }
+
+    /// <summary>
+    /// Removes every unseated offline member from the control list of the squad named by <paramref name="command"/>.
+    /// </summary>
+    static void ClearOfflineControl(World world, PlayerSeat owner, SquadControlCommand command)
+    {
+        if (command.Allowed) return;
+
+        var faction = owner.Faction;
+        if (world.Squads.Find(command.Squad) is not { } squad || squad.Faction != faction.Index)
+        {
+            world.Post(command, Loc.Tr("That squad is not your faction's."));
+            return;
+        }
+
+        bool hostPlays = ClanMembership.IsPlayed(world, world.Players.Seats[0]);
+        if (!faction.Roles.ClearOfflineControl(squad.Id, key => world.Players.HasSeatOn(faction, key, hostPlays))) return;
+
+        world.Departures.Return(world);
     }
 
     #endregion
@@ -146,19 +194,19 @@ static class Leadership
     #region War and alliances
 
     /// <summary>
-    /// Whether <paramref name="seat"/>'s player may declare war and make, answer or end alliances for its faction: a leader, the owner, or the host's
-    /// seat 0.
+    /// Whether <paramref name="seat"/> leads its faction for war, alliances, shop counters and outgoing property transfers. This includes the
+    /// owner, promoted leaders and the host's seat 0.
     /// </summary>
-    internal static bool LeadsDiplomacy(PlayerSeat seat) => seat.Id == 0 || seat.Faction.Roles.Leads(seat.MemberKey);
+    internal static bool Leads(PlayerSeat seat) => seat.Id == 0 || seat.Faction.Roles.Leads(seat.MemberKey);
 
     /// <summary>
     /// The refusal of the order of the character in <paramref name="slot"/> when it is an Attack Unprovoked that would declare war
-    /// (<see cref="Diplomacy.WouldProvoke"/>) given by a seat that may not (<see cref="LeadsDiplomacy"/>): it waits blocked; null otherwise. A pure read.
+    /// (<see cref="Diplomacy.WouldProvoke"/>) given by a seat that may not (<see cref="Leads"/>): it waits blocked; null otherwise. A pure read.
     /// </summary>
     internal static OrderCheck? Refusal(World world, int slot, OrderEntry order)
     {
         if (order.Row != Meitou.Data.Gameplay.Ai.TaskType.UnprovokedFocusedMeleeAttack || order.Seat == 0) return null;
-        if (world.Players.Seat(order.Seat) is not { Faction.Exists: true } seat || LeadsDiplomacy(seat)) return null;
+        if (world.Players.Seat(order.Seat) is not { Faction.Exists: true } seat || Leads(seat)) return null;
 
         return Diplomacy.WouldProvoke(world, seat.Faction, slot, order.Target) ? OrderCheck.Blocked(WarRefusal(), posted: true) : null;
     }
@@ -172,6 +220,11 @@ static class Leadership
     /// What a player who may not make, answer or end an alliance is told.
     /// </summary>
     internal static string AllianceRefusal() => Loc.Tr("Only your faction's leaders can make or end an alliance.");
+
+    /// <summary>
+    /// What a player who may not run the faction's shop counters is told.
+    /// </summary>
+    internal static string CounterRefusal() => Loc.Tr("Only your faction's leaders can run its shop counters.");
 
     #endregion
 

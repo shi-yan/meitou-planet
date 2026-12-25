@@ -508,23 +508,63 @@ public sealed class ModHost
     /// The code mods on disk: the enabled ones in <c>mods.cfg</c> order, then the others.
     /// </summary>
     /// <remarks>A folder that cannot be read gives none (logged): a failing scan must not stop a game that may have no code mods at all.</remarks>
-    public static (List<ModInfo> Enabled, List<ModInfo> Disabled) CodeMods(GameInstall install)
+    public static (List<ModInfo> Enabled, List<ModInfo> Disabled) CodeMods(GameInstall install) =>
+        CodeMods(install, includeServerOnly: true, pluginsDirectory: null);
+
+    /// <summary>
+    /// The code mods on disk: the enabled ones in <c>mods.cfg</c> order, followed by server-only plugins discovered in
+    /// <paramref name="pluginsDirectory"/> when <paramref name="includeServerOnly"/> is true, then the disabled ones. When
+    /// <paramref name="includeServerOnly"/> is false (for example on a multiplayer replica client), mods marked <c>"serverOnly": true</c> are
+    /// omitted.
+    /// </summary>
+    /// <remarks>A folder that cannot be read gives none (logged): a failing scan must not stop a game that may have no code mods at all.</remarks>
+    public static (List<ModInfo> Enabled, List<ModInfo> Disabled) CodeMods(GameInstall install, bool includeServerOnly,
+        string? pluginsDirectory = null)
     {
+        List<ModInfo> enabled = [];
+        List<ModInfo> disabled = [];
         try
         {
             var discovered = ModList.Discover(install);
-            var onDisk = discovered.Where(m => m.HasCode).ToDictionary(m => m.Name, StringComparer.Ordinal);
-            List<ModInfo> enabled = [];
+            var onDisk = discovered
+                .Where(m => m.HasCode && (includeServerOnly || !m.IsServerOnly))
+                .ToDictionary(m => m.Name, StringComparer.Ordinal);
             foreach (string name in ModList.ReadEnabled(install))
             {
                 if (onDisk.GetValueOrDefault(name) is { } code) enabled.Add(code);
             }
-            return (enabled, [.. onDisk.Values.Except(enabled)]);
+
+            disabled.AddRange(onDisk.Values.Except(enabled));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"mods      the mod folders could not be read, no code mods: {e.Message}");
-            return ([], []);
+        }
+
+        if (includeServerOnly && !string.IsNullOrWhiteSpace(pluginsDirectory))
+            AppendPlugins(pluginsDirectory, enabled);
+
+        return (enabled, disabled);
+    }
+
+    /// <summary>
+    /// Appends server-only plugins from <paramref name="pluginsDirectory"/> onto <paramref name="enabled"/>, skipping any whose folder name is
+    /// already enabled.
+    /// </summary>
+    static void AppendPlugins(string pluginsDirectory, List<ModInfo> enabled)
+    {
+        try
+        {
+            var seen = enabled.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var plugin in ModList.DiscoverPlugins(pluginsDirectory))
+            {
+                if (seen.Add(plugin.Name)) enabled.Add(plugin);
+                else Console.Error.WriteLine($"mods      server plugin '{plugin.Name}' in {pluginsDirectory} skipped: a mod with that name is already enabled");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"mods      the server plugins folder could not be read ({pluginsDirectory}): {e.Message}");
         }
     }
 
@@ -599,7 +639,13 @@ public sealed class ModHost
     /// dependency that was refused or skipped here, directly or through others, is skipped (its own dependency check then refuses it at
     /// <see cref="Start"/>). Never throws for a mod's fault. On the thread reading the data, before anything is built from it.
     /// </summary>
-    public void EditData(GameDatabase data, IReadOnlySet<string> phased)
+    public void EditData(GameDatabase data, IReadOnlySet<string> phased) => EditData(data, phased, null);
+
+    /// <summary>
+    /// Runs <see cref="EditData(GameDatabase, IReadOnlySet{string})"/> with <paramref name="install"/> so data-phase fingerprints normalize paths
+    /// rooted in the game install or its Workshop folder as well as the mod's own folder.
+    /// </summary>
+    internal void EditData(GameDatabase data, IReadOnlySet<string> phased, GameInstall? install)
     {
         var lost = new HashSet<LoadedMod>();
         var edited = new List<(LoadedMod Mod, int Index, IModDataPhase Editor)>();
@@ -607,18 +653,18 @@ public sealed class ModHost
         {
             if (Phased(mod, phased, lost) is not { } editor) continue;
 
-            if (TryEditData(mod, index, data, editor.EditData, late: false)) edited.Add((mod, index, editor));
+            if (TryEditData(mod, index, data, editor.EditData, late: false, install)) edited.Add((mod, index, editor));
             else lost.Add(mod);
         }
 
-        EditLateData(data, edited, lost);
+        EditLateData(data, edited, lost, install);
     }
 
     /// <summary>
     /// The late pass (<see cref="IModDataPhase.EditLateData"/>): each mod whose <see cref="IModDataPhase.EditData"/> was merged, in load order, once
     /// every mod's was; one with a required dependency refused here or before is skipped, as in the first pass.
     /// </summary>
-    void EditLateData(GameDatabase data, List<(LoadedMod Mod, int Index, IModDataPhase Editor)> edited, HashSet<LoadedMod> lost)
+    void EditLateData(GameDatabase data, List<(LoadedMod Mod, int Index, IModDataPhase Editor)> edited, HashSet<LoadedMod> lost, GameInstall? install)
     {
         foreach (var (mod, index, editor) in edited)
         {
@@ -629,7 +675,7 @@ public sealed class ModHost
                 continue;
             }
 
-            if (!TryEditData(mod, index, data, editor.EditLateData, late: true)) lost.Add(mod);
+            if (!TryEditData(mod, index, data, editor.EditLateData, late: true, install)) lost.Add(mod);
         }
     }
 
@@ -685,7 +731,7 @@ public sealed class ModHost
     /// Runs one of a mod's data passes (<paramref name="pass"/>, the late one when <paramref name="late"/>), checks its changes and merges them;
     /// false when the mod was refused (a throw, or a change that cannot be merged), with none of this pass's changes merged.
     /// </summary>
-    bool TryEditData(LoadedMod mod, int index, GameDatabase data, Action<ModDataContext> pass, bool late)
+    bool TryEditData(LoadedMod mod, int index, GameDatabase data, Action<ModDataContext> pass, bool late, GameInstall? install)
     {
         var context = new ModDataContext(mod.Info, mod.Manifest, data);
         List<FcsRecord> changes = [];
@@ -709,7 +755,7 @@ public sealed class ModHost
             context.Open = false;
         }
 
-        if (failure is null && TryApplyChanges(context, changes, data, late)) return true;
+        if (failure is null && TryApplyChanges(context, changes, data, late, install)) return true;
 
         _prepared.Remove((mod, index));
         Refuse(mod.Info.Name, failure ?? "its game data changes failed to apply");
@@ -722,7 +768,7 @@ public sealed class ModHost
     /// it rules out; the changes merged before the throw then stay (a merge cannot be undone in place), and the line says so;
     /// <paramref name="late"/> names the late pass in the log.
     /// </summary>
-    static bool TryApplyChanges(ModDataContext context, List<FcsRecord> changes, GameDatabase data, bool late)
+    static bool TryApplyChanges(ModDataContext context, List<FcsRecord> changes, GameDatabase data, bool late, GameInstall? install)
     {
         if (changes.Count == 0) return true;
 
@@ -738,7 +784,7 @@ public sealed class ModHost
             return false;
         }
 
-        data.CodeEdits.Add(ModDataChanges.Fingerprint(context.Id, changes));
+        data.CodeEdits.Add(ModDataChanges.Fingerprint(context.Id, changes, context.Folder, install?.Root, install?.WorkshopDirectory));
         Console.WriteLine(late
             ? $"mod       {context.Id}: late data pass changed {changes.Count} record(s)"
             : $"mod       {context.Id}: data phase changed {changes.Count} record(s)");
@@ -821,7 +867,8 @@ public sealed class ModHost
         _mods.Add(mod);
         _pass.Loaded(mod.Info.Name, mod.Manifest);
         string assemblies = string.Join(", ", mod.Assemblies.Select(a => a.GetName().Name));
-        Console.WriteLine($"mod       {mod.Manifest.Id}: loaded from {mod.Info.Name} ({assemblies})");
+        string side = mod.Manifest.ServerOnly ? " [serverOnly]" : "";
+        Console.WriteLine($"mod       {mod.Manifest.Id}: loaded from {mod.Info.Name}{side} ({assemblies})");
     }
 
     /// <summary>
@@ -851,6 +898,9 @@ public sealed class ModHost
         {
             throw new ModLoadException($"bad {ModList.CodeManifestFile}: {e.Message}");
         }
+        if (info.Source == ModSource.Plugin && !manifest.ServerOnly)
+            throw new ModLoadException($"must set \"serverOnly\": true in {ModList.CodeManifestFile} to load from the server plugins folder");
+        if (manifest.ServerOnly) EnsureServerOnlyContent(info);
         if (CodeModChecks.Problems(manifest, index, entries, pass, gameVersion) is [var problem, ..])
             throw new ModLoadException(problem);
         var mod = new LoadedMod(info, manifest);
@@ -859,7 +909,49 @@ public sealed class ModHost
         mod.Assemblies = LoadAssemblies(info, manifest, imports);
         mod.Exports = Exported(mod.Assemblies, imports);
         mod.Instance = CreateEntry(mod);
+        if (manifest.ServerOnly && mod.Instance is IModDataPhase)
+            throw new ModLoadException("server-only plugins cannot implement IModDataPhase (game data changes require clients to have the mod)");
         return mod;
+    }
+
+    /// <summary>
+    /// Ensures a <c>"serverOnly": true</c> plugin folder does not ship client-synced content (<c>leveldata/</c>, Lua scripts, collision
+    /// <c>.xml</c> files, or a <c>.mod</c> file containing FCS records); throws <see cref="ModLoadException"/> if it does.
+    /// </summary>
+    static void EnsureServerOnlyContent(ModInfo info)
+    {
+        try
+        {
+            string leveldata = Path.Combine(info.Folder, "leveldata");
+            if (Directory.Exists(leveldata) && Directory.EnumerateFiles(leveldata, "*", SearchOption.AllDirectories).Any())
+                throw new ModLoadException("server-only plugins cannot ship leveldata/ files (world placements require clients to have the mod)");
+
+            if (Directory.EnumerateFiles(info.Folder, "*.lua", SearchOption.AllDirectories).Any())
+                throw new ModLoadException("server-only plugins cannot ship Lua scripts (use C# simulation hooks instead)");
+
+            if (Directory.EnumerateFiles(info.Folder, "*.xml", SearchOption.TopDirectoryOnly).Any())
+                throw new ModLoadException("server-only plugins cannot ship collision .xml files (geometry changes require clients to have the mod)");
+
+            foreach (string modFile in Directory.EnumerateFiles(info.Folder, "*.mod", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    if (FcsReader.ReadFile(modFile).Records.Count > 0)
+                    {
+                        string file = Path.GetFileName(modFile);
+                        throw new ModLoadException($"server-only plugins cannot ship game data records ({file} has records; clients would need the mod)");
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or FcsFormatException or InvalidDataException)
+                {
+                    throw new ModLoadException($"server-only plugin's {Path.GetFileName(modFile)} could not be checked: {e.Message}");
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new ModLoadException($"server-only plugin folder could not be checked: {e.Message}");
+        }
     }
 
     /// <summary>

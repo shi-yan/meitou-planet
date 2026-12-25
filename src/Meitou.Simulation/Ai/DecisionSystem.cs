@@ -426,6 +426,11 @@ public sealed class DecisionSystem
     }
 
     /// <summary>
+    /// A pending request from an order or the character's mind needs a step before the next periodic decision.
+    /// </summary>
+    internal static bool NeedsReplan(CharacterCold cold) => cold.Replan || cold.Ai is { Replan: true };
+
+    /// <summary>
     /// <see cref="Request(CharacterCold)"/> for the character at <paramref name="slot"/>, if any.
     /// </summary>
     public static void Request(World world, int slot)
@@ -593,13 +598,18 @@ public sealed class DecisionSystem
             if (source is ILookRoundSource round && !_roundSources.Contains(round)) _roundSources.Add(round);
         }
 
+        for (int k = 0; k < _sources.Count; k++)
+        {
+            if (_sources[k] is ILookRoundSource round && !_roundSources.Contains(round)) _roundSources.Add(round);
+        }
+
         if (_roundSources.Count == 0) return;
 
         _roundSlots.Clear();
         if (_roundEligible.Length < awake.Length) Array.Resize(ref _roundEligible, Math.Max(awake.Length, _roundEligible.Length * 2));
 
-        const int block = 256;
-        world.ParallelFor((awake.Length + block - 1) / block, World.ParallelFromJobs, job =>
+        const int block = 64;
+        world.ParallelFor((awake.Length + block - 1) / block, parallelFrom: 2, job =>
         {
             var slots = awake.Span;
             int end = Math.Min((job + 1) * block, slots.Length);
@@ -651,7 +661,7 @@ public sealed class DecisionSystem
     /// </summary>
     static bool Asked(World world, int slot, CharacterCold cold)
     {
-        if (cold.Replan || cold.OrderWins || cold.Ai is { Replan: true }) return true;
+        if (cold.OrderWins || NeedsReplan(cold)) return true;
         if (FollowDefence.Due(world, slot, cold) || InventoryPause.WaitOver(world, cold)) return true;
 
         return Ai.OrderStep.Asks(world, slot, cold, paused: false);

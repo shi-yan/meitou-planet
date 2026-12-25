@@ -12,99 +12,109 @@ sealed class QualityTiers(SettingsMenu menu)
     /// <summary>
     /// The quality preset choice's names.
     /// </summary>
-    internal static readonly string[] PresetNames = ["Low", "Medium", "High", "Ultra", "Extreme", "Custom"];
+    internal static readonly string[] PresetNames = ["Potato", "Low", "Medium", "High", "Ultra", "Extreme", "Custom"];
 
     /// <summary>
     /// The indexes of the tiers and Custom in <see cref="PresetNames"/>. Each tier is meant for a class of GPU (<see cref="HardwareProbe"/>):
-    /// Low a GTX 1050 to an RTX 3050, Medium an RTX 3060, High an RTX 3070 to 4070, Ultra an RTX 4070 Ti to 4080, Extreme above.
+    /// Potato what is below (an Intel integrated GPU, under 3 GB of video memory), Low a GTX 1050 Ti to an RTX 3050, Medium an RTX 3060, High an
+    /// RTX 3070 to 4070, Ultra an RTX 4070 Ti to 4080, Extreme above.
     /// </summary>
-    internal const int LowPreset = 0, MediumPreset = 1, HighPreset = 2, UltraPreset = 3, ExtremePreset = 4, CustomPreset = 5;
+    internal const int PotatoPreset = 0, LowPreset = 1, MediumPreset = 2, HighPreset = 3, UltraPreset = 4, ExtremePreset = 5, CustomPreset = 6;
+
+    /// <summary>
+    /// Whether <paramref name="tier"/> is one of the two that hold costly look switches off (<see cref="LowOffSwitches"/>): Potato and Low.
+    /// </summary>
+    internal static bool HoldsLookOff(int tier) => tier is PotatoPreset or LowPreset;
 
     /// <summary>
     /// A preset's slider: its value at Low, Medium and Ultra (High is the start default; NaN: the start default too), either fixed or a multiple of
     /// the start default. <see cref="Mode"/> names the switch whose side picks the base instead (the slider's Meitou or Faithful mark), so High reads
-    /// High in both looks. <see cref="LowFixed"/>: Low's value is fixed even where the others are multiples. Low is <c>--low-end</c>
-    /// (WorldOptions.ApplyLowEnd): a slider it leaves alone stays at High. <see cref="Extreme"/>: its value at Extreme, Ultra's when null (the
-    /// distances: Extreme adds effects, not range). <see cref="MetalUltra"/>: its value at Ultra on the Metal renderer (<see cref="MetalTiers"/>),
-    /// Ultra's when null; Extreme still falls back to <see cref="Ultra"/>.
+    /// High in both looks. <see cref="Potato"/>: its value at Potato, Low's when null; <see cref="PotatoFixed"/>: that value is fixed even where the
+    /// others are multiples. Potato is <c>--low-end</c> (WorldOptions.ApplyLowEnd). <see cref="Extreme"/>: its value at Extreme, Ultra's when null
+    /// (the distances: Extreme adds effects, not range). <see cref="MetalUltra"/>: its value at Ultra on the Metal renderer (<see
+    /// cref="MetalTiers"/>), Ultra's when null; Extreme still falls back to <see cref="Ultra"/>.
     /// </summary>
     internal sealed record PresetSlider(string Label, float Low, float Medium, float Ultra, bool Scale = false, string? Mode = null, float? High = null,
-        bool LowFixed = false, float? Extreme = null, float? MetalUltra = null);
+        float? Potato = null, bool PotatoFixed = false, float? Extreme = null, float? MetalUltra = null);
 
     /// <summary>
     /// --low-end's large foliage range, as a multiple of the default; the medium and small ranges follow it.
     /// </summary>
-    const float LowFoliageRange = WorldOptions.LowEndLargeRange / Data.World.FoliageSizes.DefaultLargeRange;
+    const float PotatoFoliageRange = WorldOptions.LowEndLargeRange / Data.World.FoliageSizes.DefaultLargeRange;
 
     /// <summary>
     /// The sliders the presets set.
     /// </summary>
     internal static readonly PresetSlider[] PresetSliders =
     [
-        new(WorldFrame.ObjectDistanceSlider, WorldOptions.LowEndObjectDistance, 0.6f, 2, Mode: "Draw distances", LowFixed: true),
+        new(WorldFrame.ObjectDistanceSlider, 0.45f, 0.6f, 2, Mode: "Draw distances", Potato: WorldOptions.LowEndObjectDistance, PotatoFixed: true),
 
         // --low-end's landmarks follow its object distance, at the Meitou defaults' ratio; Faithful has none.
-        new(WorldFrame.LandmarkDistanceSlider, WorldOptions.LowEndObjectDistance / Enhancements.MeitouObjectDistance, 0.6f, 1.5f,
-            Mode: "Draw distances"),
-        new(WorldFrame.DistantTownsSlider, float.NaN, 6, float.NaN),
-        new(WorldFrame.ObjectLodSlider, WorldOptions.LowEndObjectLod, 0.6f, 2),
-        new(WorldFrame.TerrainErrorSlider, float.NaN, 1.5f, 0.6f, Mode: "Draw distances"),
+        new(WorldFrame.LandmarkDistanceSlider, 0.45f, 0.6f, 1.5f, Mode: "Draw distances",
+            Potato: WorldOptions.LowEndObjectDistance / Enhancements.MeitouObjectDistance),
+        new(WorldFrame.DistantTownsSlider, 5, 6, float.NaN, Potato: WorldOptions.LowEndDistantZones),
+        new(WorldFrame.ObjectLodSlider, 0.5f, 0.6f, 2, Potato: WorldOptions.LowEndObjectLod),
+        new(WorldFrame.TerrainErrorSlider, 1.5f, 1.5f, 0.6f, Mode: "Draw distances", Potato: WorldOptions.LowEndTerrainError, PotatoFixed: true),
         new(WorldFrame.GroundReliefQualitySlider, 0, 1, 2, High: 2),
         new(WorldFrame.GroundReliefDepthSlider, float.NaN, float.NaN, float.NaN, High: 20),
-        new(WorldFrame.FoliageDistanceSlider, float.NaN, 0.5f, 2, Scale: true),
-        new(WorldFrame.FoliageLodSlider, float.NaN, 0.75f, 2),
-        new(WorldFrame.LargeFoliageRangeSlider, LowFoliageRange, 0.5f, 1.5f, Scale: true),
-        new(WorldFrame.MediumFoliageRangeSlider, LowFoliageRange, 0.5f, 1.5f, Scale: true),
-        new(WorldFrame.SmallFoliageRangeSlider, LowFoliageRange, 0.5f, 1.5f, Scale: true),
-        new(WorldFrame.ImpostorDistanceSlider, WorldOptions.LowEndImpostorDistance, 0.6f, 1.5f, Scale: true, LowFixed: true),
-        new(WorldFrame.LargeImpostorDistanceSlider, WorldOptions.LowEndLargeImpostorDistance, 0.5f, 1.5f, Scale: true, LowFixed: true),
-        new(WorldFrame.GrassDistanceSlider, float.NaN, 0.5f, 2, Scale: true),
-        new(WorldFrame.GrassDensitySlider, WorldOptions.LowEndGrassDensity, 0.5f, float.NaN),
-        new(WorldFrame.WaterReflectionSlider, 0, 1, 4),
+        new(WorldFrame.FoliageDistanceSlider, 0.5f, 0.5f, 2, Scale: true, Potato: WorldOptions.LowEndFoliageRange, PotatoFixed: true),
+        new(WorldFrame.FoliageLodSlider, 0.6f, 0.75f, 2, Potato: WorldOptions.LowEndFoliageLod),
+        new(WorldFrame.LargeFoliageRangeSlider, 0.25f, 0.5f, 1.5f, Scale: true, Potato: PotatoFoliageRange),
+        new(WorldFrame.MediumFoliageRangeSlider, 0.5f, 0.5f, 1.5f, Scale: true, Potato: PotatoFoliageRange),
+        new(WorldFrame.SmallFoliageRangeSlider, 0.5f, 0.5f, 1.5f, Scale: true, Potato: PotatoFoliageRange),
+        new(WorldFrame.ImpostorDistanceSlider, 0.4f, 0.6f, 1.5f, Scale: true, Potato: WorldOptions.LowEndImpostorDistance, PotatoFixed: true),
+        new(WorldFrame.LargeImpostorDistanceSlider, 0.4f, 0.5f, 1.5f, Scale: true, Potato: WorldOptions.LowEndLargeImpostorDistance,
+            PotatoFixed: true),
+        new(WorldFrame.GrassDistanceSlider, 0.35f, 0.5f, 2, Scale: true, Potato: WorldOptions.LowEndGrassRange, PotatoFixed: true),
+        new(WorldFrame.GrassDensitySlider, 0.4f, 0.5f, float.NaN, Potato: WorldOptions.LowEndGrassDensity),
+        new(WorldFrame.WaterReflectionSlider, 1, 1, 4, Potato: 0),
 
         // The water's grid (read at start-up, so a tier's value draws from the next start): 512 at High saved 2.0 ms of the frame at sea on an M6
         // (1080p) against 1024, each wave shifting about a pixel. Low's water is Faithful (no grid); a player who turns it on gets Medium's.
         new(WorldFrame.WaterGridSlider, 256, 256, 1024, High: 512),
-        new(WorldFrame.ReflectionRangeSlider, float.NaN, 1, 6),
+        new(WorldFrame.ReflectionRangeSlider, 0.6f, 1, 6),
 
-        // The samples are 4x by default (docs/render-water.md). Low draws no reflection, but a player may turn it on: 2x, as Medium.
-        new(WorldFrame.ReflectionSamplesSlider, 1, 1, float.NaN, High: 2),
+        // The samples are 4x by default (docs/render-water.md). Potato draws no reflection, but a player may turn it on.
+        new(WorldFrame.ReflectionSamplesSlider, 0, 1, float.NaN, High: 2),
 
-        // Low's shadow distance is the slider's left end: shadows off.
-        new(WorldFrame.ShadowDistanceSlider, float.NegativeInfinity, 0.6f, 1.5f, Mode: "Shadows"),
-        new(WorldFrame.ShadowMapSlider, float.NaN, 1, 2),
+        // Potato's shadow distance is the slider's left end: shadows off.
+        new(WorldFrame.ShadowDistanceSlider, 0.5f, 0.6f, 1.5f, Mode: "Shadows", Potato: float.NegativeInfinity),
+        new(WorldFrame.ShadowMapSlider, 0, 1, 2),
         new(WorldFrame.ShadowFilterSlider, 0, 1, 2),
 
-        // The count is Meitou's five at High and Ultra; Low draws no shadows and keeps the game's four.
+        // The count is Meitou's five at High and Ultra; Low draws the game's shadows, which have four, and Potato none.
         new(WorldFrame.ShadowCascadesSlider, 4, 4, 5, High: 5, Extreme: 6),
         new(WorldFrame.ShaftQualitySlider, 0, 1, 2, High: 2, Extreme: 3),
 
         // Medium keeps the SSAO's twelve taps (its GTAO is off); High the GTAO's medium quality. Metal's Ultra too: the high quality's full size
         // cost an M6 2.4 ms (bench save, 1280x960) for a picture that differed from Medium's as two frames of High do.
         new(WorldFrame.GtaoQualitySlider, 0, 1, 2, High: 1, MetalUltra: 1),
-        new(WorldFrame.ParticleSliders[1], WorldOptions.LowEndParticleDensity, 0.5f, float.NaN),
-        new(WorldFrame.FilteringSlider, 0, 2, 4, High: 4),
+        new(WorldFrame.ParticleSliders[1], 0.4f, 0.5f, float.NaN, Potato: WorldOptions.LowEndParticleDensity),
+        new(WorldFrame.FilteringSlider, 1, 2, 4, High: 4, Potato: 0),
 
         // The start default is the saved level (applied before the menu exists), so High names the full size.
-        // TextureQualitySlider stays for BenchmarkSpec.TextureQuality; the menu's sliders are the three per-category ones below.
-        new(WorldFrame.TextureQualitySlider, WorldOptions.LowEndTextureQuality, 1, 0, High: 0),
-        new(WorldFrame.CharacterTextureQualitySlider, WorldOptions.LowEndTextureQuality, 1, 0, High: 0),
-        new(WorldFrame.TerrainTextureQualitySlider, WorldOptions.LowEndTextureQuality, 1, 0, High: 0),
-        new(WorldFrame.ObjectTextureQualitySlider, WorldOptions.LowEndTextureQuality, 1, 0, High: 0),
+        // TextureQualitySlider stays for BenchmarkSpec.TableLevel; the menu's sliders are the three per-category ones below.
+        new(WorldFrame.TextureQualitySlider, 2, 1, 0, High: 0, Potato: WorldOptions.LowEndTextureQuality),
+        new(WorldFrame.CharacterTextureQualitySlider, 2, 1, 0, High: 0, Potato: WorldOptions.LowEndTextureQuality),
+
+        // The game's own default (1024 texels a layer) at Low: at the 512 of its other textures the ground was a blur beside the original's.
+        new(WorldFrame.TerrainTextureQualitySlider, 1, 1, 0, High: 0, Potato: WorldOptions.LowEndTextureQuality),
+        new(WorldFrame.ObjectTextureQualitySlider, 2, 1, 0, High: 0, Potato: WorldOptions.LowEndTextureQuality),
         new(WorldFrame.GroundDisplaceDistanceSlider, 0.5f, 0.75f, 1.5f, Scale: true),
         new(WorldFrame.GroundParallaxDistanceSlider, 0.5f, 0.75f, 1.5f, Scale: true),
 
-        // The game's 30000 at High; Low is --low-end's. Only the textured shading and its streaming depend on it: the far arrays are made once.
-        new(WorldFrame.MaterialDistanceSlider, WorldOptions.LowEndMaterialDistance, 20000, 45000, High: 30000),
+        // The game's 30000 at High; Potato is --low-end's. Only the textured shading and its streaming depend on it: the far arrays are made once.
+        new(WorldFrame.MaterialDistanceSlider, 15000, 20000, 45000, High: 30000, Potato: WorldOptions.LowEndMaterialDistance),
     ];
 
     /// <summary>
     /// A quality switch: on or off at Low, Medium and Ultra; at High its start default unless <see cref="High"/> says, at Extreme as Ultra unless
-    /// <see cref="Extreme"/> says. Meitou features only: Faithful keeps them off whatever the tier. <see cref="MetalOnly"/>: the presets set it on
-    /// the Metal renderer only (<see cref="MetalTiers"/>); on Vulkan they leave it as it is.
+    /// <see cref="Extreme"/> says, at Potato as Low unless <see cref="Potato"/> says. Meitou features only: Faithful keeps them off whatever the
+    /// tier, but for one with <see cref="Faithful"/>, which saves work and follows the tier in both looks. <see cref="MetalOnly"/>: the presets set it
+    /// on the Metal renderer only (<see cref="MetalTiers"/>); on Vulkan they leave it as it is.
     /// </summary>
     internal sealed record PresetToggle(string Label, bool Low, bool Medium, bool Ultra, bool? High = null, bool? Extreme = null,
-        bool MetalOnly = false);
+        bool MetalOnly = false, bool? Potato = null, bool Faithful = false);
 
     /// <summary>
     /// The quality switches the presets set: the relief's (docs/render-terrain.md "Ground relief", RTX 4090: refinement +0.38 ms; parallax and
@@ -118,9 +128,15 @@ sealed class QualityTiers(SettingsMenu menu)
     [
         new(WorldFrame.RockSmoothingSwitch, false, false, true),
 
-        // The simple terrain material: Low only (docs/render-terrain.md "Simple material": 1.3-2.7 ms of terrain on an Iris Xe at --low-end).
-        new(WorldFrame.SimpleTerrainSwitch, true, false, false, High: false),
+        // The simple terrain material: Potato only, on Faithful too (docs/render-terrain.md "Simple material": 1.3-2.7 ms of terrain on an Iris Xe
+        // at --low-end). Its hard borders between biomes look worse than the game's own ground.
+        new(WorldFrame.SimpleTerrainSwitch, false, false, false, High: false, Potato: true, Faithful: true),
+
+        // The game's cascades with four taps instead of twelve: Low only, on Faithful too (docs/render-shadows.md "Simple filter").
+        new(WorldFrame.SimpleShadowsSwitch, true, false, false, High: false, Potato: false, Faithful: true),
         new("Advanced materials", false, true, true, High: true),
+        // The parallax alone was 0.3 to 0.5 ms of a 1.7 ms terrain stage near the ground at Medium (docs/render-terrain.md "Cost at Medium").
+        new(WorldFrame.GroundParallaxSwitch, false, false, true, High: true),
         new("Ground trails", false, true, true, High: true),
         new("Water contact foam, wakes and ripples", false, true, true, High: true),
         // The water surface shadows: on from Ultra. Off, the water's program has no cascade lookup (docs/render-water.md): 1.7 ms of the frame at
@@ -147,7 +163,8 @@ sealed class QualityTiers(SettingsMenu menu)
         new("Contact shadows", false, false, true, High: false),
 
         // The cascades' movers drawn again as they move: GPU shadows +0.25 ms, CPU +0.15-0.25 ms at Medium and High (an Apple M-series, a town
-        // and a squad of twenty walking; docs/render-shadows.md "Movers"). Low draws no shadows; with the traced sun it does not run.
+        // and a squad of twenty walking; docs/render-shadows.md "Movers"). It runs with neither the game's cascades (Low) nor the
+        // traced sun.
         new("Moving shadows", false, true, true, High: true),
         new("Reflections", false, false, true, High: true),
         new("Ground-truth occlusion", false, false, true, High: true),
@@ -186,6 +203,11 @@ sealed class QualityTiers(SettingsMenu menu)
     internal static IReadOnlyList<PresetToggle> PresetToggles => MetalTiers ? AllPresetToggles : VulkanPresetToggles;
 
     /// <summary>
+    /// Whether a switch acts, and so has a row, with the Faithful look too (<see cref="PresetToggle.Faithful"/>).
+    /// </summary>
+    internal static bool InBothLooks(string label) => AllPresetToggles.Any(p => p.Faithful && p.Label == label);
+
+    /// <summary>
     /// The tier switches that need the traced scene: off, whatever the tier, without ray tracing on the device; the traced sun also while the
     /// shadows are the game's, the others while the indirect light is off (the Faithful look keeps them off).
     /// </summary>
@@ -210,14 +232,15 @@ sealed class QualityTiers(SettingsMenu menu)
     internal static readonly IReadOnlySet<string> OutsideTiers = new HashSet<string>(
     [
         // The anti-aliasing's: the player's, by hardware and taste (the launcher benchmark pins TAA).
-        WorldFrame.DlssPresetSlider, WorldFrame.FsrVersionSlider, WorldFrame.SmaaQualitySlider, WorldFrame.UpscalerSliders[2],
+        WorldFrame.DlssPresetSlider, WorldFrame.FsrVersionSlider, WorldFrame.Fsr4VariantSlider,
+        WorldFrame.SmaaQualitySlider, WorldFrame.UpscalerSliders[2],
 
         // Follows the hardware by itself.
         WorldFrame.ImpostorBudgetSlider,
 
         // A matter of taste or content, not of cost.
         WorldFrame.NearTreeFadeDistanceSlider,
-        .. SwitchKeys("Gear sway", "Full-body IK", "Bolt tracers", WorldFrame.NearTreeFadeSwitch,
+        .. SwitchKeys("Gear sway", "Full-body IK", WorldFrame.HairFittingSwitch, "Bolt tracers", WorldFrame.NearTreeFadeSwitch,
             "Item icons", "Portrait and editor sun", "Character editor bar"),
 
         // The Faithful / Meitou base the tier's distances scale from.
@@ -235,8 +258,8 @@ sealed class QualityTiers(SettingsMenu menu)
         WorldFrame.WaterOceanSlider, WorldFrame.BloodDrawsSlider,
         .. SwitchKeys("Blood cells", "Bloody footprints", "Blood on weapons and gear", WorldFrame.GiRelocateSwitch, WorldFrame.GiCloudShadowsSwitch),
 
-        // The game's NPC View Range: the simulation's on-screen test reads it too (docs/formats/settings.md), so a tier would change play. Observed:
-        // 8000 to 2000 saved 0.5 ms at High and 2.0 at Ultra in a wide low view, nothing near.
+        // The game's NPC View Range: the simulation's on-screen test reads it too (docs/formats/settings.md), so a tier would change play; only Potato
+        // does, on purpose (LowTierSliders). Observed: 8000 to 2000 saved 0.5 ms at High and 2.0 at Ultra in a wide low view, nothing near.
         WorldFrame.CharacterDistanceSlider,
     ]);
 
@@ -246,14 +269,14 @@ sealed class QualityTiers(SettingsMenu menu)
     static IEnumerable<string> SwitchKeys(params string[] labels) => labels.Select(SettingsMenu.SwitchKey);
 
     /// <summary>
-    /// The Meitou effects Low sets Faithful, as <c>--low-end</c> does. The look's ones (docs/native-ui.md "Settings") are held off without changing
-    /// the preset, unless kept on (<see cref="UserConfig.KeepAtLow"/>).
+    /// The Meitou effects Potato and Low set Faithful, as <c>--low-end</c> does. The look's ones (docs/native-ui.md "Settings") are held off without
+    /// changing the preset, unless kept on (<see cref="UserConfig.KeepAtLow"/>). Low draws the game's own sun shadows in place of Meitou's.
     /// </summary>
     internal static readonly string[] LowOffSwitches =
-        ["Ambient occlusion", "Light shafts", "Water", "Shadows", "Ground parallax", "Ground displacement (tessellation)"];
+        ["Ambient occlusion", "Light shafts", "Water", "Shadows", WorldFrame.GroundDisplaceSwitch];
 
     /// <summary>
-    /// The on/off effects Low turns off too (the tessellation's rocks; not a Faithful / Meitou switch).
+    /// The on/off effects Potato and Low turn off too (the tessellation's rocks; not a Faithful / Meitou switch).
     /// </summary>
     internal static readonly string[] LowOffToggles = [WorldFrame.RockSmoothingSwitch];
 
@@ -262,7 +285,12 @@ sealed class QualityTiers(SettingsMenu menu)
     /// The quality preset choice's hint.
     /// </summary>
     internal const string PresetHint =
-        "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Low is the same as --low-end.";
+        "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Potato is the same as --low-end.";
+
+    /// <summary>
+    /// The sliders only Potato and Low set, and what they were before.
+    /// </summary>
+    readonly LowTierSliders _lowTierSliders = new(menu);
 
     /// <summary>
     /// The tier being applied (<see cref="ApplyPreset"/>, <see cref="LookPresets.SetFaithful"/>), so the Low cut follows it before the sliders reach
@@ -313,26 +341,42 @@ sealed class QualityTiers(SettingsMenu menu)
             start = mark;
         }
 
-        float factor = preset switch
-        {
-            LowPreset => p.Low,
-            MediumPreset => p.Medium,
-            UltraPreset => UltraOf(p),
-            ExtremePreset => p.Extreme ?? p.Ultra,
-            _ => float.NaN,
-        };
-        float value = preset == HighPreset ? p.High ?? start
-            : float.IsNaN(factor) ? p.High ?? start
-            : float.IsNegativeInfinity(factor) ? slider.Min
-            : (p.Scale || p.Mode is not null) && !(preset == 0 && p.LowFixed) ? start * factor
-            : factor;
+        float value = TierValue(p, start, slider.Min, slider.Max, preset);
 
         // A Faithful shadow distance stays within the game's slider.
-        if (p.Mode == "Shadows" && !menu.Values.Toggles.Any(t => t.Label == "Shadows" && t.Get()) && value > slider.Min)
-            value = Math.Min(value, Data.World.KenshiShadows.MaxRange);
+        if (p.Mode == "Shadows" && !SwitchOn("Shadows") && value > slider.Min) value = Math.Min(value, Data.World.KenshiShadows.MaxRange);
 
-        return Math.Clamp(value, slider.Min, slider.Max);
+        return value;
     }
+
+    /// <summary>
+    /// <paramref name="p"/>'s value at <paramref name="preset"/> from the slider's start value and range (<see cref="PresetTarget"/>, and the
+    /// launcher's presets, <see cref="LauncherSchema"/>).
+    /// </summary>
+    internal static float TierValue(PresetSlider p, float start, float min, float max, int preset)
+    {
+        float factor = FactorOf(p, preset);
+        float value = preset == HighPreset ? p.High ?? start
+            : float.IsNaN(factor) ? p.High ?? start
+            : float.IsNegativeInfinity(factor) ? min
+            : (p.Scale || p.Mode is not null) && !(preset == PotatoPreset && p.PotatoFixed) ? start * factor
+            : factor;
+
+        return Math.Clamp(value, min, max);
+    }
+
+    /// <summary>
+    /// <paramref name="p"/>'s own factor or fixed value at <paramref name="tier"/>; NaN where it has none (High's is <see cref="PresetSlider.High"/>).
+    /// </summary>
+    static float FactorOf(PresetSlider p, int tier) => tier switch
+    {
+        PotatoPreset => p.Potato ?? p.Low,
+        LowPreset => p.Low,
+        MediumPreset => p.Medium,
+        UltraPreset => UltraOf(p),
+        ExtremePreset => p.Extreme ?? p.Ultra,
+        _ => float.NaN,
+    };
 
     /// <summary>
     /// <paramref name="p"/>'s value at Ultra on this renderer (<see cref="PresetSlider.MetalUltra"/> on Metal).
@@ -352,6 +396,7 @@ sealed class QualityTiers(SettingsMenu menu)
     /// </summary>
     internal static bool SwitchTarget(PresetToggle p, bool start, int preset) => preset switch
     {
+        PotatoPreset => p.Potato ?? p.Low,
         LowPreset => p.Low,
         MediumPreset => p.Medium,
         UltraPreset => p.Ultra,
@@ -391,8 +436,8 @@ sealed class QualityTiers(SettingsMenu menu)
     }
 
     /// <summary>
-    /// The tier every tier slider (and, with the Meitou look, every tier switch) sits at, else <see cref="CustomPreset"/>; the look switches do not
-    /// count.
+    /// The tier every tier slider and tier switch (with the Faithful look only those that follow the tier there, <see
+    /// cref="PresetToggle.Faithful"/>) sits at, else <see cref="CustomPreset"/>; the look switches do not count.
     /// </summary>
     internal int CurrentPreset()
     {
@@ -400,7 +445,8 @@ sealed class QualityTiers(SettingsMenu menu)
         for (int preset = 0; preset < CustomPreset; preset++)
         {
             if (PresetPairs().All(x => SameSliderPlace(x.Preset, x.Slider, preset))
-                && (faithful || PresetSwitches().All(x => x.Toggle.Get() == SwitchTargetHere(x.Preset, x.Default, preset))))
+                && PresetSwitches().All(x => faithful && !x.Preset.Faithful
+                    || x.Toggle.Get() == SwitchTargetHere(x.Preset, x.Default, preset)))
             {
                 return preset;
             }
@@ -417,33 +463,52 @@ sealed class QualityTiers(SettingsMenu menu)
     {
         var switches = LowOffSwitches.Concat(LowOffToggles).Concat(AllPresetToggles.Select(p => p.Label));
         return PresetSliders.Select(p => p.Label)
-            .Append(WorldFrame.ParticleSliders[0])
-            .Concat(WorldFrame.UpscalerSliders.Take(2))
+            .Concat(LowTierSliders.All.Select(s => s.Label).Where(label => !OutsideTiers.Contains(label)))
             .Concat(WorldFrame.ChoiceSliders)
             .Concat(switches.Select(label => SettingsMenu.SwitchKeyPrefix + label))
             .Distinct();
     }
 
     /// <summary>
-    /// At start, after the saved sliders and switches: applies the saved preset when the settings do not sit at it, so a preset the launcher chose
-    /// (docs/launcher.md "Graphics") takes effect; the launcher saves Custom once it changes a setting the preset sets.
+    /// The quality preset index to apply from <paramref name="config"/>: its saved <see cref="UserConfig.GraphicsPreset"/> when that names a tier
+    /// (not Custom), or <see cref="HighPreset"/> (<see cref="DefaultPreset"/>) when neither a preset nor any graphics setting is saved yet (a fresh
+    /// or reset config, matching the launcher's preset row); -1 otherwise.
     /// </summary>
-    internal void ApplySavedPreset()
+    internal static int SavedPresetIndex(UserConfig config)
     {
-        int preset = Array.IndexOf(PresetNames, menu.Config.GraphicsPreset);
-        if (preset is >= 0 and < CustomPreset && preset != CurrentPreset())
+        int preset = Array.IndexOf(PresetNames, config.GraphicsPreset);
+        if (preset is >= 0 and < CustomPreset) return preset;
+
+        return config.GraphicsPreset is null && config.Graphics.Count == 0 ? HighPreset : -1;
+    }
+
+    /// <summary>
+    /// At start, after the saved sliders and switches: applies the saved preset (or <see cref="HighPreset"/> on a fresh/reset config via
+    /// <see cref="SavedPresetIndex"/>) when the settings do not sit at it, so a preset the launcher chose (docs/launcher.md "Graphics") or the
+    /// default tier takes effect; sliders <paramref name="keepSlider"/> names (command-line overrides) are left untouched.
+    /// </summary>
+    internal void ApplySavedPreset(Func<string, bool>? keepSlider = null)
+    {
+        int preset = SavedPresetIndex(menu.Config);
+        if (preset >= 0 && preset != CurrentPreset())
         {
-            ApplyPreset(preset);
+            ApplyPreset(preset, keepSlider);
             menu.Notice = "";
         }
 
-        // At Low the look switches it holds off stay off, also where the launcher's look turned them on (unless kept on).
+        // The look switches Potato and Low hold off stay off, also where the launcher's look turned them on (unless kept on).
         foreach (var label in menu.LookPresets.LowCut())
         {
             if (menu.Values.Toggles.FirstOrDefault(t => t.Label == label && t.Get()) is { } toggle) toggle.Set(false);
         }
 
         LastTier = CurrentPreset();
+        if (HoldsLookOff(LastTier))
+        {
+            _lowTierSliders.StartAt(LastTier);
+            if (!menu.LookPresets.FaithfulLook) SeedLowOffOutsideLook();
+        }
+
         ApplyReflectionScale(LastTier);
     }
 
@@ -497,8 +562,8 @@ sealed class QualityTiers(SettingsMenu menu)
 
     /// <summary>
     /// The launcher benchmark's tier (<c>--benchmark</c>, docs/bench.md "Launcher benchmark"), at start instead of the saved settings: the Meitou
-    /// look, the tier, its traced switches, then the anti-aliasing: an upscaler (FSR, DLSS) becomes TAA and every tier but Low draws at render
-    /// scale 1 (Low keeps its own anti-aliasing and scale). The indirect light is the tier's, as in the game (a tier without it has no ray queries
+    /// look, the tier, its traced switches, then the anti-aliasing: an upscaler (FSR, DLSS) becomes TAA and every tier from Medium draws at render
+    /// scale 1 (Potato and Low keep their own anti-aliasing and scale). The indirect light is the tier's, as in the game (a tier without it has no ray queries
     /// on the device either, WorldOptions.ApplyBenchmarkTier). Nothing is saved.
     /// </summary>
     internal void ApplyBenchmarkTier(int tier)
@@ -506,7 +571,7 @@ sealed class QualityTiers(SettingsMenu menu)
         menu.LookPresets.ApplyLook(LookPresets.MeitouLook);
         ApplyPreset(tier);
         ApplyTracedSwitches(tier);
-        if (tier != LowPreset) SetBenchmarkAntiAliasing();
+        if (!HoldsLookOff(tier)) SetBenchmarkAntiAliasing();
         menu.Notice = "";
         LastTier = CurrentPreset();
     }
@@ -524,14 +589,7 @@ sealed class QualityTiers(SettingsMenu menu)
     /// </summary>
     internal static float? TableValue(PresetSlider p, int tier)
     {
-        float factor = tier switch
-        {
-            LowPreset => p.Low,
-            MediumPreset => p.Medium,
-            UltraPreset => UltraOf(p),
-            ExtremePreset => p.Extreme ?? p.Ultra,
-            _ => float.NaN,
-        };
+        float factor = FactorOf(p, tier);
         return float.IsNaN(factor) ? p.High : factor;
     }
 
@@ -552,17 +610,21 @@ sealed class QualityTiers(SettingsMenu menu)
     }
 
     /// <summary>
-    /// Once the settings leave Low (a slider moved), the look switches Low held off come back.
+    /// Once the settings leave Potato and Low (a slider moved), the look switches they held off come back.
     /// </summary>
     internal void SyncTier()
     {
         int now = CurrentPreset();
         if (now == LastTier) return;
 
-        bool leftLow = LastTier == LowPreset;
+        bool leftLow = HoldsLookOff(LastTier) && !HoldsLookOff(now);
         LastTier = now;
         ApplyReflectionScale(now);
-        if (leftLow && !menu.LookPresets.FaithfulLook) menu.LookPresets.ApplyLowCut();
+        if (leftLow && !menu.LookPresets.FaithfulLook)
+        {
+            menu.LookPresets.ApplyLowCut();
+            ApplyLowOffOutsideLook(now);
+        }
     }
 
     /// <summary>
@@ -594,14 +656,19 @@ sealed class QualityTiers(SettingsMenu menu)
     /// <summary>
     /// Applies <paramref name="preset"/> (nothing for Custom) with the Low cut following it, and says so in the notice.
     /// </summary>
-    void ApplyPreset(int preset)
+    void ApplyPreset(int preset) => ApplyPreset(preset, null);
+
+    /// <summary>
+    /// Applies <paramref name="preset"/> (nothing for Custom) with the Low cut following it, skipping sliders <paramref name="keepSlider"/> names.
+    /// </summary>
+    void ApplyPreset(int preset, Func<string, bool>? keepSlider)
     {
         if (preset is < 0 or >= CustomPreset) return;
 
         TierOverride = preset;
         try
         {
-            ApplyTier(preset);
+            ApplyTier(preset, keepSlider);
         }
         finally
         {
@@ -609,62 +676,76 @@ sealed class QualityTiers(SettingsMenu menu)
         }
 
         LastTier = CurrentPreset();
-        menu.Notice = preset == LowPreset && menu.LookPresets.LowCut().Any()
-            ? Loc.Tr("Low quality applied: {1} off until you keep them on.", menu.LookPresets.LowCutList())
+        menu.Notice = HoldsLookOff(preset) && menu.LookPresets.LowCut().Any()
+            ? Loc.Tr("{1} quality applied: Meitou's {2} off until you keep them on.", Loc.Tr(PresetNames[preset]), menu.LookPresets.LowCutList())
             : Loc.Tr("{1} quality applied.", Loc.Tr(PresetNames[preset]));
     }
 
     /// <summary>
-    /// Sets a tier's switches (Meitou look), Low's other cuts and render scale, High's render scale and the preset sliders.
+    /// Sets a tier's switches, the sliders only the low tiers set, High's render scale and the preset sliders, leaving sliders <paramref
+    /// name="keepSlider"/> names untouched.
     /// </summary>
-    void ApplyTier(int preset)
+    void ApplyTier(int preset, Func<string, bool>? keepSlider)
     {
-        if (preset == LowPreset && menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.ParticleSliders[0]) is { } particles)
-        {
-            particles.Set(1);   // a quarter of the render size
-        }
-
         // The switches first: they move the distances that sit at their mode's default, and the mode decides the distances' base.
-        if (!menu.LookPresets.FaithfulLook)
-        {
-            foreach (var (p, toggle, start) in PresetSwitches())
-            {
-                if (toggle.Get() != SwitchTargetHere(p, start, preset)) toggle.Set(SwitchTargetHere(p, start, preset));
-            }
-
-            menu.LookPresets.ApplyLowCut();
-            if (preset == LowPreset)
-            {
-                foreach (var label in LowOffToggles)
-                {
-                    if (menu.Values.Toggles.FirstOrDefault(t => t.Label == label && t.Get()) is { } relief) relief.Set(false);
-                }
-            }
-        }
+        if (menu.LookPresets.FaithfulLook) ApplyFaithfulSwitches(preset);
+        else ApplyMeitouSwitches(preset);
 
         ApplyLowOffOutsideLook(preset);
-        if (preset == LowPreset)
-        {
-            // No anti-aliasing at all (not even FXAA) at --low-end's render scale.
-            if (menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.UpscalerSliders[0]) is { } antiAliasing) antiAliasing.Set(0);
-            if (menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.UpscalerSliders[1]) is { } scale)
-                scale.Set(WorldOptions.LowEndRenderScale);
-        }
-
-        if (preset == HighPreset) SetHighRenderScale();
+        _lowTierSliders.Apply(preset, remember: LastTier >= 0, keepSlider);
+        if (preset == HighPreset) SetHighRenderScale(keepSlider);
         ApplyReflectionScale(preset);
-        foreach (var (p, slider) in PresetPairs()) slider.Set(PresetTarget(p, slider, preset));
+        foreach (var (p, slider) in PresetPairs())
+        {
+            if (keepSlider?.Invoke(slider.Label) != true) slider.Set(PresetTarget(p, slider, preset));
+        }
     }
 
     /// <summary>
-    /// The switches outside the look that the Low tier turned off (<see cref="ApplyLowOffOutsideLook"/>), for another tier to turn on again.
+    /// The tier's switches with the Faithful look: only those that save work in both looks (<see cref="PresetToggle.Faithful"/>).
+    /// </summary>
+    internal void ApplyFaithfulSwitches(int preset)
+    {
+        foreach (var (p, toggle, start) in PresetSwitches().Where(x => x.Preset.Faithful)) SetSwitch(p, toggle, start, preset);
+    }
+
+    /// <summary>
+    /// The tier's switches with the Meitou look, and those the low tiers hold off.
+    /// </summary>
+    void ApplyMeitouSwitches(int preset)
+    {
+        foreach (var (p, toggle, start) in PresetSwitches()) SetSwitch(p, toggle, start, preset);
+
+        menu.LookPresets.ApplyLowCut();
+
+        // Again after the Low cut: the traced sun needs the Meitou shadows, which a file saved at Low has off until here (#3491).
+        ApplyTracedSwitches(preset);
+        if (!HoldsLookOff(preset)) return;
+
+        foreach (var label in LowOffToggles)
+        {
+            if (menu.Values.Toggles.FirstOrDefault(t => t.Label == label && t.Get()) is { } relief) relief.Set(false);
+        }
+    }
+
+    /// <summary>
+    /// Sets switch <paramref name="p"/> as tier <paramref name="preset"/> has it on this device.
+    /// </summary>
+    void SetSwitch(PresetToggle p, Toggle toggle, bool start, int preset)
+    {
+        bool on = SwitchTargetHere(p, start, preset);
+        if (toggle.Get() != on) toggle.Set(on);
+    }
+
+    /// <summary>
+    /// The switches outside the look that Potato or Low turned off (<see cref="ApplyLowOffOutsideLook"/>), for another tier to turn on again.
     /// </summary>
     readonly HashSet<string> _lowTurnedOff = [];
 
     /// <summary>
-    /// --low-end's switches outside the look (<see cref="LowOffSwitches"/> that are no look switch: the ground parallax and displacement): Low turns
-    /// them off, another tier turns on again those Low turned off; the look's are <see cref="LookPresets.ApplyLowCut"/>'s. Left off, a later tier
-    /// read back as that tier without them (Observed, M6, Metal, High at a sea view after Low: the parallax off, 2.5 ms less terrain).
+    /// --low-end's switches outside the look (<see cref="LowOffSwitches"/> that are no look switch: the ground displacement): Potato and Low
+    /// turn them off, another tier turns on again those they turned off; the look's are <see cref="LookPresets.ApplyLowCut"/>'s. Left off, a later
+    /// tier read back as that tier without them (Observed, M6, Metal, High at a sea view after Low: the parallax off, 2.5 ms less terrain).
     /// </summary>
     void ApplyLowOffOutsideLook(int preset)
     {
@@ -672,13 +753,27 @@ sealed class QualityTiers(SettingsMenu menu)
         {
             if (!toggle.Remaster || !LowOffSwitches.Contains(toggle.Label) || LookPresets.IsLook(toggle.Label, true)) continue;
 
-            if (preset == LowPreset && toggle.Get())
+            if (HoldsLookOff(preset) && toggle.Get())
             {
                 toggle.Set(false);
                 _lowTurnedOff.Add(toggle.Label);
             }
-            else if (preset != LowPreset && !menu.LookPresets.FaithfulLook && _lowTurnedOff.Remove(toggle.Label) && !toggle.Get())
+            else if (!HoldsLookOff(preset) && !menu.LookPresets.FaithfulLook && _lowTurnedOff.Remove(toggle.Label) && !toggle.Get())
                 toggle.Set(true);
+        }
+    }
+
+    /// <summary>
+    /// Seeds <see cref="_lowTurnedOff"/> when the game starts saved at Potato or Low, so leaving it later restores the switches outside the look whose
+    /// start default is on.
+    /// </summary>
+    void SeedLowOffOutsideLook()
+    {
+        for (int i = 0; i < menu.Values.Toggles.Count; i++)
+        {
+            var toggle = menu.Values.Toggles[i];
+            if (!toggle.Remaster || !LowOffSwitches.Contains(toggle.Label) || LookPresets.IsLook(toggle.Label, true)) continue;
+            if (menu.ToggleDefaults[i] && !toggle.Get()) _lowTurnedOff.Add(toggle.Label);
         }
     }
 
@@ -687,18 +782,21 @@ sealed class QualityTiers(SettingsMenu menu)
     /// </summary>
     void ApplyReflectionScale(int preset) => menu.Values.SetReflectionScale?.Invoke(preset switch
         {
-            LowPreset or MediumPreset => 0.5f,
+            PotatoPreset or LowPreset or MediumPreset => 0.5f,
             HighPreset => 0.75f,
             _ => ReflectionPass.Scale,
         });
 
     /// <summary>
-    /// High's render scale: Quality with an upscaler (TAA, FSR, DLSS), native without one (no plain scaling).
+    /// High's render scale: Quality with an upscaler (TAA, FSR, DLSS), native without one (no plain scaling), unless
+    /// <paramref name="keepSlider"/> keeps it.
     /// </summary>
-    void SetHighRenderScale()
+    void SetHighRenderScale(Func<string, bool>? keepSlider)
     {
         var antiAliasing = menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.UpscalerSliders[0]);
-        if (menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.UpscalerSliders[1]) is not { } scale) return;
+        if (menu.Values.Sliders.FirstOrDefault(s => s.Label == WorldFrame.UpscalerSliders[1]) is not { } scale
+            || keepSlider?.Invoke(scale.Label) == true)
+            return;
 
         bool upscaler = antiAliasing is not null && antiAliasing.Get() >= 3;
         scale.Set(upscaler ? UpscaleOptions.DefaultScale : 1);

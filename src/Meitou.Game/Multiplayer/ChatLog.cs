@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Meitou.Game.Host.Replica;
 using Meitou.Simulation.Dialogue;
+using Meitou.Simulation.Replication.Hub;
 using Meitou.Simulation.Replication.Protocol;
 
 namespace Meitou.Game.Multiplayer;
@@ -31,6 +32,11 @@ sealed record ChatEntry(ChatChannel? Channel, string Sender, string SenderTag, s
     /// Whether the server itself said it (its operator's announcement or its own news), named "Server" and drawn orange.
     /// </summary>
     public bool IsServer { get; init; }
+
+    /// <summary>
+    /// Whether this line was sent by this player's own seat (not the server and matching the seat's name).
+    /// </summary>
+    public bool IsOwn { get; init; }
 
     /// <summary>
     /// Whether the sender shouted the line (prefixed with <c>#</c>): drawn larger, bold and all caps in the Meitou UI.
@@ -67,6 +73,21 @@ sealed record ChatEntry(ChatChannel? Channel, string Sender, string SenderTag, s
     /// Whether one of <see cref="Mentions"/> names this player in another's line (it pings).
     /// </summary>
     public bool NamesMe => Mentions.Any(static m => m.Own);
+
+    /// <summary>
+    /// The server-assigned id of a <see cref="ChatChannel.Custom"/> entry's channel (0 for built-in channels).
+    /// </summary>
+    public ushort CustomChannelId { get; init; }
+
+    /// <summary>
+    /// The display name of a <see cref="ChatChannel.Custom"/> entry's channel (empty for built-in channels).
+    /// </summary>
+    public string CustomChannelName { get; init; } = "";
+
+    /// <summary>
+    /// Identifies the built-in or custom channel of this entry (null for notices).
+    /// </summary>
+    public ChatTopic? Topic => Channel is { } ch ? new ChatTopic(ch, CustomChannelId) : null;
 }
 
 /// <summary>
@@ -82,6 +103,18 @@ sealed class ChatLog(Action<string> announce)
     /// The most lines kept (the scrollback).
     /// </summary>
     const int MaxLines = 200;
+
+    /// <summary>
+    /// What a quick command refused in Clans says: the mode keeps one player's rewind from every clan, so the pair is an admin's there
+    /// (<see cref="HubHost.QuickGate"/>).
+    /// </summary>
+    const string QuickAdminText = "Only the server's admins can quicksave or quickload on a Clans server.";
+
+    /// <summary>
+    /// What a quick command told to be busy says: busy is the minute the pair keeps as much as another save or load being written, and the
+    /// server answers with the one <see cref="HostResult"/> both are (<see cref="HubHost"/>).
+    /// </summary>
+    const string QuickBusyText = "The server allows each quick command once a minute and one save or load at a time; try again in a moment.";
 
     /// <summary>
     /// The lines, the oldest first.
@@ -119,6 +152,17 @@ sealed class ChatLog(Action<string> announce)
     bool _guided;
 
     /// <summary>
+    /// The serial of the last server answer looked at by <see cref="TakeQuickAnswer"/>.
+    /// </summary>
+    int _shownAnswer;
+
+    /// <summary>
+    /// The quick commands this player's chat box sent (<see cref="AskedQuick"/>) whose answer is not looked at yet, one count per kind: the
+    /// server answers save and load kinds for the host window's own requests too, and only the commands typed are ones to speak about.
+    /// </summary>
+    int _askedSave, _askedLoad;
+
+    /// <summary>
     /// The lines, the oldest first.
     /// </summary>
     public IReadOnlyList<ChatEntry> Lines => _lines;
@@ -127,6 +171,16 @@ sealed class ChatLog(Action<string> announce)
     /// Entries appended, including those that displaced an older line at capacity.
     /// </summary>
     internal int Received { get; private set; }
+
+    /// <summary>
+    /// Records that the chat box is sending this player's <c>/quicksave</c> or <c>/quickload</c>, so the server's next answer of that kind is
+    /// this command's to be told about (<see cref="TakeQuickAnswer"/>).
+    /// </summary>
+    internal void AskedQuick(HostRequestKind kind)
+    {
+        if (kind == HostRequestKind.Save) _askedSave++;
+        else _askedLoad++;
+    }
 
     /// <summary>
     /// Once a frame: starts over when <paramref name="connection"/> is to another server (or none), then takes what it delivered.
@@ -145,7 +199,73 @@ sealed class ChatLog(Action<string> announce)
         while (connection is not null && connection.TryTakeChat(out var arrival)) Arrive(arrival, connection);
 
         _presence.Compare(connection, Presence);
+        TakeQuickAnswer(connection);
         GuideOnJoin();
+    }
+
+    /// <summary>
+    /// Tells the player how the server answered their quick command (docs/replication.md "Chat"): a chat command has no window to show the answer
+    /// in, so a save says what it ended as (written, failed, or busy) and a load says when it was busy or there was nothing to load, rather than
+    /// silence being taken for a lost message; a load that ran needs nothing, the world visibly rewinds. Save and load answers come for the host
+    /// window's own requests too, so only the commands this player sent are told about (the counts <see cref="AskedQuick"/> keeps); the save's
+    /// first answer (<see cref="HostResult.Soon"/>) needs nothing, its end will be the one spoken of. Each answer is looked at once.
+    /// </summary>
+    void TakeQuickAnswer(ReplicaConnection? connection)
+    {
+        if (connection?.LastHostReply is not { } reply || reply.Serial == _shownAnswer) return;
+
+        _shownAnswer = reply.Serial;
+        if (reply.Result == HostResult.Soon) return;
+
+        if (reply.Kind == HostRequestKind.Save)
+        {
+            if (_askedSave == 0) return;
+
+            _askedSave--;
+            if (QuickSaveNotice(reply.Result) is { } text) Notice(text);
+        }
+        else if (reply.Kind == HostRequestKind.Load)
+        {
+            if (_askedLoad == 0) return;
+
+            _askedLoad--;
+            if (QuickLoadNotice(reply.Result) is { } text) Notice(text);
+        }
+    }
+
+    /// <summary>
+    /// The notice text for a player's <c>/quicksave</c> answer, or null when nothing should be posted.
+    /// </summary>
+    static string? QuickSaveNotice(HostResult result) => result switch
+    {
+        HostResult.Ok => Loc.Tr("Quicksave successful."),
+        HostResult.Failed => Loc.Tr("The server could not write its quicksave; the log says why."),
+        HostResult.Busy => Loc.Tr(QuickBusyText),
+        HostResult.NotAdmin => Loc.Tr(QuickAdminText),
+        _ => null,
+    };
+
+    /// <summary>
+    /// The notice text for a player's <c>/quickload</c> answer, or null when nothing should be posted.
+    /// </summary>
+    static string? QuickLoadNotice(HostResult result) => result switch
+    {
+        HostResult.Busy => Loc.Tr(QuickBusyText),
+        HostResult.NotAdmin => Loc.Tr(QuickAdminText),
+        HostResult.NoSuchSave => Loc.Tr("The server has no player quicksave yet; type /quicksave first."),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Forgets that this player asked a quick command (of one <see cref="HostRequestKind"/>, or of both when none is named), because the server will
+    /// not answer it: the line was refused as chat or came back as chat text, which is what the server does with a quick command while its rule is
+    /// off (<see cref="HubHost.Commands"/> is never reached). A count left standing would hand the next answer of that kind, the host window's own
+    /// maybe, to the chat to speak about (<see cref="TakeQuickAnswer"/>).
+    /// </summary>
+    void Unask(HostRequestKind? kind)
+    {
+        if (kind is null or HostRequestKind.Save) _askedSave = 0;
+        if (kind is null or HostRequestKind.Load) _askedLoad = 0;
     }
 
     /// <summary>
@@ -175,6 +295,17 @@ sealed class ChatLog(Action<string> announce)
     }
 
     /// <summary>
+    /// Removes active overhead speech bubbles belonging to <paramref name="topic"/> (server announcements are kept).
+    /// </summary>
+    public void PruneTopic(ChatTopic topic) => _speech.RemoveAll(item => !item.Entry.IsServer && item.Entry.Topic == topic);
+
+    /// <summary>
+    /// Removes active overhead speech bubbles whose topic is no longer visible according to <paramref name="isVisible"/> (server announcements stay).
+    /// </summary>
+    public void PruneUnjoined(Func<ChatTopic, bool> isVisible) =>
+        _speech.RemoveAll(item => !item.Entry.IsServer && item.Entry.Topic is { } topic && !isVisible(topic));
+
+    /// <summary>
     /// The name a channel is shown by.
     /// </summary>
     public static string ChannelName(ChatChannel channel) => channel switch
@@ -182,6 +313,7 @@ sealed class ChatLog(Action<string> announce)
         ChatChannel.Local => Loc.Tr("Local"),
         ChatChannel.Faction => Loc.Tr("Faction"),
         ChatChannel.Coalition => Loc.Tr("Coalition"),
+        ChatChannel.Custom => Loc.Tr("Custom"),
         _ => Loc.Tr("Global"),
     };
 
@@ -195,13 +327,31 @@ sealed class ChatLog(Action<string> announce)
     /// non-presence system notices (refusals and local command responses).
     /// </summary>
     public static bool MatchesChannel(ChatEntry entry, ChatChannel? channel) =>
-        channel is null || entry.Channel == channel || (entry.IsNotice && !entry.IsPresence);
+        MatchesTopic(entry, channel is { } ch ? new ChatTopic(ch) : null, null);
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> belongs in <paramref name="view"/> (null: All, filtering out opted-out topics when <paramref name="inAll"/>
+    /// is supplied; server announcements and notices always show in All).
+    /// </summary>
+    public static bool MatchesTopic(ChatEntry entry, ChatTopic? view, Func<ChatTopic, bool>? inAll)
+    {
+        if (view is null)
+            return entry.IsNotice || entry.IsServer || entry.Topic is not { } topic || inAll is null || inAll(topic);
+
+        return entry.Topic == view || (entry.IsNotice && !entry.IsPresence);
+    }
 
     /// <summary>
     /// The lines shown by the <paramref name="channel"/> view, oldest first (all lines for null).
     /// </summary>
     public IReadOnlyList<ChatEntry> LinesFor(ChatChannel? channel) =>
-        channel is null ? _lines : [.. _lines.Where(e => MatchesChannel(e, channel))];
+        LinesFor(channel is { } ch ? new ChatTopic(ch) : null, null);
+
+    /// <summary>
+    /// The lines shown by <paramref name="view"/>, oldest first, filtering opted-out channels out of All using <paramref name="inAll"/>.
+    /// </summary>
+    public IReadOnlyList<ChatEntry> LinesFor(ChatTopic? view, Func<ChatTopic, bool>? inAll = null) =>
+        view is null && inAll is null ? _lines : [.. _lines.Where(e => MatchesTopic(e, view, inAll))];
 
     /// <summary>
     /// Forgets the lines, the ignores, the players seen and the tip told when the server is another than <paramref name="remote"/>'s.
@@ -215,6 +365,8 @@ sealed class ChatLog(Action<string> announce)
         _ignored.Clear();
         _presence.Forget();
         _guided = false;
+        _shownAnswer = 0;
+        _askedSave = _askedLoad = 0;
     }
 
     /// <summary>
@@ -225,33 +377,54 @@ sealed class ChatLog(Action<string> announce)
     {
         if (arrival.Line is not { } line)
         {
+            // the line was refused as chat, so the quick command it may have been never reached the server's quick pair: the counts cannot say which
+            // line this was, so both kinds are dropped, and the worst of it is a notice a carried-out command would have spoken
+            Unask(null);
             Notice(RefusalText(arrival.Refusal));
             return;
         }
 
-        // The server's own line (its operator's announcement) has no tag, which no player's has: it is named here and cannot be ignored.
-        bool server = line.SenderTag.Length == 0;
-        if (!server && _ignored.ContainsKey(line.SenderTag)) return;
+        string? ownName = ChatPings.OwnName(connection);
+        bool own = line.SenderTag.Length > 0 && line.Sender == ownName;
 
-        string sender = server ? Loc.Tr("Server") : line.Sender;
-        bool shout = TryShout(line.Text, out string shouted) && !server;
-        string text = shout ? shouted : line.Text;
-        var mentions = MentionsOf(line, text, server, connection);
-        var entry = new ChatEntry(line.Channel, sender, line.SenderTag, text, Stopwatch.GetTimestamp())
-        {
-            IsAdmin = line.IsAdmin,
-            HasMeitou = line.HasMeitou,
-            IsServer = server,
-            IsShout = shout,
-            Mentions = mentions,
-        };
+        // This player's quick command back as chat means the server keeps its quick pair off.
+        if (own && HubChat.IsQuickCommand(line.Text, out var command)) Unask(command);
+        if (line.SenderTag.Length > 0 && _ignored.ContainsKey(line.SenderTag)) return;
+
+        string[] names = [.. ChatPings.HeldSeats(connection).Select(static s => s.Name)];
+        var entry = Delivered(line, names, ownName, own);
+
         Add(entry);
-        if (arrival.Epoch == _speechEpoch && server && line.IsAnnouncement) announce(text);
+        if (arrival.Epoch == _speechEpoch && entry.IsServer && line.IsAnnouncement) announce(entry.Text);
 
         if (line.Speaker.IsNone || arrival.Epoch != _speechEpoch) return;
 
         _speech.RemoveAll(item => item.Bubble.Speaker == line.Speaker);
-        _speech.Add((new SpeechBubble(line.Speaker, text, Large: shout), entry));
+        _speech.Add((new SpeechBubble(line.Speaker, entry.Text, Large: entry.IsShout), entry));
+    }
+
+    /// <summary>
+    /// Interpret a delivered line for a player or the server dashboard, which has no seat of its own.
+    /// </summary>
+    internal static ChatEntry Delivered(ChatLine line, IReadOnlyCollection<string> names, string? ownName = null, bool own = false)
+    {
+        // Only the server's own announcements have no sender tag.
+        bool server = line.SenderTag.Length == 0;
+        string sender = server ? Loc.Tr("Server") : line.Sender;
+        bool shout = TryShout(line.Text, out string shouted) && !server;
+        string text = shout ? shouted : line.Text;
+        var mentions = MentionsOf(text, ownName, own, names);
+        return new ChatEntry(line.Channel, sender, line.SenderTag, text, Stopwatch.GetTimestamp())
+        {
+            IsAdmin = line.IsAdmin,
+            HasMeitou = line.HasMeitou,
+            IsServer = server,
+            IsOwn = own,
+            IsShout = shout,
+            Mentions = mentions,
+            CustomChannelId = line.CustomChannelId,
+            CustomChannelName = line.CustomChannelName,
+        };
     }
 
     /// <summary>
@@ -275,15 +448,11 @@ sealed class ChatLog(Action<string> announce)
     }
 
     /// <summary>
-    /// The mentions of <paramref name="connection"/>'s held seats in <paramref name="text"/> of <paramref name="line"/>, one of this player's seat
-    /// its own unless the line is this player's (not the <paramref name="server"/>'s line and sent by that name), and the shared places in it, in
-    /// order.
+    /// Mentions of held seats and shared places in display order.
     /// </summary>
-    static IReadOnlyList<ChatMention> MentionsOf(ChatLine line, string text, bool server, ReplicaConnection connection)
+    static IReadOnlyList<ChatMention> MentionsOf(string text, string? ownName, bool ownLine, IReadOnlyCollection<string> names)
     {
-        string? ownName = ChatPings.OwnName(connection);
-        string[] names = [.. ChatPings.HeldSeats(connection).Select(static s => s.Name)];
-        var mentions = ChatPings.FindAll(text, names, ownName, ownLine: !server && line.Sender == ownName);
+        var mentions = ChatPings.FindAll(text, names, ownName, ownLine);
         return [.. mentions.Concat(ChatLocation.FindAll(text)).OrderBy(static m => m.Start)];
     }
 
@@ -296,6 +465,7 @@ sealed class ChatLog(Action<string> announce)
         ChatRefusal.NoSpeaker => Loc.Tr("Select one of your characters to speak in Local chat."),
         ChatRefusal.TooFast => Loc.Tr("You are sending messages too fast."),
         ChatRefusal.NoCoalition => Loc.Tr("Join a coalition to speak in Coalition chat."),
+        ChatRefusal.NotInChannel => Loc.Tr("You are not in that channel."),
         _ => Loc.Tr("The message could not be sent."),
     };
 
@@ -324,12 +494,24 @@ sealed class ChatLog(Action<string> announce)
     public IReadOnlyList<ChatEntry> Recent(ChatChannel? channel = null) => [.. LinesFor(channel).TakeLast(ShownLines)];
 
     /// <summary>
+    /// The newest <see cref="ShownLines"/> lines matching <paramref name="view"/> (null: all active), the oldest first.
+    /// </summary>
+    public IReadOnlyList<ChatEntry> Recent(ChatTopic? view, Func<ChatTopic, bool>? inAll) =>
+        [.. LinesFor(view, inAll).TakeLast(ShownLines)];
+
+    /// <summary>
     /// <see cref="ShownLines"/> lines matching <paramref name="channel"/> (null: all) ending <paramref name="scroll"/> lines before the newest,
     /// the oldest first (the scrollback while typing).
     /// </summary>
-    public IReadOnlyList<ChatEntry> Page(int scroll, ChatChannel? channel = null)
+    public IReadOnlyList<ChatEntry> Page(int scroll, ChatChannel? channel = null) =>
+        Page(scroll, channel is { } ch ? new ChatTopic(ch) : null, null);
+
+    /// <summary>
+    /// <see cref="ShownLines"/> lines matching <paramref name="view"/> ending <paramref name="scroll"/> lines before the newest.
+    /// </summary>
+    public IReadOnlyList<ChatEntry> Page(int scroll, ChatTopic? view, Func<ChatTopic, bool>? inAll)
     {
-        var source = LinesFor(channel);
+        var source = LinesFor(view, inAll);
         int end = Math.Max(0, source.Count - scroll);
         int start = Math.Max(0, end - ShownLines);
         return [.. source.Skip(start).Take(end - start)];

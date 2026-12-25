@@ -16,6 +16,11 @@ namespace Meitou.Game.Multiplayer;
 /// </summary>
 sealed class ServerSessions(GameHost host) : IServerJoin
 {
+    /// <summary>
+    /// The world settings of the server played on.
+    /// </summary>
+    internal ServerWorldSettings WorldSettings { get; } = new(host);
+
     #region Joining
 
     /// <summary>
@@ -75,12 +80,14 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     }
 
     /// <summary>
-    /// Once a frame between ticks: a reconnect's next attempt starts when due; an attempt that ended is taken once no load runs: its server entered, its
-    /// mods offered to fix (<see cref="ModParityPrompt"/>) or its failure kept for the window (a reconnect's tries again or gives up). An attempt is
-    /// given up when another world replaced the one it started over meanwhile (a new game or a save started), since entering would drop that game.
+    /// Once a frame between ticks: the server's world settings; a reconnect's next attempt starts when due; an attempt that ended is taken once no
+    /// load runs: its server entered, its mods offered to fix (<see cref="ModParityPrompt"/>) or its failure kept for the window (a reconnect's tries
+    /// again or gives up). An attempt is given up when another world replaced the one it started over meanwhile (a new game or a save started), since
+    /// entering would drop that game.
     /// </summary>
     internal void Step()
     {
+        WorldSettings.Step();
         if (host.Transitions.ActiveSceneLoad is not null) return;
 
         StepReconnect();
@@ -268,7 +275,7 @@ sealed class ServerSessions(GameHost host) : IServerJoin
         if (target is { } at)
         {
             host.Session.Camera.Place(new Vector2(at.X, at.Z), view.Yaw, view.Pitch, view.Distance, at.Y);
-            session.MarkCameraPlaced();
+            session.MarkCameraPlaced(kept: reconnectFocus is not null);
         }
         else
         {
@@ -342,13 +349,13 @@ sealed class ServerSessions(GameHost host) : IServerJoin
 
     /// <summary>
     /// A link that ended while the game plays (<see cref="GameHost.RunStopping"/>): true when this process goes back to the title (a server joined from
-    /// the title, or a game the Multiplayer window started, <see cref="GameRelaunch.ReturnToTitleVariable"/>), so the run goes on; false when the run
-    /// ends as a <c>--connect</c> run does (exit code 3).
+    /// the title, or a player's start on a server, <see cref="GameRelaunch.ReturnsToTitle"/>), so the run goes on; false when the run ends as a
+    /// <c>--connect</c> run does (exit code 3).
     /// </summary>
     internal bool TakeEndedLink(ReplicaConnection connection)
     {
         if (_leaving || _reconnect is not null) return true;
-        if (!_joined && Environment.GetEnvironmentVariable(GameRelaunch.ReturnToTitleVariable) is not "1") return false;
+        if (!_joined && !GameRelaunch.ReturnsToTitle(host.GameOptions, host.WorldOptions)) return false;
         if (host.Transitions.ActiveSceneLoad is not null) return true;
         if (TryReconnect(connection)) return true;
 
@@ -373,6 +380,7 @@ sealed class ServerSessions(GameHost host) : IServerJoin
         host.Player.HostMenu.Connection = null;
         host.Player.Motd.Forget();
         host.Player.Warning.Forget();
+        host.Player.RulesPrompt.Forget();
         (_leaving, _joined, _played) = (false, false, null);
         SteamSession.Current?.Unshare();
         Swap(session);
@@ -392,7 +400,8 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     static readonly TimeSpan[] RetryWaits = [.. new[] { 1, 2, 4, 8, 15 }.Select(s => TimeSpan.FromSeconds(s))];
 
     /// <summary>
-    /// The server played on, as it was joined: what joining again repeats; null off a server joined in this game.
+    /// The server played on, as it was joined: what joining again repeats; null off a server, and on the one a run started on until its link is lost
+    /// (<see cref="StartedJoin"/>).
     /// </summary>
     PlayedJoin? _played;
 
@@ -417,12 +426,28 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     /// </summary>
     bool TryReconnect(ReplicaConnection connection)
     {
-        if (!connection.Lost || _played is null || _hostedServer is { HasExited: true }) return false;
+        if (!connection.Lost || _hostedServer is { HasExited: true }) return false;
+
+        _played ??= StartedJoin();
+        if (_played is null) return false;
 
         _reconnect = (0, Due(RetryWaits[0]), host.Session.Camera.Current.Target, connection.EndReason);
         Console.WriteLine($"multiplayer  the link was lost ({connection.EndReason}): joining again");
         ShowReconnect();
         return true;
+    }
+
+    /// <summary>
+    /// The join of a run that started on its server (<see cref="ReplicaStart.Connect"/>), from its command line and the host token of its environment;
+    /// null for a run that started elsewhere.
+    /// </summary>
+    PlayedJoin? StartedJoin()
+    {
+        var game = host.GameOptions;
+        if (game.Connect is not { } address || game.PlayerId is not { } playerId) return null;
+
+        var request = game.Join is { } join ? JoinInput.FromInvite(join) : new(Relaunch.JoinOptions(game), address);
+        return new(request, playerId, Environment.GetEnvironmentVariable(ServerHubHost.HostTokenVariable));
     }
 
     /// <summary>
@@ -522,7 +547,7 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     /// <summary>
     /// The friend's join waiting for the title (the game in play is being left for it), and the clock when it was asked; null when none.
     /// </summary>
-    (PlayedJoin Join, long At)? _friendJoin;
+    (JoinRequest Join, long At)? _friendJoin;
 
     /// <summary>
     /// A friend's Join Game or an accepted invite (<see cref="SteamSession.JoinHandler"/>): at the title the join starts in the Multiplayer window; in a
@@ -531,10 +556,9 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     internal void JoinFriend(Meitou.Join.JoinTarget target)
     {
         var request = JoinInput.FromInvite(target);
-        var join = new PlayedJoin(request, host.Player.MultiplayerDialog.PlayerId, null);
         if (CanJoin())
         {
-            StartFriendJoin(join);
+            StartFriendJoin(request);
             return;
         }
 
@@ -542,14 +566,19 @@ sealed class ServerSessions(GameHost host) : IServerJoin
 
         string text = host.Player.HostsServer
             ? Loc.Tr("Leave the game in play to join {1}? The server saves the game and stops, and the other players are disconnected.", request.Display)
+            : host.Player.Viewer.CharactersStayOnLeave
+            ? Loc.Tr("Leave the game in play to join {1}? Your characters are in combat, near enemies or held captive and will stay in the world "
+                + "if you leave now.", request.Display)
+            : host.Player.Viewer.SeatId > 0
+            ? Loc.Tr("Leave the game in play to join {1}?", request.Display)
             : Loc.Tr("Leave the game in play to join {1}? Unsaved progress will be lost.", request.Display);
-        host.Player.Confirm("Join a friend's game", text, () => LeaveFor(join), "Join");
+        host.Player.Confirm("Join a friend's game", text, () => LeaveFor(request), "Join");
     }
 
     /// <summary>
     /// The player's yes: the game in play is left for the title (a server's as Main menu leaves it), where <see cref="StepFriendJoin"/> joins.
     /// </summary>
-    void LeaveFor(PlayedJoin join)
+    void LeaveFor(JoinRequest join)
     {
         _friendJoin = (join, Stopwatch.GetTimestamp());
         if (host.Replica is not null) Leave(notice: null);
@@ -557,10 +586,19 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     }
 
     /// <summary>
-    /// Once the title is back, the friend's join starts; one the title did not come back for in <see cref="FriendJoinWait"/> is dropped.
+    /// Resumes a launch request or an invite at the title. An invite waiting longer than <see cref="FriendJoinWait"/> is dropped.
     /// </summary>
     void StepFriendJoin()
     {
+        if (host.GameOptions.PendingJoin is { } request)
+        {
+            if (!CanJoin() || host.Player.Frontend.PendingConfirmation is not null) return;
+
+            host.GameOptions.PendingJoin = null;
+            StartFriendJoin(request);
+            return;
+        }
+
         if (_friendJoin is not { } pending) return;
         if (Stopwatch.GetElapsedTime(pending.At) > FriendJoinWait)
         {
@@ -575,12 +613,15 @@ sealed class ServerSessions(GameHost host) : IServerJoin
     }
 
     /// <summary>
-    /// Starts the friend's join and shows it in the Multiplayer window.
+    /// Starts an invite or deferred startup join only after the player has chosen a name.
     /// </summary>
-    void StartFriendJoin(PlayedJoin join)
+    void StartFriendJoin(JoinRequest request)
     {
-        Launch(join);
-        host.Player.MultiplayerDialog.ShowJoining(join.Request.Display);
+        var dialog = host.Player.MultiplayerDialog;
+        dialog.WithUsername(() =>
+        {
+            if (Start(request, dialog.PlayerId)) dialog.ShowJoining(request.Display);
+        });
     }
 
     #endregion

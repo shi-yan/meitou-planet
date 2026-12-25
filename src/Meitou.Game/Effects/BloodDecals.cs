@@ -16,7 +16,7 @@ namespace Meitou.Game.Effects;
 /// <summary>
 /// The blood on the ground (docs/game/blood-decals.md): with the game's <c>Blood</c> setting on, the simulation's <see cref="World.BloodMarks"/>
 /// become terrain decals in a <see cref="TerrainDecalStore"/> that ages with game time, drawn by the world frame's <see cref="TerrainDecalRenderer"/>
-/// within <c>Decal Range</c> at <c>Decal Resolution</c> (the install's <c>settings.cfg</c>). Display only: the simulation is not affected.
+/// near the eye at <c>Decal Resolution</c> (the install's <c>settings.cfg</c>). Display only: the simulation is not affected.
 /// </summary>
 sealed partial class BloodDecals(GameHost host)
 {
@@ -102,20 +102,21 @@ sealed partial class BloodDecals(GameHost host)
         host.Gpu.Decals.GroundHeight = (x, z) => host.Gpu.Terrain.HeightAt(x, z);
         host.Gpu.Decals.Surfaces = host.WorldOptions.MeitouBloodSurfaces;
         host.Gpu.Decals.Resolution = (int)AudioSystem.Setting(host.Install, "Decal Resolution", 1024, 512, 2048);
-        host.Gpu.Decals.Range = AudioSystem.Setting(host.Install, "Decal Range", 1000, 0, 5000);
+        // The game never uses its Decal Range (docs/game/blood-decals.md), so a small one must not cut the blood here: it only widens the range.
+        const float least = TerrainDecalRenderer.DefaultRange;
+        host.Gpu.Decals.Range = AudioSystem.Setting(host.Install, "Decal Range", least, least, 5000);
         host.Gpu.DecalStore = DecalStore;
     }
 
     /// <summary>
-    /// Once a frame: luckyren Mode handed to the world, the marks of the ticks since the last frame into the store (bursts thrown), and the decals
-    /// aged and the pieces moved by the game time they took.
+    /// Once a frame: the marks of the ticks since the last frame into the store (bursts thrown), and the decals aged and the pieces moved by the
+    /// game time they took.
     /// </summary>
     internal void UpdateBlood()
     {
         float tick = (float)host.Session.Simulation.TickSeconds;
-        host.Session.Luckyren = host.Config.LuckyrenMode;
         UpdateBlockSparks();
-        if (DecalStore is null && !host.Config.LuckyrenMode && host.Debris.Pieces.Count == 0)
+        if (DecalStore is null && !host.Session.Luckyren && host.Debris.Pieces.Count == 0)
         {
             host.Session.Events.Want(EventStreams.Blood, false);
             host.Gpu.DebrisPieces.Clear();

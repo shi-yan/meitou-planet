@@ -91,7 +91,7 @@ Building state writer/reader (**Verified** by code, no player-built building in 
 | `name` | string | display name; housing replaces it, and vacating resets it to the building's ([town residents](../game/factions-squads-towns.md#town-residents)); a level file's is read only for a building of the player's faction ([name bar](../game/ui-screens.md)) |
 | `residents` handle, `residents template` | handle, string | the platoon whose home it is and that platoon's SQUAD_TEMPLATE ([which](../game/factions-squads-towns.md#whose-template-a-home-carries)); null / empty with no residents. The reader `FUN_140552b70` drops a non-empty `residents template` (level data's is never used) |
 | `floornum` | int | floor |
-| `destroyed` | bool | +0x1a1 |
+| `destroyed` | bool | +0x1a1; a level file's is read only for a building of the player's faction ([ruins](../game/buildings-production.md#ruined-by-residents)) |
 | `town` | handle | its town (outpost), only when the building is not inside another one (**Observed** condition) |
 | `flags` | int | bit0 is outside (+0x240), bit1 foliage, bit2 +0x241 ; old saves use bools `is outside` / `foliage` |
 | (a layout object's state) | | An `interiors.level` instance can list several states (a later file adds its own; a container lists its INVENTORY_STATE first). The object is made from the last GAMESTATE_BUILDING (an item slot: the last ITEM_PLACEMENT_GROUP): its `floornum`, and `flags` bit 0 alone, a state with only the old `is outside` giving an inside object (**Verified**, `meitou-tools probe <save> interiors` on one of the owner's games: the saved `floornum` and `flags` of all 14660 generated furniture entries and 5627 groups; reading the first state missed 904 and 232). Meitou `BuildingLayouts.StateOf`. |
@@ -174,7 +174,8 @@ zone file ([player outposts](save.md#player-outposts)); the buildings' `town` ha
 `0-townlist` GAMESTATE_TOWN_INSTANCE_LIST: target TOWN, absolute XYZ, unused zero quaternion,
 GAMESTATE_TOWN state `-S5e`. **Verified**304 targets resolve;224 town states listing zones contain
 their town,80 list none. Keys `zones_count`, `zone_x_<i>`, `zone_y_<i>`, handle `hand*`, string
-`instance`=list entry ID. ROAD keys: `hidden`, `width`46..200, `length`, `weight`, `start`, `end`
+`instance`=list entry ID. The file's trailer lists the container numbers in use, every town's `handC` among them (**Verified**, the three core
+files), so a new town takes a number that is not in it and adds it. ROAD keys: `hidden`, `width`46..200, `length`, `weight`, `start`, `end`
 (junction numbers, [roads](../game/factions-squads-towns.md#off-screen-world)); instances target `-`, absolute positions, rotation w1/y0/z0,
 x0..1. A road's points are its instances by number: the id is the point's number in lowercase hex without padding (`0`..`f`, `10`..), and the
 loader (`FUN_14045e760`, id made by `FUN_1400ac750`) asks for 0, 1, 2.. until an id is missing or the point read has rotation x >= 1, the mark of
@@ -184,6 +185,21 @@ its instances). The files list the ids as text (`1`, `10`..`1f`, `2`), so file o
 size0.1..3590 (**Observed**, likely clearing radius). Furnished interiors use GAMESTATE_BUILDING,
 ITEM_PLACEMENT_GROUP, inventory states and collections, often `<n>-[basedata]-INGAME` IDs;
 `WorldLevelData.Load(includeInteriors:true)` merges them. Item groups: [loose items](../game/factions-squads-towns.md#loose-items-in-buildings); inventory semantics Unknown.
+
+### Level data (`leveldata.level`)
+
+**Verified** (`FUN_14045eb80`, `FUN_14045e760`, `FUN_14045f2d0` and base `Newwworld/leveldata.level`): holds `0-townlist`
+(GAMESTATE_TOWN_INSTANCE_LIST) and GAMESTATE_TOWN states, plus roads and road foliage:
+- `4-roadlist` (INSTANCE_COLLECTION, type 30, name `"0"`): one entry per road (`id` = `target` = ROAD string id, position 0, rotation `1,0,0,0`).
+  An entry with an empty target deletes the road in a later layer (`WorldLevelData.Roads()` skips it). Base `Newwworld` lists all 2109 roads.
+- `ROAD` (type 53 / `0x35`, name `"0"`): bool `hidden`, floats `length`, `width`, `weight`, ints `start`, `end`, and point instances keyed by
+  lowercase hex index (`"0"`, `"1"`, ..., `"a"`, ...), target `"-"`, absolute world position, rotation `w=1, x=fraction, y=0, z=0` (reading stops
+  when a key is missing or `x >= 1`, the last point). New road ids take `<n>-<mod>` without `-INGAME`. The original's saver renumbers junctions
+  `2i`/`2i+1` across all roads while writing only changed roads, causing mismatched junction numbers across layers; Meitou keeps ends sharing a
+  number over `RoadNetwork.JunctionReach` (100) apart as separate junctions.
+- `5-roadfoliage` (INSTANCE_COLLECTION, type 30, name `"0"`): foliage removal discs keyed by lowercase hex slot (`"0"`, `"1"`, ...), target `"-"`,
+  world position, radius stored in the first quaternion component on disk (`w`; `Quaternion.W` in C#; `0` = deleted slot). Base `Newwworld` holds
+  2666 discs (`rebirth` overrides 59 slots).
 
 ### Files
 
@@ -252,7 +268,14 @@ zone's list. **Observed** (a count over the install's base `features.dat` with M
 before them exactly (a First Civ_WreckBit06 in zone 52.31 and a Barge WreckPiece02 in 46.33, each the same record, scale and rotation); of the
 other 1819, 5 lie outside their zone (FloodedForest_Processor04, BlockyCubeCliff01, First Civ_Full-Wreck and 2 naming records the data lacks) and
 11 name records the data lacks, so the game's zone lists hold 1805. Meitou (`MapFeatureFile.Read`) skips a placement at the position of the last
-one it read in the zone that lies in its zone, keeps the 1819, and draws a placement lying outside its zone (engine choice).
+one it read in the zone that lies in its zone, keeps 1818 of the 1819 (one is left out, below), and draws a placement lying outside its zone
+(engine choice). A placement whose position, scale or rotation is not a finite number is left out, so it is neither drawn nor collides, but
+still counts as the last one read for the repeat test (engine choice: a NaN pose places nothing, and its collision's NaN bounds would empty the
+navmesh tile at the lowest X and Z corner of every zone round it, #3236). The game has no such test: it copies the pose as read to the object and
+its scene node (`FUN_14039a820`, `FUN_14039c7e0`), and the collision body's pose is the matrix of the same rotation, with no replacement for a
+broken one (`FUN_140399ac0`, `FUN_1407e5580`; **Verified**), so a NaN rotation gives a NaN pose there too. **Observed** (Meitou's reader over the
+base `features.dat`): one, zone 54.44's `Minetown_Woodbeam01` (`5684-Newwworld.mod`) at 104158, 1056, 57178 with rotation NaN, NaN, NaN, NaN; the
+game's shipped navmesh has floor there and in the nine corner tiles round it.
 
 ## Town membership
 

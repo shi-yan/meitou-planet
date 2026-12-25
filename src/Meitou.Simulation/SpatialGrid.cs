@@ -27,17 +27,21 @@ public sealed class SpatialGrid
     /// </summary>
     readonly SurfaceIndex<int>? _surface;
     /// <summary>
-    /// The (cell, slot) pairs of the living characters, sorted: the sort's scratch, copied out into the columns below.
-    /// </summary>
-    (long Cell, int Slot)[] _entries = [];
-    /// <summary>
     /// Each entry's packed cell (<see cref="Pack"/>), ascending.
     /// </summary>
     long[] _cells = [];
     /// <summary>
-    /// Each entry's slot.
+    /// Each entry's slot, ascending within each cell.
     /// </summary>
     int[] _slots = [];
+    /// <summary>
+    /// Scratch buffer for stable LSD radix sort keys in <see cref="SortByCellAndSlot"/>.
+    /// </summary>
+    long[] _cellsTmp = [];
+    /// <summary>
+    /// Scratch buffer for stable LSD radix sort slots in <see cref="SortByCellAndSlot"/>.
+    /// </summary>
+    int[] _slotsTmp = [];
     /// <summary>
     /// Each entry's X in the last tick.
     /// </summary>
@@ -97,10 +101,44 @@ public sealed class SpatialGrid
         var alive = table.PreviousAlive;
         Reserve(alive.Length);
         Collect(alive, table.PreviousX, table.PreviousZ);
+        SortByCellAndSlot(slotsAscending: true);
+        FillPositions(table.PreviousX, table.PreviousZ);
+    }
 
-        // (cell, slot) pairs are unique, so the sort is total and its result does not depend on the algorithm.
-        Array.Sort(_entries, 0, _count);
-        FillColumns(table.PreviousX, table.PreviousZ);
+    /// <summary>
+    /// Sorts all living characters in <see cref="CharacterTable.Next"/> into their cells for post-movement slow-world neighbour queries.
+    /// </summary>
+    internal void BuildNext(CharacterTable table) => BuildLiving(table.Next);
+
+    /// <summary>
+    /// Sorts the living characters of <see cref="CharacterTable.Previous"/> into their cells between ticks, when the columns of
+    /// <see cref="Build"/> are not kept equal to it.
+    /// </summary>
+    internal void BuildPrevious(CharacterTable table) => BuildLiving(table.Previous);
+
+    /// <summary>
+    /// Sorts the living characters among <paramref name="rows"/> into their cells.
+    /// </summary>
+    void BuildLiving(ReadOnlySpan<CharacterHot> rows)
+    {
+        Reserve(rows.Length);
+        _count = 0;
+        for (int slot = 0; slot < rows.Length; slot++)
+        {
+            if (!rows[slot].Alive) continue;
+
+            var at = rows[slot].Position;
+            _cells[_count] = CellOf(at.X, at.Z);
+            _slots[_count] = slot;
+            _count++;
+        }
+
+        SortByCellAndSlot(slotsAscending: true);
+        for (int k = 0; k < _count; k++)
+        {
+            var at = rows[_slots[k]].Position;
+            (_x[k], _z[k]) = (at.X, at.Z);
+        }
     }
 
     /// <summary>
@@ -110,19 +148,24 @@ public sealed class SpatialGrid
     {
         Reserve(slots.Count);
         _count = slots.Count;
+        var next = table.Next;
+        bool ascending = true;
+        int prevSlot = -1;
         for (int k = 0; k < _count; k++)
         {
             int slot = slots[k];
-            var at = table.Next[slot].Position;
-            _entries[k] = (CellOf(at.X, at.Z), slot);
+            if (slot <= prevSlot) ascending = false;
+            prevSlot = slot;
+            var at = next[slot].Position;
+            _cells[k] = CellOf(at.X, at.Z);
+            _slots[k] = slot;
         }
 
-        Array.Sort(_entries, 0, _count);
+        SortByCellAndSlot(ascending);
         for (int k = 0; k < _count; k++)
         {
-            var (cell, slot) = _entries[k];
-            var at = table.Next[slot].Position;
-            (_cells[k], _slots[k], _x[k], _z[k]) = (cell, slot, at.X, at.Z);
+            var at = next[_slots[k]].Position;
+            (_x[k], _z[k]) = (at.X, at.Z);
         }
     }
 
@@ -154,12 +197,13 @@ public sealed class SpatialGrid
     /// </summary>
     void Reserve(int slots)
     {
-        if (_entries.Length >= slots) return;
+        if (_cells.Length >= slots) return;
 
-        int size = Math.Max(slots, _entries.Length * 2);
-        _entries = new (long, int)[size];
+        int size = Math.Max(slots, _cells.Length * 2);
         _cells = new long[size];
         _slots = new int[size];
+        _cellsTmp = new long[size];
+        _slotsTmp = new int[size];
         _x = new float[size];
         _z = new float[size];
     }
@@ -178,21 +222,110 @@ public sealed class SpatialGrid
             for (ulong bits = ColumnBits.NonZero(word); bits != 0; bits &= bits - 1)
             {
                 int slot = at + BitOperations.TrailingZeroCount(bits);
-                _entries[_count++] = (CellOf(x[slot], z[slot]), slot);
+                _cells[_count] = CellOf(x[slot], z[slot]);
+                _slots[_count] = slot;
+                _count++;
             }
         }
     }
 
     /// <summary>
-    /// Copies the sorted pairs into the columns, with each slot's position.
+    /// Sorts <see cref="_cells"/> and <see cref="_slots"/> by cell ascending, then slot ascending within each equal-cell run. Uses a branchless O(N)
+    /// stable LSD radix sort over varying key bytes when <paramref name="slotsAscending"/> holds (preserving ascending slot order inside equal cells
+    /// without a second sort pass), and falls back to Introsort for tiny or unsorted inputs.
     /// </summary>
-    void FillColumns(ReadOnlySpan<float> x, ReadOnlySpan<float> z)
+    void SortByCellAndSlot(bool slotsAscending)
+    {
+        if (_count <= 1) return;
+
+        if (slotsAscending && _count >= 64)
+        {
+            RadixSortByCell();
+            return;
+        }
+
+        Array.Sort(_cells, _slots, 0, _count);
+
+        // Introsort is not stable for equal cells: sort each equal-cell run by slot ascending.
+        int start = 0;
+        while (start < _count)
+        {
+            long cell = _cells[start];
+            int end = start + 1;
+            while (end < _count && _cells[end] == cell) end++;
+
+            if (end - start > 1) Array.Sort(_slots, start, end - start);
+            start = end;
+        }
+    }
+
+    /// <summary>
+    /// Stable LSD 8-bit radix sort on signed <see cref="_cells"/> keys, skipping bytes that do not vary across the current entries.
+    /// </summary>
+    void RadixSortByCell()
+    {
+        int n = _count;
+        var srcCells = _cells;
+        var srcSlots = _slots;
+        var dstCells = _cellsTmp;
+        var dstSlots = _slotsTmp;
+
+        ulong first = (ulong)srcCells[0] ^ 0x8000_0000_0000_0000UL;
+        ulong diff = 0;
+        for (int i = 1; i < n; i++) diff |= ((ulong)srcCells[i] ^ 0x8000_0000_0000_0000UL) ^ first;
+        if (diff == 0) return;
+
+        Span<int> counts = stackalloc int[256];
+        for (int shift = 0; shift < 64; shift += 8)
+        {
+            if (((diff >> shift) & 0xFF) == 0) continue;
+
+            counts.Clear();
+            bool topByte = shift == 56;
+            for (int i = 0; i < n; i++)
+            {
+                int b = (int)((ulong)srcCells[i] >> shift) & 0xFF;
+                if (topByte) b ^= 0x80;
+                counts[b]++;
+            }
+
+            int sum = 0;
+            for (int b = 0; b < 256; b++)
+            {
+                int c = counts[b];
+                counts[b] = sum;
+                sum += c;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                long cell = srcCells[i];
+                int b = (int)((ulong)cell >> shift) & 0xFF;
+                if (topByte) b ^= 0x80;
+                int at = counts[b]++;
+                dstCells[at] = cell;
+                dstSlots[at] = srcSlots[i];
+            }
+
+            (srcCells, dstCells) = (dstCells, srcCells);
+            (srcSlots, dstSlots) = (dstSlots, srcSlots);
+        }
+
+        if (!ReferenceEquals(srcCells, _cells))
+        {
+            (_cells, _cellsTmp) = (srcCells, dstCells);
+            (_slots, _slotsTmp) = (srcSlots, dstSlots);
+        }
+    }
+
+    /// <summary>
+    /// Fills the position columns from the sorted slots.
+    /// </summary>
+    void FillPositions(ReadOnlySpan<float> x, ReadOnlySpan<float> z)
     {
         for (int k = 0; k < _count; k++)
         {
-            var (cell, slot) = _entries[k];
-            _cells[k] = cell;
-            _slots[k] = slot;
+            int slot = _slots[k];
             _x[k] = x[slot];
             _z[k] = z[slot];
         }
@@ -266,6 +399,22 @@ public sealed class SpatialGrid
     }
 
     /// <summary>
+    /// Like <see cref="QueryWithin{TState}"/>, stopping as soon as <paramref name="visit"/> returns false.
+    /// </summary>
+    internal void QueryWithinWhile<TState>(float x, float z, float radius, ref TState state, QueryWhileVisitor<TState> visit)
+    {
+        var cells = Range(x, z, radius);
+        var disc = new Disc(x, z, radius * radius);
+
+        for (int cx = cells.X0; cx <= cells.X1; cx++)
+        {
+            var (first, second) = Runs(cx, cells);
+            if (!VisitWithinWhile(first, disc, ref state, visit)) return;
+            if (!VisitWithinWhile(second, disc, ref state, visit)) return;
+        }
+    }
+
+    /// <summary>
     /// Visits one found slot with the caller's state.
     /// </summary>
     public delegate void QueryVisitor<TState>(int slot, ref TState state);
@@ -293,6 +442,11 @@ public sealed class SpatialGrid
         var offset = new Vector2(x - origin.Position.X, z - origin.Position.Z);
         QuerySurface(origin.Surface, radius + offset.Length(), ref state, visit);
     }
+
+    /// <summary>
+    /// Visits one found slot with the caller's state; return false to stop scanning further entries.
+    /// </summary>
+    internal delegate bool QueryWhileVisitor<TState>(int slot, ref TState state);
 
     /// <summary>
     /// The entries from <see cref="From"/> up to <see cref="To"/> (excluded).
@@ -358,6 +512,23 @@ public sealed class SpatialGrid
             for (ulong hits = Within(at, count, disc); hits != 0; hits &= hits - 1)
                 visit(_slots[at + BitOperations.TrailingZeroCount(hits)], ref state);
         }
+    }
+
+    /// <summary>
+    /// Visits the entries of <paramref name="run"/> that are not beyond <paramref name="disc"/>, in order, stopping as soon as
+    /// <paramref name="visit"/> returns false.
+    /// </summary>
+    bool VisitWithinWhile<TState>(Run run, Disc disc, ref TState state, QueryWhileVisitor<TState> visit)
+    {
+        for (int at = run.From; at < run.To; at += ColumnBits.Word)
+        {
+            int count = Math.Min(ColumnBits.Word, run.To - at);
+
+            for (ulong hits = Within(at, count, disc); hits != 0; hits &= hits - 1)
+                if (!visit(_slots[at + BitOperations.TrailingZeroCount(hits)], ref state)) return false;
+        }
+
+        return true;
     }
 
     /// <summary>

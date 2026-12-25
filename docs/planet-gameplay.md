@@ -39,8 +39,8 @@ The flat terrain case checks both directions and the separation of the two crew 
 
 ## Offscreen filming
 
-Run `tools/planet-record.sh artifacts/take-01` with a new [control directory](agent-playtest.md#4-the-control-channel)
-and the mixed wildlife assets. It starts paused with the squad selected. Use `hud hide`, `camera focus c:0.0`
+Run `tools/planet-record.sh artifacts/take-01` with a new capture directory
+and the mixed wildlife assets. Find the [control port](agent-playtest.md#4-the-control-channel) in its `game.log`. It starts paused with the squad selected. Use `hud hide`, `camera focus c:0.0`
 and the flight commands above. Let streaming settle before the first screenshot. At 30 fps pair each
 `step 1` with a `screenshot` and wait for the saved frame before issuing the next pair. Use `quit` to close.
 

@@ -154,6 +154,8 @@ Sources: the configured Kenshi install's `data/gui/`, the existing
     text uses the `Kenshi_StandardFont_Medium` resource's file, so a locale's font.
   Pre-built glyphs: the `Codes` ranges up to 1024 code points (Faithful), else ASCII and
   Latin-1; the rest on demand. Lines wrap at spaces and between CJK characters.
+  A box a player types in keeps every space (`DebugOverlay.WrapEditLines`): those after a word end its line, past the box if they must, and a
+  word longer than the box is cut where it is full.
   macOS key symbols: shortcuts are written there with the keyboard's own symbols (`Binding.DisplayName`: ⌃ Control, ⌥ Option, ⇧ Shift
   in Apple's order with nothing between, "⌃⇧P"; the modifier keys themselves "Left Control", "Left Option"; the config form
   `Binding.ToString` and every other system keep "Ctrl+Shift+P"). The four symbols U+2303, U+2325, U+21E7 and U+2318 are asked of a
@@ -340,8 +342,9 @@ change that gave every Widget a `Client` (its `Widget::initialiseOverride` is em
   the vertical bar shows only when the text is taller than the client (and `VisibleVScroll` is not false); hidden, its thickness goes to the client, so text
   wraps up to 6 px inside the frame (a Hive Prince's description); shown, its thickness comes off the template's client, so the text keeps 14 px clear of it (a
   skeleton's, 1440 p). Meitou measures the wrapped text with
-  the painter (`UiBindings.TextHeight`) and scrolls it by the bar (`TextScroll`; page 16, wheel 50 px at the template scale, as the ScrollView's).
-  Multi-line EditBox scroll bars are not done. An EditBox's `TextAlign` aligns its client's text (MyGUI `EditBox::setTextAlign`), as its `WordWrap`. A template part's `position_real` becomes pixels once, at the template's own size (`Kenshi_ListBoxEmpty`'s client sits 19 x 18 px in). A ListBox's lines are its `SkinLine` template's skin and font; the selected line is that skin's checked state (`Kenshi_ListBoxItemSkin`: lighter text, no bar). A second click on a line within 0.5 s accepts it (`eventListSelectAccept`). A checked button's caption takes the skin's `*_checked` text colour.
+  the painter (`UiBindings.TextHeight`) and scrolls it by the bar (`TextScroll`; page 16, wheel 50 px at the template scale, as the ScrollView's);
+  both painters (`UiPainter`, `MeitouControlPainter`) draw it so and cut the lines to the client.
+  A focused box scrolls to its caret when its text or caret changes (`FollowCaret`) and stays where its bar or the wheel puts it until then. An EditBox's `TextAlign` aligns its client's text (MyGUI `EditBox::setTextAlign`), as its `WordWrap`. A template part's `position_real` becomes pixels once, at the template's own size (`Kenshi_ListBoxEmpty`'s client sits 19 x 18 px in). A ListBox's lines are its `SkinLine` template's skin and font; the selected line is that skin's checked state (`Kenshi_ListBoxItemSkin`: lighter text, no bar). A second click on a line within 0.5 s accepts it (`eventListSelectAccept`). A checked button's caption takes the skin's `*_checked` text colour.
 - **Slider** (Observed): no installed layout uses `Kenshi_Slider`, `Kenshi_ListSlider` or `Kenshi_MultiSlider(Small)`; they are supported as templates. `Kenshi_Slider`'s bar has `Range` 100 and no
   `MoveToClick` (so a track press pages by one), giving positions 0 to 99 although its example caption reads 100. Text of template parts is set with `Text["<owner>.NumberText"]`
   (also `ElementText`, `ElementValueText`). `Kenshi_ListSlider`'s Start / End arrows raise `step` (`Text`: start / end, `Value`: -1 / +1). The character editor's own slider tracks keep the old

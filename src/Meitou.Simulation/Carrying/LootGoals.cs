@@ -99,8 +99,8 @@ internal sealed class LootGoals : IRoundLook<LootGoals.LootLook>
         Sweep(world, carry, every, round, ref scratch);
         if (round) RunRound(world, carry, scratch);
 
-        Prune(world.Characters, _bodies);
-        Prune(world.Characters, _weapons);
+        GoalPicks.Prune(world.Characters, _bodies, static p => p.Id);
+        GoalPicks.Prune(world.Characters, _weapons, static p => p.Id);
     }
 
     /// <summary>
@@ -177,8 +177,12 @@ internal sealed class LootGoals : IRoundLook<LootGoals.LootLook>
     /// </summary>
     void Prepare(World world, CarrySystem carry, int slot, CharacterCold cold, ref LookScratch scratch)
     {
-        if (WeighsLoot(world, slot)) BodySets(world, carry, ref scratch);
-        if (WeaponFinder(world, slot, cold) is not null) WeaponSets(world, carry, ref scratch);
+        if ((scratch.Goals is null || scratch.Bodies is null) && WeighsLoot(world, slot)) BodySets(world, carry, ref scratch);
+        if ((scratch.Looted is null || scratch.Claimed is null || (scratch.Sweep && (scratch.Weapons is null || scratch.Bodies is null)))
+            && WeaponFinder(world, slot, cold) is not null)
+        {
+            WeaponSets(world, carry, ref scratch);
+        }
     }
 
     /// <summary>
@@ -270,20 +274,6 @@ internal sealed class LootGoals : IRoundLook<LootGoals.LootLook>
     }
 
     /// <summary>
-    /// Drops the picks of slots that no longer hold the character that looked.
-    /// </summary>
-    static void Prune(CharacterTable table, SortedDictionary<int, Pick> picks)
-    {
-        List<int>? stale = null;
-        foreach (var (slot, pick) in picks)
-        {
-            if (!table.TryResolveNext(pick.Id, out int at) || at != slot) (stale ??= []).Add(slot);
-        }
-
-        if (stale is not null) foreach (int slot in stale) picks.Remove(slot);
-    }
-
-    /// <summary>
     /// The pick of the asker in <paramref name="picks"/>; null for none or another character's.
     /// </summary>
     static Pick? PickOf(SortedDictionary<int, Pick> picks, in DutyAsk ask) =>
@@ -296,7 +286,7 @@ internal sealed class LootGoals : IRoundLook<LootGoals.LootLook>
     /// <summary>
     /// A server's look (docs/simulation.md "Look rounds").
     /// </summary>
-    readonly LookRound<LootLook> _round = new();
+    readonly LookRound<LootLook> _round = new(slotsPerJob: 2);
 
     /// <summary>
     /// The sets the running round's proposals read, collected on the tick thread before them (<see cref="Prepare"/>).

@@ -1,7 +1,7 @@
+using System.Numerics;
 using Meitou.Data;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.Save;
-using Meitou.Data.World;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Population;
@@ -102,6 +102,16 @@ public sealed class InnRentals
     readonly Dictionary<string, Lease> _leases = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Scratch buffer reused by <see cref="Step"/> so stepping active leases allocates nothing.
+    /// </summary>
+    readonly List<KeyValuePair<string, Lease>> _leaseScratch = [];
+
+    /// <summary>
+    /// Scratch key buffer reused by <see cref="PruneLinks"/> and <see cref="PruneRates"/>.
+    /// </summary>
+    readonly List<string> _removeScratch = [];
+
+    /// <summary>
     /// One active inn lease: unit name, landlord and tenant (index and faction string id), daily rent, next due hour, overdue warning flag, and
     /// notice expiry hour (-1 for none).
     /// </summary>
@@ -114,6 +124,11 @@ public sealed class InnRentals
     public bool AnyActive => _leases.Count > 0;
 
     /// <summary>
+    /// Changes to the tenant a site resolves to, including linked chests. Payment and notice changes keep the same tenant.
+    /// </summary>
+    internal long TenantRevision { get; private set; }
+
+    /// <summary>
     /// The primary rentable site id for <paramref name="site"/>: its linked bed when it is a linked chest, else <paramref name="site"/>.
     /// </summary>
     public string PrimaryOf(string site) => _links.TryGetValue(site, out var bed) ? bed : site;
@@ -121,7 +136,7 @@ public sealed class InnRentals
     /// <summary>
     /// The active tenant faction index of <paramref name="site"/> (or its linked bed); -1 when not leased.
     /// </summary>
-    public int TenantOfSite(string site) => _leases.TryGetValue(PrimaryOf(site), out var lease) ? lease.Tenant : -1;
+    public int TenantOfSite(string site) => _leases.Count > 0 && _leases.TryGetValue(PrimaryOf(site), out var lease) ? lease.Tenant : -1;
 
     /// <summary>
     /// Whether <paramref name="site"/> is actively leased to another faction than <paramref name="faction"/> (blocking both strangers and the
@@ -265,12 +280,7 @@ public sealed class InnRentals
     /// <summary>
     /// The normalized building key of the host building <paramref name="site"/> stands in, or null when <paramref name="site"/> stands outdoors.
     /// </summary>
-    internal static string? HostBuildingOf(World world, BuildSite site)
-    {
-        if (site.Parent is not { Length: > 0 } parent) return null;
-
-        return parent.Contains(':') || world.Buildings.Find(parent) is not null ? parent : BuildingKey.Of(site.Zone, parent);
-    }
+    internal static string? HostBuildingOf(World world, BuildSite site) => TownLookup.ParentKeyOf(world, site);
 
     /// <summary>
     /// Whether <paramref name="site"/> is a completed, standing player-built bed (regular or skeleton repair bed).
@@ -355,7 +365,7 @@ public sealed class InnRentals
 
         if (string.IsNullOrEmpty(command.Bed))
         {
-            _links.Remove(chest.Id);
+            if (_links.Remove(chest.Id)) TenantRevision++;
             return;
         }
 
@@ -374,6 +384,7 @@ public sealed class InnRentals
 
         _rates.Remove(chest.Id);
         _links[chest.Id] = bed.Id;
+        TenantRevision++;
     }
 
     /// <summary>
@@ -397,10 +408,15 @@ public sealed class InnRentals
 
         tenant.Money -= rent;
         landlord.Money += rent;
+        if (rent > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                Trading.EconomySource.InnRental, rent, tenant.Index, landlord.Index));
         string name = UnitName(data.Db, site);
+        world.Players.Upkeep.Ledger.Transfer(world, tenant.Index, landlord.Index, name, rent, PropertyTransactionKind.Rent);
         var lease = new Lease(name, landlord.Index, HouseReclaims.IdOf(data, landlord.Index), tenant.Index, HouseReclaims.IdOf(data, tenant.Index),
             rent, world.GameHours + PeriodHours, false, -1);
         _leases[primary] = lease;
+        TenantRevision++;
         EvictSleeper(world, primary, tenant.Index);
         CloseOtherContainers(world, primary, tenant.Index);
         Tell(world, lease, Loc.Tr("{1} rented for c.{2,num} a day.", name, rent));
@@ -447,7 +463,9 @@ public sealed class InnRentals
 
         foreach (var (chest, _) in _links.ToList())
         {
-            if (world.Buildings.Find(chest) is not { } found || found.Owner == faction) _links.Remove(chest);
+            if (world.Buildings.Find(chest) is { } found && found.Owner != faction) continue;
+
+            if (_links.Remove(chest)) TenantRevision++;
         }
     }
 
@@ -462,7 +480,15 @@ public sealed class InnRentals
     {
         if (_leases.Count > 0)
         {
-            foreach (var (primary, lease) in _leases.ToList()) StepLease(world, data, primary, lease);
+            _leaseScratch.Clear();
+            _leaseScratch.AddRange(_leases);
+            for (int i = 0; i < _leaseScratch.Count; i++)
+            {
+                var entry = _leaseScratch[i];
+                StepLease(world, data, entry.Key, entry.Value);
+            }
+
+            _leaseScratch.Clear();
         }
 
         if (_links.Count > 0) PruneLinks(world, data);
@@ -513,6 +539,13 @@ public sealed class InnRentals
         {
             tenant.Money -= lease.Rent;
             landlord.Money += lease.Rent;
+
+            FactionMessages.RentPaid(world, tenant, landlord, lease.Rent);
+            world.Players.Upkeep.Ledger.Transfer(world, tenant.Index, landlord.Index, lease.Name, lease.Rent, PropertyTransactionKind.Rent);
+
+            if (lease.Rent > 0)
+                world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                    Trading.EconomySource.InnRental, lease.Rent, tenant.Index, landlord.Index));
             _leases[primary] = lease with { Due = lease.Due + PeriodHours, Warned = false };
             return;
         }
@@ -536,6 +569,7 @@ public sealed class InnRentals
     void EndLease(World world, string primary, Lease lease, bool refund, string text)
     {
         _leases.Remove(primary);
+        TenantRevision++;
         if (refund) Refund(world, lease);
         EvictSleeper(world, primary, lease.Landlord);
         CloseOtherContainers(world, primary, lease.Landlord);
@@ -547,15 +581,20 @@ public sealed class InnRentals
     /// </summary>
     void PruneLinks(World world, PopulationData data)
     {
-        foreach (var (chestId, bedId) in _links.ToList())
+        _removeScratch.Clear();
+        foreach (var (chestId, bedId) in _links)
         {
             if (world.Buildings.Find(chestId) is not { } chest || world.Buildings.Find(bedId) is not { } bed
                 || !IsChestSite(data.Db, chest) || !IsBedSite(data.Db, bed)
                 || chest.Owner != bed.Owner || !SamePlacement(world, chest, bed))
             {
-                _links.Remove(chestId);
+                _removeScratch.Add(chestId);
             }
         }
+
+        if (_removeScratch.Count > 0) TenantRevision++;
+        for (int i = 0; i < _removeScratch.Count; i++) _links.Remove(_removeScratch[i]);
+        _removeScratch.Clear();
     }
 
     /// <summary>
@@ -563,14 +602,18 @@ public sealed class InnRentals
     /// </summary>
     void PruneRates(World world, PopulationData data)
     {
-        foreach (var siteId in _rates.Keys.ToList())
+        _removeScratch.Clear();
+        foreach (var siteId in _rates.Keys)
         {
             if (world.Buildings.Find(siteId) is not { } site || (!IsBedSite(data.Db, site) && !IsChestSite(data.Db, site))
                 || _links.ContainsKey(siteId))
             {
-                _rates.Remove(siteId);
+                _removeScratch.Add(siteId);
             }
         }
+
+        for (int i = 0; i < _removeScratch.Count; i++) _rates.Remove(_removeScratch[i]);
+        _removeScratch.Clear();
     }
 
     /// <summary>
@@ -584,6 +627,10 @@ public sealed class InnRentals
         long refund = Math.Min((long)(lease.Rent * unused), Math.Max(0, landlord.Money));
         landlord.Money -= refund;
         tenant.Money += refund;
+        world.Players.Upkeep.Ledger.Transfer(world, landlord.Index, tenant.Index, lease.Name, refund, PropertyTransactionKind.Refund);
+        if (refund > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                Trading.EconomySource.InnRental, refund, landlord.Index, tenant.Index));
     }
 
     /// <summary>
@@ -694,6 +741,56 @@ public sealed class InnRentals
     }
 
     /// <summary>
+    /// Summary entry for one inn rental unit (active lease or unleased listing) published in <see cref="WorldSnapshot.FactionProperties"/>.
+    /// </summary>
+    /// <param name="View">The unit's rental view.</param>
+    /// <param name="Position">World position of the bed or chest.</param>
+    /// <param name="Record">BUILDING record id for icon lookup.</param>
+    /// <param name="TownName">Host outpost or nearest static town name.</param>
+    internal readonly record struct InnPropertyInfo(InnRentalView View, Vector3 Position, string Record, string TownName);
+
+    /// <summary>
+    /// Collects all active inn leases involving <paramref name="faction"/> (as landlord or tenant) and unleased listed units owned by
+    /// <paramref name="faction"/>.
+    /// </summary>
+    internal void CollectFor(World world, PopulationData? data, int faction, List<InnPropertyInfo> into)
+    {
+        if (data is null || faction < 0 || (_leases.Count == 0 && _rates.Count == 0)) return;
+
+        foreach (var (primary, lease) in _leases)
+        {
+            if (lease.Tenant != faction && lease.Landlord != faction) continue;
+
+            var site = world.Buildings.Find(primary);
+            int linked = CountLinkedChests(primary);
+            bool isBed = site is not null && IsBedSite(data.Db, site);
+            double endsIn = lease.EndsAt >= 0 ? Math.Max(0, lease.EndsAt - world.GameHours) : -1;
+            var view = new InnRentalView(primary, primary, lease.Name, isBed, IsLinkedChest: false, lease.Landlord, lease.Tenant, lease.Rent,
+                linked, [], lease.Due - world.GameHours, endsIn, world.ReclaimNoticeHours, LinkedBedName: null);
+            var pos = site?.Position ?? Vector3.Zero;
+            string record = site?.Record ?? "";
+            string town = site is not null
+                ? TownLookup.MemberTown(world, site)?.Name ?? HouseMarket.ResolveTownName(data, pos)
+                : "";
+            into.Add(new InnPropertyInfo(view, pos, record, town));
+        }
+
+        foreach (var (primary, rate) in _rates)
+        {
+            if (_leases.ContainsKey(primary) || world.Buildings.Find(primary) is not { } site || site.Owner != faction) continue;
+
+            bool isBed = IsBedSite(data.Db, site);
+            if (!isBed && !IsChestSite(data.Db, site)) continue;
+
+            int linked = CountLinkedChests(primary);
+            var view = new InnRentalView(primary, primary, UnitName(data.Db, site), isBed, IsLinkedChest: false, site.Owner, Tenant: -1, rate,
+                linked, [], HoursToDue: 0, EndsIn: -1, world.ReclaimNoticeHours, LinkedBedName: null);
+            string town = TownLookup.MemberTown(world, site)?.Name ?? HouseMarket.ResolveTownName(data, site.Position);
+            into.Add(new InnPropertyInfo(view, site.Position, site.Record, town));
+        }
+    }
+
+    /// <summary>
     /// Counts how many storage chests are linked to <paramref name="primary"/>.
     /// </summary>
     int CountLinkedChests(string primary)
@@ -786,6 +883,7 @@ public sealed class InnRentals
         }
 
         _links.Clear();
+        TenantRevision++;
         foreach (var link in links)
         {
             if (link.Chest.Length > 0 && link.Bed.Length > 0 && link.Chest != link.Bed) _links[link.Chest] = link.Bed;

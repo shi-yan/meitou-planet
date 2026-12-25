@@ -10,8 +10,8 @@ namespace Meitou.Game.Multiplayer;
 /// The players window in the Meitou UI (docs/meitou-ui.md): the state and actions of <see cref="PlayersWindow"/> drawn on <see cref="KitCanvas"/> as a
 /// <see cref="MeitouServerPlate"/>. On the left the players (a ping coloured by how good it is, a muted mark) over what can be done to the one
 /// selected: Kick for 10 minutes, Mute or Unmute, the host's Allow, a reason with Warn, a ban's length with Ban, and the host's faction recovery; on
-/// the right the bans in force, searched, with Unban, over the warnings (the selected player's, else everyone's). Kick, Warn, Ban, Unban, Allow and
-/// Give ask first. A click anywhere but on the players and what can be done to them leaves the player selected.
+/// the right the bans in force, searched, with Unban, over the warnings (the selected player's, else everyone's). Kick, Warn, Ban, Unban, Allow,
+/// Give and Make owner ask first. A click anywhere but on the players and what can be done to them leaves the player selected.
 /// </summary>
 internal sealed class MeitouPlayersWindow
 {
@@ -40,12 +40,12 @@ internal sealed class MeitouPlayersWindow
         IdDuration = KitMotion.Id(0x8E07u), IdBan = KitMotion.Id(0x8E08u), IdGiveFaction = KitMotion.Id(0x8E09u), IdGive = KitMotion.Id(0x8E0Au),
         IdSearch = KitMotion.Id(0x8E0Bu), IdBans = KitMotion.Id(0x8E0Cu), IdUnban = KitMotion.Id(0x8E0Du), IdMuteVoice = KitMotion.Id(0x8E0Eu),
         IdWarn = KitMotion.Id(0x8E0Fu), IdWarnings = KitMotion.Id(0x8E30u), IdBackdrop = KitMotion.Id(0x8E31u),
-        IdPlayerSearch = KitMotion.Id(0x8E32u), IdPlayerSearchClear = KitMotion.Id(0x8E33u);
+        IdPlayerSearch = KitMotion.Id(0x8E32u), IdPlayerSearchClear = KitMotion.Id(0x8E33u), IdOwner = KitMotion.Id(0x8E34u);
 
     /// <summary>
-    /// The scopes of the player rows, the ban rows and the warning rows.
+    /// The scopes of the player rows, the ban rows, the warning rows and inline voice-mute buttons.
     /// </summary>
-    const uint PlayerRowScope = 0x8E10u, BanRowScope = 0x8E20u, WarningRowScope = 0x8E40u;
+    const uint PlayerRowScope = 0x8E10u, BanRowScope = 0x8E20u, WarningRowScope = 0x8E40u, VoiceMuteRowScope = 0x8E50u;
 
     /// <summary>
     /// The plate, its fades and its footer.
@@ -152,7 +152,7 @@ internal sealed class MeitouPlayersWindow
     static void DrawPlayersColumn(KitCanvas canvas, PlayersWindow window, UiRect r, float s)
     {
         bool recovery = window.IsHost && window.Recovery.Chosen is not null;
-        int rows = recovery ? 4 : 3;
+        int rows = 3 + (recovery ? 1 : 0) + (window.IsHost ? 1 : 0);
         float actionsH = (MeitouServerPlate.LabelHeight * 2f + FieldHeight * rows + RowGap * (rows - 1)) * s;
         DrawPlayers(canvas, window, new UiRect(r.X, r.Y, r.Width, r.Height - actionsH - 12f * s), s);
         DrawActions(canvas, window, new UiRect(r.X, r.Y + r.Height - actionsH, r.Width, actionsH), recovery, s);
@@ -181,31 +181,81 @@ internal sealed class MeitouPlayersWindow
         var selected = selectable ? window.SelectedPlayer : null;
         var (clicked, _) = MeitouDialogWidgets.DrawRowList(canvas, IdPlayers, PlayerRowScope, listR, players.Count, RowHeight * s,
             i => players[i].PlayerId == selected?.PlayerId,
-            (i, rowR, on) => DrawPlayer(canvas, window, players[i], rowR, on, s, window.MayModerate), s);
+            (i, rowR, on) => DrawPlayer(canvas, window, players[i], i, rowR, on, s, window.MayModerate), s);
 
         if (selectable && clicked >= 0) window.SelectPlayer(players[clicked].PlayerId);
     }
 
     /// <summary>
-    /// One player's row.
+    /// One player's row, with an inline voice mute/unmute icon button for remote players on voice-enabled servers.
     /// </summary>
-    static void DrawPlayer(KitCanvas canvas, PlayersWindow window, HostPlayer p, UiRect rowR, bool selected, float s, bool moderate)
+    static void DrawPlayer(KitCanvas canvas, PlayersWindow window, HostPlayer p, int index, UiRect rowR, bool selected, float s, bool moderate)
     {
         bool voiceMuted = window.IsVoiceMuted(p);
+        bool remoteMuted = window.IsRemoteVoiceMuted(p);
+        bool showVoiceButton = window.VoiceServerEnabled && !window.IsOwnSeat(p);
+        float pingW = moderate ? 80f * s : 0f;
+        float btnW = 28f * s, btnGap = 6f * s;
+        float reservedRight = pingW + (showVoiceButton ? btnW + btnGap : 0f);
+        var nameR = reservedRight > 0f ? rowR with { Width = MathF.Max(40f * s, rowR.Width - reservedRight) } : rowR;
+
         if (!moderate)
         {
-            string sub = voiceMuted ? Loc.Tr("{1} · voice muted", p.Faction) : p.Faction;
-            MeitouDialogWidgets.DrawTwoLineRow(canvas, PlayersWindow.PublicName(p), sub, rowR, selected, s, !p.Connected);
-            return;
+            string sub = voiceMuted
+                ? Loc.Tr("{1} · voice muted", p.Faction)
+                : remoteMuted ? Loc.Tr("{1} · mic muted", p.Faction) : p.Faction;
+            MeitouDialogWidgets.DrawTwoLineRow(canvas, PlayersWindow.PublicName(p), sub, nameR, selected, s, !p.Connected);
+        }
+        else
+        {
+            string faction = p.Muted
+                ? Loc.Tr("{1} · muted", p.Faction)
+                : voiceMuted ? Loc.Tr("{1} · voice muted", p.Faction)
+                : remoteMuted ? Loc.Tr("{1} · mic muted", p.Faction)
+                : p.Faction;
+            MeitouDialogWidgets.DrawTwoLineRow(canvas, PlayersWindow.ShownName(p), faction, nameR, selected, s, !p.Connected);
+
+            var pingR = new UiRect(rowR.X + rowR.Width - pingW, rowR.Y, pingW, rowR.Height);
+            canvas.DrawCenteredText(PlayersWindow.PingText(p), pingR, 11.5f * s, PingColour(canvas, p));
         }
 
-        float pingW = 80f * s;
-        string faction = p.Muted ? Loc.Tr("{1} · muted", p.Faction) : voiceMuted ? Loc.Tr("{1} · voice muted", p.Faction) : p.Faction;
-        var nameR = rowR with { Width = rowR.Width - pingW };
-        MeitouDialogWidgets.DrawTwoLineRow(canvas, PlayersWindow.ShownName(p), faction, nameR, selected, s, !p.Connected);
+        if (!showVoiceButton) return;
 
-        var pingR = new UiRect(rowR.X + rowR.Width - pingW, rowR.Y, pingW, rowR.Height);
-        canvas.DrawCenteredText(PlayersWindow.PingText(p), pingR, 11.5f * s, PingColour(canvas, p));
+        float btnH = 24f * s;
+        var btnR = new UiRect(rowR.X + rowR.Width - pingW - btnW - (moderate ? 0f : 6f * s), rowR.Y + (rowR.Height - btnH) * 0.5f, btnW, btnH);
+        DrawRowVoiceButton(canvas, window, p, index, btnR, voiceMuted, remoteMuted, s);
+    }
+
+    /// <summary>
+    /// Draws a compact inline speaker toggle button on a player row to locally mute or unmute that player in one click.
+    /// </summary>
+    static void DrawRowVoiceButton(KitCanvas canvas, PlayersWindow window, HostPlayer p, int index, UiRect btnR, bool voiceMuted,
+        bool remoteMuted, float s)
+    {
+        var tokens = canvas.Tokens;
+        string tooltip = voiceMuted ? Loc.Tr("Unmute voice") : Loc.Tr("Mute voice");
+        var (hovered, _, clicked, _, _) = canvas.Input.Interact(KitMotion.Id(VoiceMuteRowScope, index), btnR, tooltip);
+        if (clicked) window.ToggleVoiceMute(p);
+
+        var fill = voiceMuted
+            ? System.Numerics.Vector4.Lerp(tokens.Plate, tokens.BadBright, hovered ? 0.30f : 0.18f) with { W = 0.88f }
+            : hovered
+                ? tokens.WellFill with { W = 0.85f }
+                : tokens.WellFill with { W = 0.45f };
+        var rim = voiceMuted
+            ? tokens.BadBright with { W = hovered ? 0.90f : 0.65f }
+            : hovered ? tokens.BrassLight with { W = 0.70f } : tokens.PlateRimSoft;
+        canvas.Renderer.Rect(btnR, fill, 4f * s, rim, 1f * s);
+
+        float iconSize = 14f * s;
+        var iconR = new UiRect(btnR.X + (btnR.Width - iconSize) * 0.5f, btnR.Y + (btnR.Height - iconSize) * 0.5f, iconSize, iconSize);
+        var iconColour = voiceMuted
+            ? tokens.BadBright
+            : remoteMuted
+                ? (hovered ? tokens.PaperLight : tokens.GreyedBright)
+                : (hovered ? tokens.PaperLight : tokens.GreyedBright with { W = 0.72f });
+        bool showMuted = voiceMuted || remoteMuted;
+        MeitouVoiceHud.DrawSpeakerIcon(canvas.Renderer, iconR, iconColour, showMuted ? 0f : 0.55f, showMuted);
     }
 
     /// <summary>
@@ -237,7 +287,17 @@ internal sealed class MeitouPlayersWindow
             Height = FieldHeight * s,
         };
         DrawBan(canvas, window, target, reasonR, step, s);
-        if (recovery) DrawRecovery(canvas, window, target, reasonR with { Y = reasonR.Y + step * 2f }, s);
+        if (!window.IsHost) return;
+
+        var ownerR = reasonR with { Y = reasonR.Y + step * 2f };
+        if (recovery)
+        {
+            DrawRecovery(canvas, window, target, ownerR, s);
+            ownerR = ownerR with { Y = ownerR.Y + step };
+        }
+
+        if (canvas.ForgedButton(IdOwner, ownerR, Loc.Tr("Make owner"), disabled: window.OwnershipTarget is null, fontSize: 11f))
+            window.MakeOwner();
     }
 
     /// <summary>
@@ -302,7 +362,7 @@ internal sealed class MeitouPlayersWindow
         if (delta != 0) window.Recovery.Step(delta);
 
         var giveR = new UiRect(factionR.X + factionR.Width + gap, rowR.Y, giveW, rowR.Height);
-        if (canvas.ForgedButton(IdGive, giveR, Loc.Tr("Give"), disabled: target is not { IsHost: false }, fontSize: 11f)) window.GiveSelected();
+        if (canvas.ForgedButton(IdGive, giveR, Loc.Tr("Give"), disabled: target is null, fontSize: 11f)) window.GiveSelected();
     }
 
     #endregion

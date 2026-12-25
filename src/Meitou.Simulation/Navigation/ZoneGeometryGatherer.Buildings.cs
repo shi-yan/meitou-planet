@@ -28,8 +28,11 @@ internal sealed partial class ZoneGeometryGatherer
             for (int dx = -1; dx <= 1; dx++)
             {
                 var z = new ZoneCoordinate(zone.X + dx, zone.Y + dz);
+                var levelBuildings = _gatherTerrain.Maps.ClearsBuildings(z)
+                    ? []
+                    : BuildingsByZone.GetValueOrDefault(z) ?? [];
                 // Runtime placements replace town houses by global key, or append newly placed buildings.
-                foreach (var b in BuildingPlacements.Overlay(BuildingsByZone.GetValueOrDefault(z) ?? [], _runtime?.In(z) ?? []))
+                foreach (var b in BuildingPlacements.Overlay(levelBuildings, _runtime?.In(z) ?? []))
                 {
                     if (b.Position.X < lo.X || b.Position.X > hi.X || b.Position.Z < lo.Y || b.Position.Z > hi.Y)
                         continue;
@@ -69,13 +72,46 @@ internal sealed partial class ZoneGeometryGatherer
             hash = Combine(hash, (uint)BitConverter.SingleToInt32Bits(b.Rotation.Z));
             hash = Combine(hash, destroyed ? 1u : 0u);
             if (StateOf(b) is { } state)
+            {
                 hash = Combine(hash, (uint)Stable(b.LayoutName(state, exterior: true) + "|" + b.LayoutName(state, exterior: false)));
+                hash = CombineLayoutEdits(hash, b, state);
+            }
+
             if (b.WithoutInterior) hash = Combine(hash, 0x1e7e1u);   // only then, so the other zones' keys stay as they were
             if (b.PlayerOwned) hash = Combine(hash, 0x9a7e2u);   // its wall top is seeded (AddLinkedWallSeeds)
         }
         hash = CombineShapes(hash, zone);
         hash = CombineTerrain(hash, zone, margin);
+        hash = CombineClear(hash, zone);
         return IncludeFoliage ? CombineMaps(CombineTowns(hash, zone), zone) : hash;
+    }
+
+    /// <summary>
+    /// <paramref name="hash"/> with what the level editor made of a building's layouts (<see cref="BuildingLayouts.EditStamp"/>); unchanged for the
+    /// files' own, so the other zones' keys stay as they were.
+    /// </summary>
+    uint CombineLayoutEdits(uint hash, BuildingPlacement b, GameRecord state)
+    {
+        if (_db.Find(b.BuildingId) is not { } record) return hash;
+
+        foreach (bool exterior in (ReadOnlySpan<bool>)[true, false])
+        {
+            uint stamp = _layouts.EditStamp(record, b.LayoutName(state, exterior), exterior);
+            if (stamp != 0) hash = Combine(hash, stamp);
+        }
+
+        return hash;
+    }
+
+    /// <summary>
+    /// <paramref name="hash"/> with any <see cref="MapKind.Clear"/> patches reaching <paramref name="zone"/> or its eight neighbours; unchanged when
+    /// none does, so unmodded cache keys stay identical.
+    /// </summary>
+    uint CombineClear(uint hash, ZoneCoordinate zone)
+    {
+        if (_gatherTerrain.Maps.Clear.IsEmpty) return hash;
+        ulong stamp = _gatherTerrain.Maps.Clear.Stamp(zone.X - 1, zone.Y - 1, zone.X + 2, zone.Y + 2);
+        return stamp == 0 ? hash : Combine(Combine(hash, (uint)stamp ^ 0x636c7231u), (uint)(stamp >> 32));
     }
 
     /// <summary>
@@ -632,6 +668,7 @@ internal sealed partial class ZoneGeometryGatherer
     /// </summary>
     void BuildingTriangles(ZoneCoordinate zone, List<Vector3> output, bool roofs)
     {
+        TakeTerrain();
         var (ox, oz) = WorldLayout.ZoneOrigin(zone);
         var min = new Vector2((float)ox, (float)oz);
         foreach (var (b, record, position, destroyed) in NearBuildings(zone, min, min + new Vector2(WorldLayout.ZoneSize), 0))
@@ -649,6 +686,7 @@ internal sealed partial class ZoneGeometryGatherer
     /// </summary>
     public bool OwnRagdollTriangles(string id, Vector3 near, List<Vector3> output)
     {
+        TakeTerrain();
         var zone = WorldLayout.ZoneOf(near.X, near.Z);
         var (ox, oz) = WorldLayout.ZoneOrigin(zone);
         var min = new Vector2((float)ox, (float)oz);

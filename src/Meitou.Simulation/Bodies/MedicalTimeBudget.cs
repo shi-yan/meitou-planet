@@ -9,7 +9,9 @@ namespace Meitou.Simulation.Bodies;
 /// when a change of the top speed reaches the stats and the mover (<see cref="TopSpeedDelay"/>). One <see cref="World.FrameTick"/> stands for one
 /// frame of that loop (every tick at 1x, the last of each <see cref="World.SpeedSteps"/> ticks at speed) and the occupied slots in slot order for
 /// its character list; each medical turn adds the frame's time (<see cref="World.TickSeconds"/> x <see cref="World.SpeedSteps"/>) to
-/// <see cref="CharacterCold.MedicalBudgetSeconds"/>. Serial, once a tick, before the body step.
+/// <see cref="CharacterCold.MedicalBudgetSeconds"/>. A character no time passes for (<see cref="World.StandsStill"/>) gets none: the original's loop
+/// walks the active characters only, and what gathered over hours would come down as one step when it wakes, enough to kill it by an untreated
+/// wound (#3413). Serial, once a tick, before the body step.
 /// </summary>
 public sealed class MedicalTimeBudget
 {
@@ -71,6 +73,31 @@ public sealed class MedicalTimeBudget
     /// not looked at).
     /// </summary>
     (bool Seen, int Generation, bool InView)[] _inView = [];
+
+    /// <summary>
+    /// Slots currently leading a war campaign, gathered once per frame before <see cref="Classify"/> runs in parallel.
+    /// </summary>
+    readonly HashSet<int> _campaignLeaders = [];
+
+    /// <summary>
+    /// Cached delegate for <see cref="ClassifyBlock"/>, avoiding a per-frame closure allocation.
+    /// </summary>
+    Action<int>? _classifyJob;
+
+    /// <summary>
+    /// World read by <see cref="ClassifyBlock"/> during the current <see cref="Classify"/> pass.
+    /// </summary>
+    World? _classifyWorld;
+
+    /// <summary>
+    /// Combat system resolved once for <see cref="ClassifyBlock"/>.
+    /// </summary>
+    Combat.CombatSystem? _classifyCombat;
+
+    /// <summary>
+    /// Slots per parallel block in <see cref="Classify"/>.
+    /// </summary>
+    const int ClassifyBlockSize = 256;
 
     /// <summary>
     /// The flagged characters' turns this frame: a quarter of last frame's flagged count, at least <see cref="FlaggedTurnsMin"/> while that quarter
@@ -135,7 +162,9 @@ public sealed class MedicalTimeBudget
             bool turn = flag ? flaggedRound.Take(position, listed) : unflaggedRound.Take(position, listed);
             _turns[i] = turn;
             if (flag) flagged++;
-            if (turn && cold.Medical is { Dead: false }) cold.MedicalBudgetSeconds += world.FrameSeconds(world.TickSeconds);
+            if (turn && cold.Medical is { Dead: false } && !world.StandsStill(i))
+                cold.MedicalBudgetSeconds += world.FrameSeconds(world.TickSeconds);
+
             if (turn)
             {
                 Observers.Add(i);
@@ -160,19 +189,51 @@ public sealed class MedicalTimeBudget
         if (_inView.Length < table.HighWater) _inView = new (bool, int, bool)[Math.Max(table.HighWater, 2 * _inView.Length)];
 
         Array.Clear(_inView);
-        const int block = 256;
-        world.ParallelFor((table.HighWater + block - 1) / block, World.ParallelFromJobs, job =>
+        GatherCampaignLeaders(world);
+        _classifyWorld = world;
+        _classifyCombat = world.SystemOf<Combat.CombatSystem>();
+        try
         {
-            int end = Math.Min((job + 1) * block, table.HighWater);
-            for (int i = job * block; i < end; i++)
-            {
-                ref readonly var row = ref table.Previous[i];
-                if (!row.Alive || table.Cold(i) is not { } cold) continue;
+            world.ParallelFor((table.HighWater + ClassifyBlockSize - 1) / ClassifyBlockSize, World.ParallelFromJobs,
+                _classifyJob ??= ClassifyBlock);
+        }
+        finally
+        {
+            _classifyWorld = null;
+            _classifyCombat = null;
+        }
+    }
 
-                // Both the update and in-view flags are set for immune characters, otherwise both follow the camera tests.
-                _inView[i] = (true, row.Generation, MedicalClock.InView(world, i, cold, row.Position));
-            }
-        });
+    /// <summary>
+    /// Collects the slots currently leading a war campaign (<see cref="Ai.MissionFormation.LeaderOf"/>) once per frame so workers do not look up
+    /// squads and platoons for every off-screen character.
+    /// </summary>
+    void GatherCampaignLeaders(World world)
+    {
+        _campaignLeaders.Clear();
+        foreach (var platoon in world.Platoons.All)
+        {
+            if (platoon.Campaign is not { } campaign || campaign.Leader != platoon.Id) continue;
+            if (Ai.MissionFormation.LeaderOf(world, campaign) is { } leader) _campaignLeaders.Add(leader);
+        }
+    }
+
+    /// <summary>
+    /// Classifies one contiguous block of character slots for <see cref="Classify"/>.
+    /// </summary>
+    void ClassifyBlock(int job)
+    {
+        var world = _classifyWorld!;
+        var table = world.Characters;
+        int end = Math.Min((job + 1) * ClassifyBlockSize, table.HighWater);
+        for (int i = job * ClassifyBlockSize; i < end; i++)
+        {
+            ref readonly var row = ref table.Previous[i];
+            if (!row.Alive || table.Cold(i) is not { } cold) continue;
+
+            // Both the update and in-view flags are set for immune characters, otherwise both follow the camera tests.
+            _inView[i] = (true, row.Generation, MedicalClock.InView(world, i, cold, row.Position, _classifyCombat, _campaignLeaders));
+        }
     }
 
     /// <summary>

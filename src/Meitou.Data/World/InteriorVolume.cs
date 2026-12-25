@@ -43,9 +43,21 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
     public IReadOnlyList<string> MaskMeshes { get; init; } = [];
 
     /// <summary>
+    /// The heights of the trigger's hull and the <see cref="MaskMeshes"/> together: what the masks cut lies between them. The trigger alone ends
+    /// under the ceiling of some buildings (the Saloon's 34 under its mask's top, the Hive Commune Hut's 107).
+    /// </summary>
+    public (float Min, float Max) CutHeights { get; init; } = (YMin, YMax);
+
+    /// <summary>
     /// Whether the building has <c>interior terrain</c> set (its ground is walked on).
     /// </summary>
     public bool InteriorTerrain { get; init; }
+
+    /// <summary>
+    /// Walkable terrain with no render mask (the open-sided Metal Warehouse in the base game). Its trigger covers the aisle and walkways
+    /// but the roof alone does not hide characters there from outside (#3174).
+    /// </summary>
+    public bool UnmaskedTerrain => InteriorTerrain && MaskMeshes.Count == 0;
 
     /// <summary>
     /// An <c>interior terrain</c> building with a mask mesh reaching under the terrain it stands in (the Ash Dome Ruins): its mask holds the ground
@@ -60,6 +72,14 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
     /// records).
     /// </summary>
     public bool ShellHoldsRooms { get; init; }
+
+    /// <summary>
+    /// A building whose <c>interior</c> list is empty or starts with a part that has neither a <c>phs or mesh</c> nor <c>parts</c>: the game gives
+    /// it no real interior (<c>FUN_140551660</c>, <b>Verified</b>; docs/game/pathfinding.md "Interior object and class"), and a body in it meets
+    /// the terrain (docs/game/ragdolls.md "Collision groups"). The Ash Dome Ruin, the Ancient Factory and the Metal Warehouse, whose floor the
+    /// terrain is, the Dome Ruin, the Cannibal Shack, the Ancient Lab Ramp and gateways; not the Ash Dome.
+    /// </summary>
+    public bool BlankInterior { get; init; }
 
     /// <summary>
     /// The building's node (position, rotation, <c>scale</c>) the mask meshes are placed with.
@@ -235,6 +255,14 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
     /// </summary>
     Lazy<RoofCover>? _roofCover;
     /// <summary>
+    /// Where lights hang along the drawn roof, made the first time it is asked for; null for a volume made by hand and for a ruin.
+    /// </summary>
+    Lazy<RoofLine>? _roofLine;
+    /// <summary>
+    /// Non-zero once <see cref="RoofLineWhenReady"/> has queued <see cref="_roofLine"/> on a background worker.
+    /// </summary>
+    int _warmingRoofLine;
+    /// <summary>
     /// Cached surface-cull test for <see cref="SurfaceCull"/> (zero per-frame allocation).
     /// </summary>
     Func<Vector3, float, bool>? _surfaceCull;
@@ -273,6 +301,11 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
         _floors?.Value.LowestAbove(p.X, p.Z, p.Y + CoverClearance, maxFloor) is not null;
 
     /// <summary>
+    /// Whether a ray straight up from <paramref name="p"/> meets the building: a face turned down, as the game's rays go through a face from behind.
+    /// </summary>
+    public bool MeetsAbove(Vector3 p) => _floors?.Value.UndersideAbove(p.X, p.Z, p.Y) is not null;
+
+    /// <summary>
     /// Whether <see cref="Covered"/> can tell: the building's floor collision is known.
     /// </summary>
     public bool KnowsCover => _floors is not null;
@@ -291,19 +324,32 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
         if (_floors is null) return false;
         if (_floors.IsValueCreated) return _floors.Value.LowestAbove(p.X, p.Z, p.Y + CoverClearance, maxFloor) is not null;
         if (Interlocked.Exchange(ref _warmingCover, 1) == 0)
-            ThreadPool.UnsafeQueueUserWorkItem(static s => WarmCover((Lazy<FloorSurfaces>)s!), _floors);
+            ThreadPool.UnsafeQueueUserWorkItem(static s => Warm((Lazy<FloorSurfaces>)s!), _floors);
         return false;
     }
 
     /// <summary>
-    /// Builds <paramref name="floors"/> on the pool. A failure is kept by the <see cref="Lazy{T}"/> for the first blocking reader, which reports it;
-    /// thrown from a pool thread it would end the game.
+    /// Where strings of lights hang round the building, without making a frame wait: null until a background worker has read the drawn roof, and
+    /// for a ruin.
     /// </summary>
-    static void WarmCover(Lazy<FloorSurfaces> floors)
+    public RoofLine? RoofLineWhenReady()
+    {
+        if (_roofLine is null) return null;
+        if (_roofLine.IsValueCreated) return _roofLine.Value;
+        if (Interlocked.Exchange(ref _warmingRoofLine, 1) == 0)
+            ThreadPool.UnsafeQueueUserWorkItem(static s => Warm((Lazy<RoofLine>)s!), _roofLine);
+        return null;
+    }
+
+    /// <summary>
+    /// Builds <paramref name="surfaces"/> on the pool. A failure is kept by the <see cref="Lazy{T}"/> for the first blocking reader, which reports
+    /// it; thrown from a pool thread it would end the game.
+    /// </summary>
+    static void Warm<T>(Lazy<T> surfaces)
     {
         try
         {
-            _ = floors.Value;
+            _ = surfaces.Value;
         }
         catch (Exception)
         {
@@ -390,10 +436,16 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
     /// roof before the building (docs/game/ui-input.md "Character picking"; #1376), so the <see cref="MaskHit"/> met on the way to it is no wall.
     /// False while the building's collision is not known.
     /// </summary>
-    public bool InTheOpen(Vector3 origin, Vector3 direction, float distance)
+    public bool InTheOpen(Vector3 origin, Vector3 direction, float distance) => InTheOpen(origin, direction, distance, character: false);
+
+    /// <summary>
+    /// For a character over <see cref="UnmaskedTerrain"/> the ray alone decides, even under the canopy.
+    /// </summary>
+    public bool InTheOpen(Vector3 origin, Vector3 direction, float distance, bool character)
     {
         var at = origin + direction * distance;
-        if (_floors is null || !Contains(at) || Covered(at)) return false;
+        if (_floors is null || !Contains(at)) return false;
+        if (!(character && UnmaskedTerrain) && Covered(at)) return false;
 
         return _floors.Value.FirstHit(origin, direction, distance - StructureMargin) is null;
     }
@@ -566,6 +618,8 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
         var hull = ConvexHull2(points);
         if (hull.Length < 3) return null;
 
+        var heights = MaskHeights(collision, meshes, node, (yMin, yMax));
+
         // The terrain is such a building's floor (docs/render-interior-cut.md, "Interior terrain"): a mask holding it cuts the ground walked on.
         bool interiorTerrain = building.GetBool("interior terrain");
         bool holdsGround = ground is { } level && interiorTerrain && meshes.Any(m => ReachesUnder(collision, m, node, level));
@@ -577,8 +631,10 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
             Cavernous = building.GetBool("cavernous"),
             IsGateway = gateway,
             MaskMeshes = meshes,
+            CutHeights = heights,
             InteriorTerrain = interiorTerrain,
             MaskHoldsGround = holdsGround,
+            BlankInterior = !HasRealInterior(db, building),
             ShellHoldsRooms = !building.GetReferences("interior").Any(r => DrawsMesh(db, r.TargetStringId, 0)),
             Node = node,
             _maskCorners = [.. corners],
@@ -586,6 +642,9 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
             _floors = new Lazy<FloorSurfaces>(() => FloorSurfaces.For(db, building, placementId, position, rotation, node, collision, destroyed)),
             // A ruin's drawn rubble is no roof: its collision (the floors' structure) is what stands over a ghost.
             _roofCover = destroyed ? null : new Lazy<RoofCover>(() => RoofCover.For(db, building, placementId, position, rotation, collision)),
+            _roofLine = destroyed
+                ? null
+                : new Lazy<RoofLine>(() => RoofLine.For(db, building, placementId, position, rotation, collision, hull, yMin)),
             _drawnMask = new Lazy<Vector3[]>(() => [.. meshes.SelectMany(m => collision.RenderTriangles(m)).Select(v => Vector3.Transform(v, node))]),
         };
     }
@@ -605,6 +664,18 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
         For(db, building, placementId, position, rotation, collision, gateways, null, false);
 
     /// <summary>
+    /// Whether the first part of <paramref name="building"/>'s <c>interior</c> list has a <c>phs or mesh</c> or <c>parts</c>: the game's test for a
+    /// real interior (<see cref="BlankInterior"/>), which its navmesh also takes the building's shapes by.
+    /// </summary>
+    public static bool HasRealInterior(GameDatabase db, GameRecord building)
+    {
+        var parts = building.GetReferences("interior");
+        if (parts.Count == 0 || db.Find(parts[0].TargetStringId) is not { } first) return false;
+
+        return first.GetPath("phs or mesh").Length > 0 || first.GetString("phs or mesh").Length > 0 || first.GetReferences("parts").Count > 0;
+    }
+
+    /// <summary>
     /// Whether the part <paramref name="partId"/> or one of its <c>parts</c> (a few levels down) names a render mesh.
     /// </summary>
     static bool DrawsMesh(GameDatabase db, string partId, int depth)
@@ -612,6 +683,25 @@ public sealed record InteriorVolume(string PlacementId, Vector2[] Footprint, flo
         if (db.Find(partId) is not { } part) return false;
         if (part.GetPath("phs or mesh").Contains(".mesh", StringComparison.OrdinalIgnoreCase)) return true;
         return depth < 3 && part.GetReferences("parts").Any(r => DrawsMesh(db, r.TargetStringId, depth + 1));
+    }
+
+    /// <summary>
+    /// <paramref name="heights"/> widened by the stored bounds of the mask meshes placed with <paramref name="node"/> (<see cref="CutHeights"/>).
+    /// </summary>
+    static (float Min, float Max) MaskHeights(InteriorCollisions collision, List<string> meshes, Matrix4x4 node, (float Min, float Max) heights)
+    {
+        foreach (var path in meshes)
+        {
+            if (collision.RenderBounds(path) is not { } box) continue;
+            for (int c = 0; c < 8; c++)
+            {
+                var corner = new Vector3((c & 1) == 0 ? box.Min.X : box.Max.X, (c & 2) == 0 ? box.Min.Y : box.Max.Y, (c & 4) == 0 ? box.Min.Z : box.Max.Z);
+                float y = Vector3.Transform(corner, node).Y;
+                heights = (MathF.Min(heights.Min, y), MathF.Max(heights.Max, y));
+            }
+        }
+
+        return heights;
     }
 
     /// <summary>
@@ -866,6 +956,56 @@ public sealed partial class FloorSurfaces
     }
 
     /// <summary>
+    /// Reusable corner staging lists for <see cref="AddMesh"/> and <see cref="AddVisualTriangles"/>.
+    /// </summary>
+    sealed class FloorScratch
+    {
+        /// <summary>
+        /// Retained walkable triangle corners.
+        /// </summary>
+        public readonly List<Vector3> Kept = [];
+
+        /// <summary>
+        /// Flat underside triangle corners.
+        /// </summary>
+        public readonly List<Vector3> Under = [];
+    }
+
+    /// <summary>
+    /// Bounded shared pool of <see cref="FloorScratch"/> instances reused by <see cref="AddMesh"/> and <see cref="AddVisualTriangles"/>.
+    /// </summary>
+    static readonly FloorScratch?[] FloorScratchPool = new FloorScratch?[Math.Max(Environment.ProcessorCount * 2, 16)];
+
+    /// <summary>
+    /// Rents a reusable <see cref="FloorScratch"/> instance from <see cref="FloorScratchPool"/>.
+    /// </summary>
+    static FloorScratch RentFloorScratch()
+    {
+        var slots = FloorScratchPool;
+        int start = Environment.CurrentManagedThreadId % slots.Length;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            int idx = (start + i) % slots.Length;
+            if (slots[idx] is not null && Interlocked.Exchange(ref slots[idx], null) is { } scratch) return scratch;
+        }
+        return new FloorScratch();
+    }
+
+    /// <summary>
+    /// Returns <paramref name="scratch"/> to <see cref="FloorScratchPool"/> if a free slot is available.
+    /// </summary>
+    static void ReturnFloorScratch(FloorScratch scratch)
+    {
+        var slots = FloorScratchPool;
+        int start = Environment.CurrentManagedThreadId % slots.Length;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            int idx = (start + i) % slots.Length;
+            if (slots[idx] is null && Interlocked.CompareExchange(ref slots[idx], scratch, null) is null) return;
+        }
+    }
+
+    /// <summary>
     /// Adds a collision mesh placed with <paramref name="node"/> as one part on <paramref name="floor"/>: its floor (or unwalkable roof) triangles
     /// and its flat undersides.
     /// </summary>
@@ -873,23 +1013,42 @@ public sealed partial class FloorSurfaces
     {
         // A solid's flat underside (outward and facing down: a slab's or steps' bottom) is no floor; a wall hit dropped onto it put the goal
         // under the building.
-        var kept = new List<Vector3>(mesh.Indices.Length);
-        var under = new List<Vector3>();
-        for (int t = 0; t + 2 < mesh.Indices.Length; t += 3)
+        var scratch = RentFloorScratch();
+        var kept = scratch.Kept;
+        var under = scratch.Under;
+        kept.Clear();
+        under.Clear();
+        try
         {
-            var a = Vector3.Transform(mesh.Vertices[mesh.Indices[t]], node);
-            var b = Vector3.Transform(mesh.Vertices[mesh.Indices[t + 1]], node);
-            var c = Vector3.Transform(mesh.Vertices[mesh.Indices[t + 2]], node);
-            var normal = Vector3.Cross(b - a, c - a);
-            bool underside = !roof && mesh.Outward[t / 3] && normal.Y < 0 && -normal.Y >= normal.Length() * NormalYLimit(stairs);
-            var list = underside ? under : kept;
-            list.Add(a);
-            list.Add(b);
-            list.Add(c);
-        }
+            kept.EnsureCapacity(Math.Min(mesh.Indices.Length, 4096));
+            bool mirrored = node.GetDeterminant() < 0;
+            for (int t = 0; t + 2 < mesh.Indices.Length; t += 3)
+            {
+                var a = Vector3.Transform(mesh.Vertices[mesh.Indices[t]], node);
+                var b = Vector3.Transform(mesh.Vertices[mesh.Indices[t + 1]], node);
+                var c = Vector3.Transform(mesh.Vertices[mesh.Indices[t + 2]], node);
 
-        if (Of(floor, stairs, kept) is { } surface) (roof ? _roofs : _surfaces).Add(surface);
-        if (Of(floor, false, under) is { } bottom) _undersides.Add(bottom);
+                // Mirroring turns the winding round: put back, the front stays the outside (engine choice: the original's handling was not read; one
+                // map feature of the base game is mirrored).
+                if (mirrored) (b, c) = (c, b);
+
+                var normal = Vector3.Cross(b - a, c - a);
+                bool underside = !roof && mesh.Outward[t / 3] && normal.Y < 0 && -normal.Y >= normal.Length() * NormalYLimit(stairs);
+                var list = underside ? under : kept;
+                list.Add(a);
+                list.Add(b);
+                list.Add(c);
+            }
+
+            if (Of(floor, stairs, kept) is { } surface) (roof ? _roofs : _surfaces).Add(surface);
+            if (Of(floor, false, under) is { } bottom) _undersides.Add(bottom);
+        }
+        finally
+        {
+            kept.Clear();
+            under.Clear();
+            ReturnFloorScratch(scratch);
+        }
     }
 
     /// <summary>
@@ -898,24 +1057,35 @@ public sealed partial class FloorSurfaces
     void AddVisualTriangles(Vector3[] tris, Matrix4x4 transform, int floor, bool stairs)
     {
         float minNy = NormalYLimit(stairs);
-        float sign = transform.GetDeterminant() < 0 ? -1f : 1f;
-        var kept = new List<Vector3>();
-
-        for (int t = 0; t + 2 < tris.Length; t += 3)
+        bool mirrored = transform.GetDeterminant() < 0;
+        var scratch = RentFloorScratch();
+        var kept = scratch.Kept;
+        kept.Clear();
+        try
         {
-            var a = Vector3.Transform(tris[t], transform);
-            var b = Vector3.Transform(tris[t + 1], transform);
-            var c = Vector3.Transform(tris[t + 2], transform);
-            var normal = Vector3.Cross(b - a, c - a);
-            float len = normal.Length();
-            if (len <= 1e-6f || normal.Y * sign < len * minNy) continue;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                var a = Vector3.Transform(tris[t], transform);
+                var b = Vector3.Transform(tris[t + 1], transform);
+                var c = Vector3.Transform(tris[t + 2], transform);
+                if (mirrored) (b, c) = (c, b);
 
-            kept.Add(a);
-            kept.Add(b);
-            kept.Add(c);
+                var normal = Vector3.Cross(b - a, c - a);
+                float len = normal.Length();
+                if (len <= 1e-6f || normal.Y < len * minNy) continue;
+
+                kept.Add(a);
+                kept.Add(b);
+                kept.Add(c);
+            }
+
+            if (Of(floor, stairs, kept) is { } surface) _surfaces.Add(surface);
         }
-
-        if (Of(floor, stairs, kept) is { } surface) _surfaces.Add(surface);
+        finally
+        {
+            kept.Clear();
+            ReturnFloorScratch(scratch);
+        }
     }
 
     /// <summary>
@@ -930,15 +1100,21 @@ public sealed partial class FloorSurfaces
     {
         if (kept.Count == 0) return null;
         var corners = kept.ToArray();
-        var min = new Vector2(corners.Min(c => c.X), corners.Min(c => c.Z));
-        var max = new Vector2(corners.Max(c => c.X), corners.Max(c => c.Z));
-        return new Surface(floor, stairs, corners, corners.Min(c => c.Y), corners.Max(c => c.Y), min, max);
+        var min3 = corners[0];
+        var max3 = corners[0];
+        for (int i = 1; i < corners.Length; i++)
+        {
+            min3 = Vector3.Min(min3, corners[i]);
+            max3 = Vector3.Max(max3, corners[i]);
+        }
+        return new Surface(floor, stairs, corners, min3.Y, max3.Y, new Vector2(min3.X, min3.Z), new Vector2(max3.X, max3.Z));
     }
 
     /// <summary>
-    /// The floor under <paramref name="feet"/>: a ray from <see cref="RayStart"/> above straight down, the highest hit. An ordinary part gives its
-    /// floor; stairs give the floor above theirs when the hit is in their top <see cref="StairsTop"/>, else their own (game: hits on stairs lower
-    /// down give nothing and the character keeps its floor; here, without a kept floor, their own). Nothing hit: 0.
+    /// The floor under <paramref name="feet"/>: a ray from <see cref="RayStart"/> above straight down, the highest hit on a face turned up (it goes
+    /// through a slab's underside, <see cref="FacesUp"/>). An ordinary part gives its floor; stairs give the floor above theirs when the hit is in
+    /// their top <see cref="StairsTop"/>, else their own (game: hits on stairs lower down give nothing and the character keeps its floor; here,
+    /// without a kept floor, their own). Nothing hit: 0.
     /// </summary>
     public int FloorAt(Vector3 feet) => SurfaceUnder(feet)?.Floor ?? 0;
 
@@ -955,7 +1131,11 @@ public sealed partial class FloorSurfaces
             if (q.X < s.Min.X || q.Y < s.Min.Y || q.X > s.Max.X || q.Y > s.Max.Y || s.YMin > top) continue;
             foreach (int i in s.Grid.At(q))
             {
-                if (HeightAt(s.Corners[i], s.Corners[i + 1], s.Corners[i + 2], q) is not { } y || y > top || y <= best) continue;
+                var a = s.Corners[i];
+                var b = s.Corners[i + 1];
+                var c = s.Corners[i + 2];
+                if (!FacesUp(a, b, c) || HeightAt(a, b, c, q) is not { } y || y > top || y <= best) continue;
+
                 best = y;
                 floor = !s.Stairs ? s.Floor : StairsFloor(s, y);
             }
@@ -1051,7 +1231,8 @@ public sealed class InteriorCollisions(GameInstall install)
 
         try
         {
-            return Ogre.OgreMeshReader.ReadFile(path).TriangleCorners();
+            using var mesh = Ogre.OgreMeshReader.ReadFile(path, pool: true);
+            return mesh.TriangleCorners();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Ogre.OgreFormatException)
         {

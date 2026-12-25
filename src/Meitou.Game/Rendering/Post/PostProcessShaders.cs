@@ -103,6 +103,20 @@ static class PostProcessShaders
         """;
 
     /// <summary>
+    /// Per-channel soft shoulder (<see cref="ToneMapOperator.Shoulder"/>; docs/render-post.md "Colour, night and particles"), shared by the composite
+    /// and the portraits: identity up to 0.75 on each channel, then an exponential roll-off towards 1 with the same slope at 0.75, keeping mid-tones
+    /// faithful to the game's clamp while rolling off sunlit highlights without hard clipping.
+    /// </summary>
+    internal const string SoftShoulder = """
+        const float SHOULDER_KNEE = 0.75;
+        vec3 shoulder(vec3 c)
+        {
+            return min(c, vec3(SHOULDER_KNEE))
+                + (1.0 - SHOULDER_KNEE) * (1.0 - exp(-max(c - vec3(SHOULDER_KNEE), vec3(0.0)) / (1.0 - SHOULDER_KNEE)));
+        }
+        """;
+
+    /// <summary>
     /// The AgX tone curve (<see cref="ToneMapOperator.AgX"/>; docs/render-post.md "Tone map and grading"), shared by the composite and the
     /// portraits: the exposed scene, gamma encoded as the game's, decoded to light, scaled as KenshiNative's grey target scales it, through Sobotka's
     /// AgX (the published polynomial fit: inset, log2 over -12.47 to 4.03 EV, the sigmoid, outset) and encoded again.
@@ -141,7 +155,8 @@ static class PostProcessShaders
         in vec2 vUv;
         out vec4 fragColour;
         uniform sampler2D uDepth;
-        uniform sampler2D uMask;            // the scene colour at the render size, whose alpha is 1 on characters (unbound with uCharacterOccluder 1)
+        uniform sampler2D uOccluders;       // the taps' own depth at half size (SsaoOccluders): the view depth, negative on a character's pixel
+        uniform vec2 uOccluderSize;         // its size
         uniform float uCharacterOccluder;   // how much a character counts as an occluder of what is round it (1: as anything else)
         uniform vec2 uTan;      // tan(fov/2) * aspect, tan(fov/2)
         uniform vec2 uNearFar;  // of the scene depth
@@ -184,7 +199,16 @@ static class PostProcessShaders
             vec2 uv = (vec2(t) + 0.5) / uSize;
             return vec3((uv * 2.0 - 1.0) * uTan * z, -z);
         }
-        vec3 viewPos(vec2 uv) { return viewPosAt(ivec2(floor(uv * uSize))); }
+
+        // An occluder at uv, from the half-size map: its place is that of the depth texel the map kept.
+        vec3 occluderAt(vec2 uv, out bool character)
+        {
+            vec2 t = clamp(floor(uv * uOccluderSize), vec2(0.0), uOccluderSize - 1.0);
+            float kept = texelFetch(uOccluders, ivec2(t), 0).r, z = abs(kept);
+            vec2 at = (floor((t + 0.5) * uSize / uOccluderSize) + 0.5) / uSize;
+            character = kept < 0.0;
+            return vec3((at * 2.0 - 1.0) * uTan * z, -z);
+        }
 
         // Contact shadows (docs/render-post.md "Contact shadows"): how much of the sun the depth hides from a point, 0 none to 1. The ray to the sun is walked on
         // the screen a pixel at a time (two when it is longer than the steps; past twice the steps it is cut short), its depth exact at each pixel (1 / depth is
@@ -273,11 +297,12 @@ static class PostProcessShaders
                 float t = (float(i) + 0.5) / float(N);
                 float a = spin + float(i) * 2.399963;
                 vec2 uv = vUv + vec2(cos(a), sin(a)) * radiusUv * t;
-                vec3 v = viewPos(uv) - p;
+                bool character;
+                vec3 v = occluderAt(uv, character) - p;
                 float len = length(v);
                 float vn = dot(v, n) - bias;
                 float range = 1.0 - smoothstep(radius, 2.0 * radius, len);
-                float occluder = uCharacterOccluder < 1.0 ? mix(1.0, uCharacterOccluder, textureLod(uMask, uv, 0.0).r) : 1.0;
+                float occluder = character ? uCharacterOccluder : 1.0;
                 sum += max(vn, 0.0) / (len * len + 0.05 * radius * radius) * radius * range * occluder;
             }
             float ao = 1.0 - clamp(uStrength * sum / float(N), 0.0, 1.0);
@@ -342,10 +367,10 @@ static class PostProcessShaders
 
     /// <summary>
     /// The placed fog volumes (docs/formats/fogfeatures.md), one pass over the whole scene instead of a term in every world shader. The pixel's
-    /// world offset is rebuilt from the scene depth as SSAO does (none: the sky, at the far clip D), pulled in to
-    /// the water plane where that lies in front (the water writes no depth; its own surface is what the game's G-buffer reads, and the water
-    /// shader used to fog it there). The shader accumulates every volume, farthest first, into (colour, transmittance), which the hardware blends
-    /// as <c>scene * transmittance + colour</c> (blend one, source alpha; alpha of the scene untouched).
+    /// world offset is rebuilt from the scene depth as SSAO does (none: the sky, at the far clip D). The water plane does not count: the game's
+    /// volumes read the G-buffer, which holds no water (drawn after it, queue 81), so over water they run to the ground under it, and to D where
+    /// nothing lies behind it (the ground cut away under a building). The shader accumulates every volume, farthest first, into (colour,
+    /// transmittance), which the hardware blends as <c>scene * transmittance + colour</c> (blend one, source alpha; alpha of the scene untouched).
     /// </summary>
     public static readonly string FogVolumes = "#version 330 core\n" + AtmosphereShaders.Functions + LightShaftShaders.FogVolumeShadow
         + FogVolumeShaders.Functions + """
@@ -371,7 +396,7 @@ static class PostProcessShaders
             if (uWaterY > -1e30 && abs(dir.y) > 1e-6)
             {
                 float tw = (uWaterY - eye.y) / dir.y;
-                if (tw > 0.0 && tw < dist) dist = tw;
+                if (tw > 0.0) fogShadowEnd = tw;
             }
             vec3 add;
             float trans;
@@ -382,8 +407,9 @@ static class PostProcessShaders
 
     /// <summary>
     /// The pixel's ray and distance as the fog volumes and light shafts passes rebuild them, for the passes of <see cref="PostProcess"/>'s merged
-    /// scene layers: the scene depth, else the sky (1e9); pulled in to the water plane where that lies in front (sky false then). The camera comes
-    /// from the light shafts' uniforms (<see cref="LightShaftShaders.Common"/>, set whether the shafts run or not).
+    /// scene layers: the scene depth, else the sky (1e9), in <c>behind</c>, which the fog volumes read as in <see cref="FogVolumes"/>; the result is
+    /// that pulled in to the water plane where it lies in front (sky false then), for the shafts. The half-size texels are matched by both. The
+    /// camera comes from the light shafts' uniforms (<see cref="LightShaftShaders.Common"/>, set whether the shafts run or not).
     /// </summary>
     const string SceneDistance = """
 
@@ -393,7 +419,7 @@ static class PostProcessShaders
         uniform vec2 uFullSize;                 // the render size in pixels
         """ + DepthConvention.Glsl + """
 
-        float sceneDistance(ivec2 p, out vec3 dir, out bool sky, out float waterWeight)
+        float sceneDistance(ivec2 p, out vec3 dir, out bool sky, out float waterWeight, out float behind)
         {
             float d = texelFetch(uNearDepth, p, 0).r;
             vec2 ndc = (vec2(p) + 0.5) / uFullSize * 2.0 - 1.0;
@@ -402,7 +428,8 @@ static class PostProcessShaders
             dir = perZ / len;
             sky = depthIsSky(d);
             waterWeight = 1.0;
-            float dist = sky ? 1e9 : depthViewZ(d, uNearPlanes) * len;
+            behind = sky ? 1e9 : depthViewZ(d, uNearPlanes) * len;
+            float dist = behind;
             if (uWaterY > -1e30 && abs(dir.y) > 1e-6)
             {
                 float tw = (uWaterY - uShaftEye.y) / dir.y;
@@ -437,15 +464,16 @@ static class PostProcessShaders
             ivec2 p = min(ivec2(gl_FragCoord.xy) * 2, ivec2(uFullSize) - 1);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer = vec4(0.0, 0.0, 0.0, 1.0);
             if (uLayers.x > 0.5) layer = shaftLayer((vec2(p) + 0.5) / uFullSize, dir, sky ? uShaftRange.y : dist, sky, waterWeight);
             if (uLayers.y > 0.5)
             {
                 vec3 add;
                 float trans;
-                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
+                fogShadowEnd = dist;
+                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
                 layer = vec4(layer.rgb * trans + add, layer.a * trans);
             }
             fragColour = layer;
@@ -455,8 +483,8 @@ static class PostProcessShaders
     /// <summary>
     /// The fog volumes' sun shadow kept apart (docs/render-shafts.md "Fog shadow after the upscaler"): at half the render size as
     /// <see cref="LayersHalf"/> (each texel the full-size pixel at twice its coordinates), what the shadow changes in the volumes' colour, shadowed
-    /// minus unshadowed (rgb, mostly negative). The merged pass then blends the volumes unshadowed and <see cref="LateFogShadow"/> adds this over the
-    /// upscaler's output.
+    /// minus unshadowed (rgb, mostly negative), and the distance the volumes ran to (alpha). The merged pass then blends the volumes
+    /// unshadowed and <see cref="LateFogShadow"/> adds the shadow over the upscaler's output.
     /// </summary>
     public static readonly string FogShadowHalf = "#version 330 core\n#define FOG_VOLUME_DELTA\n" + AtmosphereShaders.Functions
         + LightShaftShaders.FogVolumeShadow
@@ -469,25 +497,27 @@ static class PostProcessShaders
             ivec2 p = min(ivec2(gl_FragCoord.xy) * 2, ivec2(uFullSize) - 1);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec3 add;
             float trans;
-            fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
-            fragColour = vec4(fogAddLit - add, min(dist, 65000.0));
+            fogShadowEnd = dist;
+            fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
+            fragColour = vec4(fogAddLit - add, min(behind, 65000.0));
         }
         """;
 
     /// <summary>
     /// The depth-aware upsample of <see cref="LayersHalf"/> (needs <see cref="SceneDistance"/> before it): of the four nearest half-size texels,
     /// weighted bilinearly and by how close the distance of the pixel each stands for is to this pixel's (relative difference r, weight e^(−20 r)).
-    /// False where no texel is within 10 % (a thin edge no texel lies on: twigs against the far fog).
+    /// r is the larger of the two distances' of <see cref="SceneDistance"/>: over water the shafts end at the plane, the fog volumes at what lies
+    /// behind it. False where no texel is within 10 % (a thin edge no texel lies on: twigs against the far fog).
     /// </summary>
     const string HalfUpsample = """
 
         uniform sampler2D uLayerHalf;
 
-        bool halfUpsampled(ivec2 p, float dist, out vec4 layer)
+        bool halfUpsampled(ivec2 p, float dist, float behind, out vec4 layer)
         {
             ivec2 size = textureSize(uLayerHalf, 0);
             ivec2 base = p / 2;
@@ -502,9 +532,9 @@ static class PostProcessShaders
                     ivec2 t = min(base + ivec2(i, j), size - 1);
                     vec3 tDir;
                     bool tSky;
-                    float tWaterWeight;
-                    float tDist = sceneDistance(min(t * 2, ivec2(uFullSize) - 1), tDir, tSky, tWaterWeight);
-                    float r = abs(tDist - dist) / max(min(tDist, dist), 1.0);
+                    float tWaterWeight, tBehind;
+                    float tDist = sceneDistance(min(t * 2, ivec2(uFullSize) - 1), tDir, tSky, tWaterWeight, tBehind);
+                    float r = max(abs(tDist - dist) / max(min(tDist, dist), 1.0), abs(tBehind - behind) / max(min(tBehind, behind), 1.0));
                     vec4 v = texelFetch(uLayerHalf, t, 0);
                     bestR = min(bestR, r);
                     float w = b * exp(-20.0 * r);
@@ -533,13 +563,14 @@ static class PostProcessShaders
         uniform sampler2D uLateHistory;
         uniform sampler2D uLateMotion;   // the motion target (rg: this frame's place minus last frame's, in 0..1 units)
 
-        // Upsamples FogShadowHalf using the half-res distance cached in its alpha channel (avoids 4 sceneDistance() calls per render pixel).
-        vec4 lateHalfUpsample(ivec2 p, float dist)
+        // Upsamples FogShadowHalf using the half-res distance cached in its alpha channel (avoids 4 sceneDistance() calls per render pixel): the one
+        // behind the water, which the volumes ran to. Pixels that agree on it agree on the water plane's too, a smooth plane across the picture.
+        vec4 lateHalfUpsample(ivec2 p, float behind)
         {
             ivec2 size = textureSize(uLayerHalf, 0);
             ivec2 base = p / 2;
             vec2 f = vec2(p - base * 2) * 0.5;
-            float d = min(dist, 65000.0);
+            float d = min(behind, 65000.0);
             vec3 sum = vec3(0.0);
             float weights = 0.0;
             for (int j = 0; j < 2; j++)
@@ -571,9 +602,9 @@ static class PostProcessShaders
                 ivec2 q = clamp(ivec2(b) + ivec2(i & 1, i >> 1), ivec2(0), last);
                 vec3 dir;
                 bool sky;
-                float waterWeight;
-                float dist = sceneDistance(q, dir, sky, waterWeight);
-                vec4 v = lateHalfUpsample(q, dist);
+                float waterWeight, behind;
+                float dist = sceneDistance(q, dir, sky, waterWeight, behind);
+                vec4 v = lateHalfUpsample(q, behind);
                 sum += v * (((i & 1) == 0 ? 1.0 - f.x : f.x) * ((i >> 1) == 0 ? 1.0 - f.y : f.y));
                 lo = min(lo, v);
                 hi = max(hi, v);
@@ -643,12 +674,12 @@ static class PostProcessShaders
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer = vec4(0.0, 0.0, 0.0, 1.0);   // scene * a + rgb
             vec4 up = vec4(0.0, 0.0, 0.0, 1.0);
             // Half size, unless no texel near this pixel shows a surface at its distance (a twig against the far fog): then here, at full size.
-            bool fromHalf = (uHalf.x > 0.5 || uHalf.y > 0.5) && halfUpsampled(p, dist, up);
+            bool fromHalf = (uHalf.x > 0.5 || uHalf.y > 0.5) && halfUpsampled(p, dist, behind, up);
             bool shaftsHere = uLayers.x > 0.5 && !(fromHalf && uHalf.x > 0.5), fogHere = uLayers.y > 0.5 && !(fromHalf && uHalf.y > 0.5);
             if (shaftsHere) layer = shaftLayer(vUv, dir, sky ? uShaftRange.y : dist, sky, waterWeight);
             if (fromHalf) layer = uHalf.x > 0.5 ? up : vec4(layer.rgb * up.a + up.rgb, layer.a * up.a);   // the texture's own order: the shafts' first, then the fog
@@ -656,7 +687,8 @@ static class PostProcessShaders
             {
                 vec3 add;
                 float trans;
-                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
+                fogShadowEnd = dist;
+                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
                 layer = vec4(layer.rgb * trans + add, layer.a * trans);
             }
             if (uLayers.z > 0.5) layer *= texture(uAo, vUv).r;
@@ -685,10 +717,10 @@ static class PostProcessShaders
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer;
-            if (!halfUpsampled(p, dist, layer))
+            if (!halfUpsampled(p, dist, behind, layer))
             {
                 gl_FragDepth = 1.0;
                 fragColour = vec4(0.0, 0.0, 0.0, 1.0);
@@ -703,7 +735,7 @@ static class PostProcessShaders
     /// <summary>
     /// Fog shading rate, first pass (<c>fog-vrs</c>, docs/render-post.md "Fog shading rate"): at a quarter of the render size, the distance to the
     /// nearest surface of each 4 x 4 block of pixels (red) and to the farthest (green: 1e9 where the block shows sky), rebuilt from the scene depth
-    /// as the fog pass does (no surface: the sky at 1e9; where the water plane lies in front, the water's).
+    /// (no surface: the sky at 1e9; where the water plane lies in front, the water's, since the water is shaded at this rate too).
     /// </summary>
     public static readonly string FogRateDistance = "#version 330 core\n" + """
 
@@ -1166,16 +1198,26 @@ static class PostProcessShaders
         """;
 
     /// <summary>
-    /// The characters' mask at the occlusion's half size (<see cref="Ssao"/>'s <c>uMask</c>): the scene colour's alpha, which only the characters
-    /// write, read once per pixel into R8. The occlusion's twelve taps read the scene colour itself before, at scattered places: 0.2 ms of L2 traffic
-    /// at 2560 x 1440 (docs/render-post.md).
+    /// The SSAO's occluders at its half size: per pixel one texel of the scene depth as view depth, negative where the scene colour's alpha marks a
+    /// character. The taps read this alone: 2 bytes each in a quarter of the texels, where they read the full-size depth at scattered places and the
+    /// characters' mask beside it. A half float's step is a 2000th of the depth, far under the least height an occluder must rise.
     /// </summary>
-    public const string SsaoMask = """
+    public const string SsaoOccluders = """
         #version 330 core
         in vec2 vUv;
         out vec4 fragColour;
-        uniform sampler2D uScene;
-        void main() { fragColour = vec4(textureLod(uScene, vUv, 0.0).a, 0.0, 0.0, 1.0); }
+        uniform sampler2D uDepth, uScene;   // uScene: unbound with uCharacters 0
+        uniform vec2 uNearFar, uSize;       // the scene depth's planes and size
+        uniform float uCharacters;          // 1: a character was drawn
+        """ + DepthConvention.Glsl + """
+
+        void main()
+        {
+            ivec2 t = ivec2(floor(vUv * uSize));
+            float z = min(depthViewZ(texelFetch(uDepth, t, 0).r, uNearFar), 65000.0);
+            bool character = uCharacters > 0.5 && texelFetch(uScene, t, 0).a > 0.5;
+            fragColour = vec4(character ? -z : z, 0.0, 0.0, 1.0);
+        }
         """;
 
     /// <summary>
@@ -1351,7 +1393,7 @@ static class PostProcessShaders
     /// <summary>
     /// Exposure, occlusion, the game's clip at 1 (no tone curve) and dither: HDR scene in, display colour out.
     /// </summary>
-    public const string Composite = "#version 330 core\n" + Noise + AgX + """
+    public const string Composite = "#version 330 core\n" + Noise + "\n" + SoftShoulder + "\n" + AgX + """
 
         in vec2 vUv;
         out vec4 fragColour;
@@ -1405,31 +1447,19 @@ static class PostProcessShaders
             return sum / weight;
         }
 
-        // Ours, not the game's (docs/render-post.md "Tone map and grading"): identity up to K on the brightest channel, then an
-        // exponential roll-off towards 1 with the same slope at K, hue kept; Narkowicz's ACES fit; and the hybrid, a mix of the clip and ACES.
-        vec3 shoulder(vec3 c)
-        {
-            const float K = 0.8;
-            float m = max(c.r, max(c.g, c.b));
-            if (m <= K) return c;
-            return c * ((K + (1.0 - K) * (1.0 - exp(-(m - K) / (1.0 - K)))) / m);
-        }
-        // HDR output: the shoulder with a ceiling of uHdrPeak, so the picture matches SDR below K and its highlights keep going.
+        // HDR output: the per-channel soft shoulder with a ceiling of uHdrPeak, so the picture matches SDR below SHOULDER_KNEE and its highlights keep going.
         vec3 hdrShoulder(vec3 c)
         {
-            const float K = 0.8;
-            float m = max(c.r, max(c.g, c.b));
-            if (m <= K) return c;
-            float span = uHdrPeak - K;
-            return c * ((K + span * (1.0 - exp(-(m - K) / span))) / m);
+            float span = uHdrPeak - SHOULDER_KNEE;
+            return min(c, vec3(SHOULDER_KNEE)) + span * (1.0 - exp(-max(c - vec3(SHOULDER_KNEE), vec3(0.0)) / span));
         }
         // HDR output: how much the HDR shoulder leaves of a value over what the SDR shoulder leaves of it.
         float hdrGain(float m)
         {
-            const float K = 0.8;
-            if (m <= K) return 1.0;
-            float span = uHdrPeak - K;
-            return (K + span * (1.0 - exp(-(m - K) / span))) / (K + (1.0 - K) * (1.0 - exp(-(m - K) / (1.0 - K))));
+            if (m <= SHOULDER_KNEE) return 1.0;
+            float span = uHdrPeak - SHOULDER_KNEE;
+            return (SHOULDER_KNEE + span * (1.0 - exp(-(m - SHOULDER_KNEE) / span)))
+                / (SHOULDER_KNEE + (1.0 - SHOULDER_KNEE) * (1.0 - exp(-(m - SHOULDER_KNEE) / (1.0 - SHOULDER_KNEE))));
         }
         vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
         // How much of a pixel's light is fire, 0 to 1: the fire's light over the scene's brightest channel (both before the exposure).

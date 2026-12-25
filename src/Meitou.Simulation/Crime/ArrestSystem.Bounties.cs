@@ -102,7 +102,7 @@ public sealed partial class ArrestSystem : IOrderOwner
         if (!c.IsImprisoned || c.Kidnapped || c.InWhat is not { } id || world.Fixtures.Find(id) is not { Kind: FixtureKind.Cage } cage) return null;
         int owner = cage.Owner;
         if (owner < 0 || world.Players.IsPlayed(owner) || Crimes.Factions.Lawless(owner)) return null;
-        long price = 2L * (c.Bounties?.BookedAmount(Crimes.Factions.Relations, owner) ?? 0);
+        long price = 2L * Crimes.BountyOf(c, owner);
         if (!world.Players.IsPlayed(c.Faction)) price = Math.Max(price, MinNpcBail);
         return (int)Math.Min(price, int.MaxValue);
     }
@@ -229,7 +229,11 @@ public sealed partial class ArrestSystem : IOrderOwner
     {
         var table = world.Characters;
         var prisoner = table.IdOf(p);
-        world.Players.OfOrFirst(table.Cold(payer)).Money -= price;
+        var payerFaction = world.Players.OfOrFirst(table.Cold(payer));
+        payerFaction.Money -= price;
+        if (price > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Outflow,
+                Trading.EconomySource.Bail, price, payerFaction.Index, -1));
         if (pc.Bounties is { } ledger && ledger.BookedFor(Crimes.Factions.Relations, cage.Owner) is { } entry)
         {
             CrimeSystem.ClearBounty(world, p, pc, ledger, entry, CrimeEndReason.Bailed,
@@ -476,6 +480,9 @@ public sealed partial class ArrestSystem : IOrderOwner
 
         int amount = bc.Medical is { Dead: true } ? entry.Amount / 2 : entry.Amount;
         claimer.Money += amount;
+        if (amount > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Inflow,
+                Trading.EconomySource.Bounty, amount, -1, claimer.Index));
         entry.Claimed = true;
         world.Post(claimer, Loc.Tr("Received c.{1} reward.", amount));
         world.EmitSound(SoundKind.BountyPaid, carrier, table.Next[carrier].Position);
@@ -527,6 +534,9 @@ public sealed partial class ArrestSystem : IOrderOwner
         int amount = bc.Medical is { Dead: true } ? entry.Amount / 2 : entry.Amount;
         var claimer = world.Players.OfOrFirst(cc);
         claimer.Money += amount;
+        if (amount > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Inflow,
+                Trading.EconomySource.Bounty, amount, -1, claimer.Index));
         entry.Claimed = true;
         world.Post(claimer, Loc.Tr("Received c.{1} reward.", amount));
         world.EmitSound(SoundKind.BountyPaid, c, table.Next[c].Position);
@@ -564,7 +574,7 @@ public sealed partial class ArrestSystem : IOrderOwner
             world.Bark(guard, Loc.Tr("I can't carry anyone with this arm."));
 
         PlayerOrders.Give(world, g, CageOrder(body, enslave), queued: true);
-        int bounty = table.Cold(t)!.Bounties?.BookedAmount(Crimes.Factions.Relations, gc.Faction) ?? 0;
+        int bounty = CrimeSystem.BountyWith(world, t, gc.Faction, Crimes.Factions);
         Note(world, ArrestEventKind.Arrest, guard, body, gc.Faction, bounty);
         return true;
     }
@@ -574,17 +584,10 @@ public sealed partial class ArrestSystem : IOrderOwner
     #region Bounty hunters
 
     /// <summary>
-    /// The bounty a hunter of <paramref name="faction"/> sees on <paramref name="c"/>: the unclaimed entry of its faction's booking faction
-    /// (<see cref="CrimeFactions.BookingOf"/>).
+    /// The looker is a bounty hunter (<see cref="CrimeFactions.Hunts"/>) that would go after a target its faction has <paramref name="bounty"/> on
+    /// (<see cref="CrimeSystem.BountyOf"/>).
     /// </summary>
-    int HuntBounty(CharacterCold c, int faction) =>
-        Crimes.Factions.BookingOf(faction) is var f and >= 0 && c.Bounties?.Of(f) is { Claimed: false } e ? e.Amount : 0;
-
-    /// <summary>
-    /// The looker is a bounty hunter (<see cref="CrimeFactions.Hunts"/>) that would go after <paramref name="target"/>'s bounty.
-    /// </summary>
-    bool HuntsFor(CharacterCold looker, CharacterCold target) =>
-        Crimes.Factions.Hunts(looker.Faction) && HuntBounty(target, looker.Faction) > HuntLimit;
+    bool HuntsFor(CharacterCold looker, int bounty) => bounty > HuntLimit && Crimes.Factions.Hunts(looker.Faction);
 
     /// <summary>
     /// A hunter free to act on a sighting: awake, not fighting or carrying, in no arrest, with no order.
@@ -617,17 +620,17 @@ public sealed partial class ArrestSystem : IOrderOwner
         if (!Talks || !Talk!.FireEvent(world, hunterId, targetId, BountySpotted)) return;
 
         Note(world, ArrestEventKind.Spotted, hunterId, targetId, hc.Faction, BountySpotted);
-        Note(world, ArrestEventKind.Hunt, hunterId, targetId, hc.Faction, HuntBounty(table.Cold(target)!, hc.Faction));
+        Note(world, ArrestEventKind.Hunt, hunterId, targetId, hc.Faction, CrimeSystem.BountyWith(world, target, hc.Faction, Crimes.Factions));
     }
 
     /// <summary>
     /// A bounty the target carries that the guard sees (goal 204's finder, <c>FUN_140853fd0</c>, <b>Verified</b>): the entry of the guard's booking
-    /// faction is above 0 (<see cref="BountyLedger.PerceivedAmount"/>: never the null key's), and either the target is recently wanted (the status
+    /// faction is above 0 (<see cref="CrimeSystem.PerceivedBountyWith"/>: never the null key's), and either the target is recently wanted (the status
     /// marker above 0) or it is down and the guard regards it as an enemy (<see cref="Enemy"/>, the guard's vfunc <c>0x3e8</c> with 1).
     /// </summary>
     internal bool PerceivedBounty(World world, int g, CharacterCold guard, int t, CharacterCold target)
     {
-        if ((target.Bounties?.PerceivedAmount(Crimes.Relations, guard.Faction) ?? 0) <= 0) return false;
+        if (CrimeSystem.PerceivedBountyWith(world, t, guard.Faction, Crimes.Factions) <= 0) return false;
         if (target.RecentlyWanted > 0) return true;
 
         return target.Medical is { Incapacitated: true } && Enemy(world, g, guard, t, target);

@@ -111,9 +111,10 @@ internal sealed partial class ZoneGeometryGatherer
             g.Stats.FoliageShapes++;
             if (!shape.IsConvex) g.Stats.FoliageMeshes++;
 
-            // Walkable foliage meshes (swamp tree domes, open below) hold no ground under them in the original's tiles (docs/game/pathfinding.md,
-            // "Map features").
-            AddShape(g, shape, o.Transform, o.Walkable ? TerrainSlopeDegrees : 0, carve: CarveConvexObstacles && !o.Walkable, meshSolid: o.Walkable);
+            // Walkable domes cut the ground inside even when open below. Obstacle foliage must be closed: a boulder encloses terrain
+            // (#3525), an open canopy leaves it walkable (docs/game/pathfinding.md, "Foliage meshes").
+            AddShape(g, shape, o.Transform, o.Walkable ? TerrainSlopeDegrees : 0, carve: Carves(o.Walkable),
+                meshSolid: o.Walkable || shape.IsClosedMesh);
         }
 
         for (int k = solids; k < g.Solids.Count; k++)
@@ -127,10 +128,27 @@ internal sealed partial class ZoneGeometryGatherer
     /// </summary>
     public void FoliageTriangles(ZoneCoordinate zone, List<Vector3> output)
     {
+        TakeTerrain();
         foreach (var objects in _foliage.Of(FoliageRing(zone)))
         {
             foreach (var o in objects)
                 AddFoliageTriangles(zone, o, output);
+        }
+    }
+
+    /// <summary>
+    /// The group-14 foliage collision round <paramref name="zone"/> (<see cref="RagdollGeometry.WalkableFoliage"/>): objects with a collision file
+    /// that are <c>walkable</c> or own a resource <c>building type</c> (<c>FUN_1406d2410</c>, docs/game/ragdolls.md "Collision groups"), three points
+    /// per triangle, world space, each in one zone only. Outdoor ragdolls (group 3) collide with these shapes, while indoor ragdolls (group 4) skip
+    /// them and non-walkable group-6 foliage is left out.
+    /// </summary>
+    public void WalkableFoliageTriangles(ZoneCoordinate zone, List<Vector3> output)
+    {
+        TakeTerrain();
+        foreach (var objects in _foliage.Of(FoliageRing(zone)))
+        {
+            foreach (var o in objects)
+                if (o.Walkable || o.HasBuilding) AddFoliageTriangles(zone, o, output);
         }
     }
 
@@ -141,6 +159,7 @@ internal sealed partial class ZoneGeometryGatherer
     /// </summary>
     public void CutterPosts(ZoneCoordinate zone, List<Vector3> output)
     {
+        TakeTerrain();
         foreach (var objects in _foliage.Of(FoliageRing(zone)))
         {
             foreach (var o in objects)

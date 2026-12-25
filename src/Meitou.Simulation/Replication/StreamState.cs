@@ -3,11 +3,22 @@ namespace Meitou.Simulation.Replication;
 /// <summary>
 /// What one send holds of a stream that is not a zone (the global part, a faction's overlay, a seat's): the bytes of each member, in a fixed order, and
 /// the character sets the stream carries. It is the state the next send diffs against and the keyframe is written from, and it makes the payload that
-/// goes into a frame: a flag byte (1: a keyframe), what the stream starts with (<see cref="Preamble"/>), the mask of the members that follow (varint, a
-/// bit each) and their bytes, then for each character set its leaves and records (<see cref="CharSetCodec"/>).
+/// goes into a frame: a flag byte (1: a keyframe, 2: a compact clock update), what the stream starts with (<see cref="Preamble"/>), the mask of the
+/// members that follow (varint, a bit each) and their bytes, then for each character set its leaves and records (<see cref="CharSetCodec"/>).
 /// </summary>
 internal sealed class StreamState : ReplicationStream
 {
+    /// <summary>
+    /// Shared empty character delta bytes (zero leaves, zero records).
+    /// </summary>
+    static readonly byte[] EmptyCharacters = [0, 0];
+
+    /// <summary>
+    /// Scratch writer for assembling stream payloads, one per thread.
+    /// </summary>
+    [ThreadStatic]
+    static WireWriter? s_write;
+
     /// <summary>
     /// The delta when there is a previous send. The first send uses the keyframe.
     /// </summary>
@@ -24,9 +35,28 @@ internal sealed class StreamState : ReplicationStream
     public ElementList?[] Collections { get; }
 
     /// <summary>
+    /// The global clock's state for compact deltas, kept when the source snapshot references are detached.
+    /// </summary>
+    public ClockDelta? Clock { get; }
+
+    /// <summary>
+    /// The value each member had (cleared once a newer send supersedes this one so slow clients holding this baseline do not pin old snapshots).
+    /// </summary>
+    object?[]? _values;
+
+    /// <summary>
     /// The value each member had (the object, for the next send to see it is the same one).
     /// </summary>
-    public object?[] Values { get; }
+    public object?[] Values => _values ?? [];
+
+    /// <summary>
+    /// Releases retained snapshot object references once this stream is no longer the immediate previous send.
+    /// </summary>
+    internal void DetachSources()
+    {
+        _values = null;
+        for (int i = 0; i < Sets.Length; i++) Sets[i].DetachSources();
+    }
 
     /// <summary>
     /// The value of each member's gate (a revision) when the bytes were made.
@@ -58,15 +88,16 @@ internal sealed class StreamState : ReplicationStream
     /// <paramref name="previous"/>, which makes the delta.
     /// </summary>
     public StreamState(EncodedMembers members, CharSet[] sets, ElementList[] lists, Action<WireWriter, bool>? preamble, bool preambleChanged,
-        StreamState? previous)
+        StreamState? previous, ClockDelta? clock = null)
     {
         Lists = lists;
         Members = members.Bytes;
         Collections = members.Collections;
-        Values = members.Values;
+        _values = members.Values;
         GateValues = members.Gates;
         Sets = sets;
         Preamble = preamble;
+        Clock = clock;
 
         if (previous is not null) _delta = MakeDelta(previous, preamble, preambleChanged, rebased: false);
     }
@@ -112,7 +143,9 @@ internal sealed class StreamState : ReplicationStream
     byte[] MakeDelta(StreamState previous, Action<WireWriter, bool>? preamble, bool preambleChanged, bool rebased)
     {
         ulong mask = MembersMask(previous);
-        var setDeltas = new byte[Sets.Length + Lists.Length][];
+        var clock = Clock is { } current && (mask & (1UL << ClockDelta.Ordinal)) != 0 && current.CanPatch(previous.Clock) ? current : null;
+        int tailCount = Sets.Length + Lists.Length;
+        byte[][] setDeltas = tailCount > 0 ? new byte[tailCount][] : [];
         var collectionDeltas = CollectionDeltas(previous, mask);
         bool changed = mask != 0 || preambleChanged;
 
@@ -128,7 +161,7 @@ internal sealed class StreamState : ReplicationStream
             changed |= setDeltas[Sets.Length + i].Length > 0;
         }
 
-        return changed ? Write(keyframe: false, preamble, mask, setDeltas, collectionDeltas) : [];
+        return changed ? Write(keyframe: false, preamble, mask, setDeltas, collectionDeltas, clock) : [];
     }
 
     /// <summary>
@@ -136,38 +169,48 @@ internal sealed class StreamState : ReplicationStream
     /// </summary>
     byte[]?[] CollectionDeltas(StreamState previous, ulong mask)
     {
-        var deltas = new byte[]?[Members.Length];
+        if (mask == 0) return [];
 
-        for (int i = 0; i < deltas.Length; i++)
+        byte[]?[]? deltas = null;
+
+        for (int i = 0; i < Members.Length; i++)
         {
             if ((mask & (1UL << i)) == 0 || Collections[i] is not { } elements) continue;
 
+            deltas ??= new byte[]?[Members.Length];
             deltas[i] = previous.Collections[i] is { } before ? elements.WriteDelta(before) : elements.WriteKeyframe();
             if (deltas[i]!.Length == 0) deltas[i] = elements.WriteUnchanged();
         }
 
-        return deltas;
+        return deltas ?? [];
     }
 
     /// <summary>
     /// Writes a payload that starts with what <paramref name="preamble"/> writes.
     /// </summary>
-    byte[] Write(bool keyframe, Action<WireWriter, bool>? preamble, ulong mask, byte[][] setDeltas, byte[]?[] collectionDeltas)
+    byte[] Write(bool keyframe, Action<WireWriter, bool>? preamble, ulong mask, byte[][] setDeltas, byte[]?[] collectionDeltas,
+        ClockDelta? clock = null)
     {
-        using var w = new WireWriter(1024);
-        w.WriteByte(keyframe ? (byte)1 : (byte)0);
+        var w = s_write ??= new WireWriter(1024);
+        w.Reset();
+        byte flags = keyframe ? (byte)1 : (byte)0;
+        if (clock is not null) flags |= ClockDelta.Flag;
+        w.WriteByte(flags);
         preamble?.Invoke(w, keyframe);
         w.WriteVarUInt(mask);
 
         for (int i = 0; i < Members.Length; i++)
         {
-            if ((mask & (1UL << i)) != 0) w.WriteBytes(MemberBytes(i, keyframe, collectionDeltas));
+            if ((mask & (1UL << i)) == 0) continue;
+
+            if (clock is not null && i == ClockDelta.Ordinal) clock.Write(w);
+            else w.WriteBytes(MemberBytes(i, keyframe, collectionDeltas));
         }
 
         for (int i = 0; i < Sets.Length; i++)
         {
             var bytes = keyframe ? CharSetCodec.WriteKeyframe(Sets[i]) : setDeltas[i];
-            w.WriteBytes(bytes.Length > 0 ? bytes : [0, 0]);
+            w.WriteBytes(bytes.Length > 0 ? bytes : EmptyCharacters);
         }
 
         for (int i = 0; i < Lists.Length; i++)

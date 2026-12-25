@@ -82,6 +82,25 @@ public enum ClientMessage : byte
     WarningSeen = 13,
 
     /// <summary>
+    /// The joining player accepted the server's join rules (<see cref="ServerMessage.ServerRules"/>, docs/replication.md "Server join rules"): the
+    /// accepted rules hash. The hub records it in the moderation file for the connection's identity.
+    /// </summary>
+    RulesAccepted = 14,
+
+    /// <summary>
+    /// A custom chat channel action (<see cref="ChatChannelActionKind"/>, docs/replication.md "Chat"): join, create, leave, delete, invite, kick, or
+    /// change channel settings.
+    /// </summary>
+    ChatChannelAction = 15,
+
+    /// <summary>
+    /// The first message, in the hello's place, of somebody who only wants to know the server's mods (no fields): the hub answers with its
+    /// <see cref="ServerMessage.ModManifest"/> and closes. It carries no version, so a launcher of any build reads the mods of a server of any build:
+    /// this key, that one's and the manifest message's layout stay as they are (#3627).
+    /// </summary>
+    ModList = 16,
+
+    /// <summary>
     /// The host's proof, sent after the <see cref="Proof"/>: the challenge hashed with the session's host token (<see cref="JoinProof.HostAnswer"/>; a
     /// length, then its bytes), never the token. The hub marks the connection as the host's when it is right and answers with a
     /// <see cref="ServerMessage.HostGrant"/>.
@@ -180,8 +199,9 @@ public enum HostRequestKind : byte
     GiveFaction = 6,
 
     /// <summary>
-    /// Bans an identity: the text is the identity, a line break, the minutes the ban lasts (0: for good), a line break and the reason. The ban is
-    /// written to the server's moderation file before the player's connections are closed.
+    /// Bans an identity (and by default its IP address): the text is the identity, a line break, the minutes the ban lasts (0: for good), a line break,
+    /// the reason, and an optional line break with <c>noip</c> (identity only) or <c>ip:&lt;address&gt;</c> (explicit IP). The ban is written to the
+    /// server's moderation file before the banned connections are closed.
     /// </summary>
     Ban = 7,
 
@@ -224,6 +244,17 @@ public enum HostRequestKind : byte
     /// and shown to the player at once when connected, else when they next join, until they confirm it (<see cref="ClientMessage.WarningSeen"/>).
     /// </summary>
     Warn = 14,
+
+    /// <summary>
+    /// Makes a connected member the owner of their current faction. The text is the login, a line break and the faction id.
+    /// </summary>
+    RecoverOwnership = 15,
+
+    /// <summary>
+    /// Changes the server's world settings while it runs: the text is a JSON object of the changed settings only, keyed as in meitou.user.json. The
+    /// server applies them to its world and sends every client the new settings (<see cref="ServerMessage.WorldSettings"/>).
+    /// </summary>
+    WorldSettings = 16,
 }
 
 /// <summary>
@@ -300,6 +331,11 @@ public enum HostResult : byte
     /// The world cannot change to the asked mode: clans never go back to co-op (<see cref="Player.PlayerModes.MayBecome"/>).
     /// </summary>
     ModeKept = 13,
+
+    /// <summary>
+    /// The request will be carried out shortly and answered again when it has (a player's quicksave, once its write has ended).
+    /// </summary>
+    Soon = 14,
 }
 
 /// <summary>
@@ -404,6 +440,28 @@ public enum ServerMessage : byte
     Warning = 11,
 
     /// <summary>
+    /// The server's join rules (<see cref="HubProtocol.WriteServerRules"/>, docs/replication.md "Server join rules"): sent after the welcome when
+    /// <c>multiplayer/rules.txt</c> has rules, along with whether this player's identity has already accepted the current rules hash.
+    /// </summary>
+    ServerRules = 12,
+
+    /// <summary>
+    /// The visible custom chat channels and chat settings for this client (<see cref="ChatChannelRoster"/>, docs/replication.md "Chat").
+    /// </summary>
+    ChatChannels = 13,
+
+    /// <summary>
+    /// The outcome of a custom chat channel action or an invitation/kick notice (<see cref="ChatChannelNotice"/>, docs/replication.md "Chat").
+    /// </summary>
+    ChatChannelNotice = 14,
+
+    /// <summary>
+    /// The settings the server's world plays by: a JSON object keyed as in meitou.user.json (docs/replication.md "World settings"). Sent after the
+    /// welcome and again whenever the host changes one.
+    /// </summary>
+    WorldSettings = 15,
+
+    /// <summary>
     /// The hello was refused because the client's mods are not the server's: the server's <c>ModParityManifest</c> (a length, then its bytes); a
     /// <see cref="Reject"/> with the reason follows and the connection closes. Clients that do not know this kind read the reject alone.
     /// </summary>
@@ -449,6 +507,11 @@ public enum ChatChannel : byte
     /// The seated players of every faction in the sender's temporary coalition.
     /// </summary>
     Coalition = 3,
+
+    /// <summary>
+    /// A persistent administrator-created or player-created custom channel (<see cref="ChatLine.CustomChannelId"/>).
+    /// </summary>
+    Custom = 4,
 }
 
 /// <summary>
@@ -480,7 +543,108 @@ public enum ChatRefusal : byte
     /// The sender is not in a coalition and cannot speak in Coalition chat.
     /// </summary>
     NoCoalition = 5,
+
+    /// <summary>
+    /// The sender has opted out of or is not a member of the channel.
+    /// </summary>
+    NotInChannel = 6,
 }
+
+/// <summary>
+/// An action requested on a chat channel (<see cref="ClientMessage.ChatChannelAction"/>). Keys are append-only.
+/// </summary>
+public enum ChatChannelActionKind : byte
+{
+    Join = 0,
+    Create = 1,
+    Leave = 2,
+    Delete = 3,
+    Invite = 4,
+    Kick = 5,
+    SetPassword = 6,
+    SetInviteOnly = 7,
+    SetDefaultJoined = 8,
+    SetAllowOptOut = 9,
+}
+
+/// <summary>
+/// Flags describing a custom chat channel (<see cref="ChatChannelView.Flags"/>) or creation options.
+/// </summary>
+[Flags]
+public enum ChatChannelFlags : byte
+{
+    None = 0,
+    AdminChannel = 1,
+    DefaultJoined = 2,
+    AllowOptOut = 4,
+    InviteOnly = 8,
+    HasPassword = 16,
+    Joined = 32,
+    Invited = 64,
+    CanManage = 128,
+}
+
+/// <summary>
+/// Flags describing server-wide chat channel settings for this client (<see cref="ChatChannelRoster.ServerFlags"/>).
+/// </summary>
+[Flags]
+public enum ChatServerFlags : byte
+{
+    None = 0,
+    AllowPlayerChannels = 1,
+    AllowGlobalOptOut = 2,
+    GlobalJoined = 4,
+}
+
+/// <summary>
+/// One custom chat channel visible to a client (<see cref="ServerMessage.ChatChannels"/>).
+/// </summary>
+public sealed record ChatChannelView(ushort Id, string Name, ChatChannelFlags Flags, string OwnerName, int MemberCount);
+
+/// <summary>
+/// A client's view of custom chat channels and Global opt-out state (<see cref="ServerMessage.ChatChannels"/>).
+/// </summary>
+public sealed record ChatChannelRoster(ChatServerFlags ServerFlags, IReadOnlyList<ChatChannelView> Channels);
+
+/// <summary>
+/// Outcomes and events sent via <see cref="ServerMessage.ChatChannelNotice"/>. Keys are append-only.
+/// </summary>
+public enum ChatChannelNoticeKind : byte
+{
+    Joined = 0,
+    Created = 1,
+    Left = 2,
+    Deleted = 3,
+    Invited = 4,
+    InviteSent = 5,
+    Kicked = 6,
+    KickSent = 7,
+    Updated = 8,
+    NotFound = 9,
+    Exists = 10,
+    BadName = 11,
+    WrongPassword = 12,
+    InviteRequired = 13,
+    BannedFromChannel = 14,
+    OptOutForbidden = 15,
+    NotAllowed = 16,
+    PlayerChannelsOff = 17,
+    TooManyChannels = 18,
+    PlayerNotFound = 19,
+    Protected = 20,
+    NotMember = 21,
+    GlobalOptOutOff = 22,
+    Muted = 23,
+    TooFast = 24,
+    StorageError = 25,
+    AlreadyMember = 26,
+    PasswordTooLong = 27,
+}
+
+/// <summary>
+/// A notice about a chat channel action, invitation, or kick (<see cref="ServerMessage.ChatChannelNotice"/>).
+/// </summary>
+public sealed record ChatChannelNotice(ChatChannelNoticeKind Kind, string Channel, string Detail = "");
 
 /// <summary>
 /// A chat line as the hub delivers it.
@@ -513,6 +677,16 @@ public sealed record ChatLine(ChatChannel Channel, string Sender, string SenderT
     /// Whether this operator announcement also goes to the client's on-screen message panel.
     /// </summary>
     public bool IsAnnouncement { get; init; }
+
+    /// <summary>
+    /// The server-assigned id of a <see cref="ChatChannel.Custom"/> line's channel (0 for built-in channels).
+    /// </summary>
+    public ushort CustomChannelId { get; init; }
+
+    /// <summary>
+    /// The display name of a <see cref="ChatChannel.Custom"/> line's channel (empty for built-in channels).
+    /// </summary>
+    public string CustomChannelName { get; init; } = "";
 }
 
 /// <summary>
@@ -534,6 +708,14 @@ public sealed record VoicePacket(int Seat, string SenderTag, CharacterId Speaker
 /// <param name="Tick">The world's tick.</param>
 /// <param name="SendRate">How many frames it sends a real second, at every game speed (<see cref="ServerScaling.SendRate"/>).</param>
 public readonly record struct Welcome(int Seat, int Epoch, long Tick, int SendRate);
+
+/// <summary>
+/// The server's join rules delivered on connect (<see cref="ServerMessage.ServerRules"/>).
+/// </summary>
+/// <param name="Hash">Lower-case SHA-256 hex digest of the rule lines.</param>
+/// <param name="Rules">The rule lines, in order.</param>
+/// <param name="Accepted">Whether this player's identity already accepted <paramref name="Hash"/>.</param>
+public sealed record ServerRulesPayload(string Hash, IReadOnlyList<string> Rules, bool Accepted);
 
 /// <summary>
 /// The messages of the hub's protocol other than frames: how each is written and read. Messages are <see cref="WireWriter"/> bytes: a kind byte,
@@ -643,10 +825,75 @@ public static class HubProtocol
     /// Version 80 adds the server's equipment dye mode (<see cref="Meitou.Simulation.Session.WorldRules.DyeAllGear"/>).
     /// Version 81 adds world map place population and occupation figures (<see cref="WorldSnapshot.MapPlacePopulations"/>).
     /// Version 82 adds the host's group speed setting for combat (<see cref="Meitou.Simulation.Session.WorldRules.KeepGroupSpeedInCombat"/>).
-    /// Version 83 includes the surface face in character snapshots and movement destinations.
-    /// Version 84 includes the chart in building plans, sites and player towns.
+    /// Version 83 adds the host's faction ownership recovery (<see cref="HostRequestKind.RecoverOwnership"/>).
+    /// Version 84 adds the admin weather override (<see cref="DebugSetWeather"/>, <see cref="WorldSnapshot.ForcedWeatherId"/>,
+    /// <see cref="WorldSnapshot.ForcedWeatherRevision"/>).
+    /// Version 85 uses version 4 replication frames with Zstandard compression.
+    /// Version 86 adds the admin pause shortcut setting (<see cref="Meitou.Simulation.Session.WorldRules.AdminPauseKey"/>).
+    /// Version 87 identifies the seat that brought each squad member when accepting an invitation (<see cref="SquadView.JoinedWithSeats"/>).
+    /// Version 88 adds base bulge count and hideable bulge mask to character appearances
+    /// (<see cref="Meitou.Data.Characters.CharacterAppearance.BaseBulgeCount"/>,
+    /// <see cref="Meitou.Data.Characters.CharacterAppearance.HideableBulges"/>).
+    /// Version 89 adds the server's no-road-building rule (<see cref="Meitou.Simulation.Session.WorldRules.NoRoadBuilding"/>).
+    /// Version 90 adds the count of unseated offline squad controllers (<see cref="SquadView.OfflineControllers"/>) and clearing them via
+    /// <see cref="Factions.SquadControlCommand.OfflineMembers"/>.
+    /// Version 91 sends block sounds and sparks to clients that derive other effects from snapshots.
+    /// Version 92 adds the traders without a Trade line (<see cref="CharacterSnapshot.TradesWithoutTalk"/>).
+    /// Version 93 adds server join rules (<see cref="ServerMessage.ServerRules"/>, <see cref="ClientMessage.RulesAccepted"/>).
+    /// Version 94 adds per-outpost ally build access (<see cref="Production.OutpostSnapshot.AllyBuildAccess"/>,
+    /// <see cref="Construction.BuildingSnapshot.Town"/>, <see cref="Construction.SetTownAllyBuildAccess"/>).
+    /// Version 95 adds Christmas rules and commands.
+    /// Version 96 adds <see cref="Player.SeatView.CharactersStayOnLeave"/> for the disconnect warning when characters cannot leave the world yet.
+    /// Version 97 adds <see cref="Meitou.Data.World.MapKind.Clear"/> patches, virtual zone origin / atomic camera shift fields on
+    /// <see cref="WorldSnapshot"/>, and <see cref="Construction.BuildingSnapshot.Hibernated"/>.
+    /// Version 98 adds sleigh controls and Santa calls to the Christmas state and debug command.
+    /// Version 99 adds individual holiday costumes.
+    /// Version 100 publishes the Local chat radius with the world rules.
+    /// Version 101 adds sleigh passengers and the parked deck pose.
+    /// Version 102 identifies the carried passenger in sleigh transfers.
+    /// Version 103 adds custom chat channels, Global chat opt-out, channel actions, rosters and notices
+    /// (<see cref="ChatChannel.Custom"/>, <see cref="ChatRefusal.NotInChannel"/>, <see cref="ClientMessage.ChatChannelAction"/>,
+    /// <see cref="ServerMessage.ChatChannels"/>, <see cref="ServerMessage.ChatChannelNotice"/>).
+    /// Version 104 adds <see cref="Meitou.Data.Characters.CharacterAppearance.HiddenHair"/> and
+    /// <see cref="Meitou.Data.Characters.CharacterAppearance.HiddenHairPart"/> for dynamic hair fitting.
+    /// Version 105 adds <see cref="ClientMessage.ModList"/>.
+    /// Version 106 adds hidden body regions: <see cref="Meitou.Data.Characters.CharacterAppearance.HiddenRegions"/> on appearances and
+    /// <see cref="CharacterSnapshot.HiddenRegions"/> and <see cref="CharacterSnapshot.ShownRegions"/>, the code mods' live layers.
+    /// Version 107 adds the level editor's Reset Population (<see cref="DebugResetPopulation"/>).
+    /// Version 108 adds starting towns to the seat view and the chosen index to FinishCreation.
+    /// Version 109 adds the multi-member squad leader flag (<see cref="CharacterSnapshot.IsSquadLeader"/>).
+    /// Version 110 adds <see cref="SeatInterestMessage.VoiceMuted"/> and <see cref="Factions.SeatListing.VoiceMuted"/> so muted players show an
+    /// overhead muted speaker icon next to their name.
+    /// Version 111 adds the per-character head-slot hair toggle (<see cref="Meitou.Data.Characters.HeadgearHairMode"/>,
+    /// <see cref="CharacterSnapshot.HeadgearHair"/>, <see cref="Meitou.Data.Characters.CharacterAppearance.HeadgearHair"/>,
+    /// <see cref="Items.SetHeadgearHair"/>).
+    /// Version 112 adds player shop townsfolk toggle and per-quality sale price removal (<see cref="Trading.ExchangeRowKind.ShopTownsfolkToggle"/>,
+    /// <see cref="Trading.ExchangeRowKind.ShopRemovePrice"/>, <see cref="Trading.ExchangeView.SellToTownsfolk"/>).
+    /// Version 113 adds <see cref="WorldSnapshot.FactionProperties"/> for remote plot and rental management.
+    /// Version 114 adds the level editor's Town Placement (<see cref="DebugPutTown"/>, <see cref="DebugRemoveTown"/>) and numbers
+    /// <see cref="DebugResetPopulation"/> apart from <see cref="Items.SetHeadgearHair"/>.
+    /// Version 115 streams player buildings separately from the global snapshot and sends each seat its building coverage.
+    /// Version 116 adds <see cref="DebugSetRoads"/> for the level editor's Navmesh Tools.
+    /// Version 117 adds sparse byte changes for zone and faction machine lists.
+    /// Version 118 sends compact clock, character, panel and variable-length record changes and shares duplicate appearance data.
+    /// Version 119 sends the player campfire deadline on each building snapshot.
+    /// Version 120 generalizes the deadline to temporary buildings and unstarted sites, changing the building snapshot's field order.
+    /// Version 121 moves <see cref="WorldSnapshot.CameraCut"/> to the faction overlay with a cut id, and admits <see cref="Construction.BuildModeClosed"/> from remote seats.
+    /// Version 122 adds the faction's daily finances to each property.
+    /// Version 123 adds the faction property ledger and per-town sales tax switch.
+    /// Version 124 removes town tax controls from property snapshots and commands.
+    /// Version 125 adds quoted town house buybacks and voluntary plot returns.
+    /// Version 126 publishes the NPC town upkeep and buyback percentages in the world rules.
+    /// Version 127 sends the server's world settings (<see cref="ServerMessage.WorldSettings"/>) and lets the host change them while it runs
+    /// (<see cref="HostRequestKind.WorldSettings"/>).
+    /// Version 128 adds the planetary face to character, movement, building and outpost addresses.
     /// </summary>
-    public const int Version = 84;
+    public const int Version = 128;
+
+    /// <summary>
+    /// The first <see cref="Version"/> whose servers answer a <see cref="ClientMessage.ModList"/>.
+    /// </summary>
+    public const int ModListVersion = 105;
 
     /// <summary>
     /// The longest round trip a ping reports (a minute), in milliseconds.
@@ -674,9 +921,39 @@ public static class HubProtocol
     public const int MaxChatChars = 300;
 
     /// <summary>
+    /// The longest custom chat channel name (UTF-16 characters).
+    /// </summary>
+    public const int MaxChannelNameChars = 24;
+
+    /// <summary>
+    /// The longest custom chat channel password (UTF-16 characters).
+    /// </summary>
+    public const int MaxChannelPasswordChars = 64;
+
+    /// <summary>
+    /// The most persistent custom chat channels allowed on a server.
+    /// </summary>
+    public const int MaxCustomChannels = 128;
+
+    /// <summary>
+    /// The most custom chat channels one non-admin player may own at once.
+    /// </summary>
+    public const int MaxChannelsPerPlayer = 8;
+
+    /// <summary>
     /// The longest greeting (UTF-16 characters) the hub sends; a longer one is cut.
     /// </summary>
     public const int MaxMotdChars = 4000;
+
+    /// <summary>
+    /// The most server join rules sent on connect.
+    /// </summary>
+    public const int MaxRules = 50;
+
+    /// <summary>
+    /// The longest single server join rule (UTF-16 characters).
+    /// </summary>
+    public const int MaxRuleChars = 400;
 
     /// <summary>
     /// The longest encoded Opus voice frame accepted on the wire, in bytes (0 bytes marks end of speech).
@@ -908,6 +1185,15 @@ public static class HubProtocol
     }
 
     /// <summary>
+    /// Writes the server's world settings, <paramref name="json"/>.
+    /// </summary>
+    public static void WriteWorldSettings(WireWriter writer, string json)
+    {
+        writer.WriteByte((byte)ServerMessage.WorldSettings);
+        writer.WriteString(json);
+    }
+
+    /// <summary>
     /// Writes the answer to an admin login or logout.
     /// </summary>
     public static void WriteAdminGrant(WireWriter writer, AdminAnswer answer)
@@ -929,17 +1215,39 @@ public static class HubProtocol
     /// <summary>
     /// Writes a chat message of the player on <paramref name="channel"/>.
     /// </summary>
-    public static void WriteChat(WireWriter writer, ChatChannel channel, string text)
+    public static void WriteChat(WireWriter writer, ChatChannel channel, string text) => WriteChat(writer, channel, text, 0);
+
+    /// <summary>
+    /// Writes a chat message of the player on <paramref name="channel"/>, carrying <paramref name="customChannelId"/> for
+    /// <see cref="ChatChannel.Custom"/>.
+    /// </summary>
+    public static void WriteChat(WireWriter writer, ChatChannel channel, string text, ushort customChannelId)
     {
         writer.WriteByte((byte)ClientMessage.Chat);
         writer.WriteByte((byte)channel);
         writer.WriteString(text);
+        if (channel == ChatChannel.Custom) writer.WriteVarUInt(customChannelId);
     }
 
     /// <summary>
     /// Reads a chat message (the kind byte already taken): its channel and text (empty for none).
     /// </summary>
     public static (ChatChannel Channel, string Text) ReadChat(WireReader reader) => ((ChatChannel)reader.ReadByte(), reader.ReadString() ?? "");
+
+    /// <summary>
+    /// Reads a chat message (the kind byte already taken), including the custom channel id when <see cref="ChatChannel.Custom"/>.
+    /// </summary>
+    public static (ChatChannel Channel, string Text, ushort CustomChannelId) ReadChatMessage(WireReader reader)
+    {
+        var channel = (ChatChannel)reader.ReadByte();
+        string text = reader.ReadString() ?? "";
+        if (channel != ChatChannel.Custom) return (channel, text, 0);
+
+        ulong customId = reader.ReadVarUInt();
+        if (customId == 0 || customId > ushort.MaxValue) throw new WireException("Invalid custom chat channel id.");
+
+        return (channel, text, (ushort)customId);
+    }
 
     /// <summary>
     /// Writes a chat line the hub delivers.
@@ -953,6 +1261,11 @@ public static class HubProtocol
         writer.WriteString(line.Text);
         writer.WriteByte((byte)((line.IsAdmin ? 1 : 0) | (line.HasMeitou ? 2 : 0) | (line.IsAnnouncement ? 4 : 0)));
         writer.WriteCharacterId(line.Speaker);
+        if (line.Channel == ChatChannel.Custom)
+        {
+            writer.WriteVarUInt(line.CustomChannelId);
+            writer.WriteString(Truncate(line.CustomChannelName, MaxChannelNameChars));
+        }
     }
 
     /// <summary>
@@ -964,8 +1277,111 @@ public static class HubProtocol
         var line = new ChatLine(channel, reader.ReadString() ?? "", reader.ReadString() ?? "", reader.ReadString() ?? "");
         byte flags = reader.ReadByte();
         line = line with { IsAdmin = (flags & 1) != 0, HasMeitou = (flags & 2) != 0, IsAnnouncement = (flags & 4) != 0 };
+        var speaker = reader.ReadCharacterId();
+        if (channel != ChatChannel.Custom) return line with { Speaker = speaker };
 
-        return line with { Speaker = reader.ReadCharacterId() };
+        ulong customId = reader.ReadVarUInt();
+        if (customId == 0 || customId > ushort.MaxValue) throw new WireException("Invalid custom chat channel id.");
+
+        string customName = Truncate(reader.ReadString() ?? "", MaxChannelNameChars);
+        return line with { Speaker = speaker, CustomChannelId = (ushort)customId, CustomChannelName = customName };
+    }
+
+    /// <summary>
+    /// Writes a custom chat channel action (<see cref="ClientMessage.ChatChannelAction"/>), allowing one character past the max so the server
+    /// reports <see cref="ChatChannelNoticeKind.BadName"/> or <see cref="ChatChannelNoticeKind.PasswordTooLong"/> instead of silently truncating.
+    /// </summary>
+    public static void WriteChatChannelAction(WireWriter writer, ChatChannelActionKind kind, string channel, string arg = "", byte flags = 0)
+    {
+        int maxArg = Math.Max(MaxChannelPasswordChars + 1, MaxPlayerIdBytes);
+        writer.WriteByte((byte)ClientMessage.ChatChannelAction);
+        writer.WriteByte((byte)kind);
+        writer.WriteString(Truncate(channel, MaxChannelNameChars + 1));
+        writer.WriteString(Truncate(arg, maxArg));
+        writer.WriteByte(flags);
+    }
+
+    /// <summary>
+    /// Reads a custom chat channel action (the kind byte already taken).
+    /// </summary>
+    public static (ChatChannelActionKind Kind, string Channel, string Arg, byte Flags) ReadChatChannelAction(WireReader reader)
+    {
+        int maxArg = Math.Max(MaxChannelPasswordChars + 1, MaxPlayerIdBytes);
+        var kind = (ChatChannelActionKind)reader.ReadByte();
+        string channel = Truncate(reader.ReadString() ?? "", MaxChannelNameChars + 1);
+        string arg = Truncate(reader.ReadString() ?? "", maxArg);
+        byte flags = reader.ReadByte();
+        return (kind, channel, arg, flags);
+    }
+
+    /// <summary>
+    /// Writes the visible custom chat channels and chat flags (<see cref="ServerMessage.ChatChannels"/>).
+    /// </summary>
+    public static void WriteChatChannels(WireWriter writer, ChatChannelRoster roster)
+    {
+        writer.WriteByte((byte)ServerMessage.ChatChannels);
+        writer.WriteByte((byte)roster.ServerFlags);
+        int count = Math.Min(MaxCustomChannels, roster.Channels.Count);
+        writer.WriteVarUInt((uint)count);
+        for (int i = 0; i < count; i++)
+        {
+            var ch = roster.Channels[i];
+            writer.WriteVarUInt(ch.Id);
+            writer.WriteString(Truncate(ch.Name, MaxChannelNameChars));
+            writer.WriteByte((byte)ch.Flags);
+            writer.WriteString(Truncate(ch.OwnerName, MaxPlayerIdBytes));
+            writer.WriteVarUInt((uint)Math.Max(0, ch.MemberCount));
+        }
+    }
+
+    /// <summary>
+    /// Reads the visible custom chat channels and chat flags (the kind byte already taken).
+    /// </summary>
+    public static ChatChannelRoster ReadChatChannels(WireReader reader)
+    {
+        var serverFlags = (ChatServerFlags)reader.ReadByte();
+        ulong rawCount = reader.ReadVarUInt();
+        if (rawCount > MaxCustomChannels) throw new WireException("Too many custom chat channels.");
+
+        int count = (int)rawCount;
+        var channels = new ChatChannelView[count];
+        for (int i = 0; i < count; i++)
+        {
+            ulong rawId = reader.ReadVarUInt();
+            if (rawId == 0 || rawId > ushort.MaxValue) throw new WireException("Invalid custom chat channel id.");
+
+            string name = Truncate(reader.ReadString() ?? "", MaxChannelNameChars);
+            var flags = (ChatChannelFlags)reader.ReadByte();
+            string owner = Truncate(reader.ReadString() ?? "", MaxPlayerIdBytes);
+            ulong rawMembers = reader.ReadVarUInt();
+            if (rawMembers > int.MaxValue) throw new WireException("Invalid custom chat channel member count.");
+
+            channels[i] = new ChatChannelView((ushort)rawId, name, flags, owner, (int)rawMembers);
+        }
+
+        return new ChatChannelRoster(serverFlags, channels);
+    }
+
+    /// <summary>
+    /// Writes a custom chat channel notice (<see cref="ServerMessage.ChatChannelNotice"/>).
+    /// </summary>
+    public static void WriteChatChannelNotice(WireWriter writer, ChatChannelNotice notice)
+    {
+        writer.WriteByte((byte)ServerMessage.ChatChannelNotice);
+        writer.WriteByte((byte)notice.Kind);
+        writer.WriteString(Truncate(notice.Channel, MaxChannelNameChars));
+        writer.WriteString(Truncate(notice.Detail, MaxPlayerIdBytes));
+    }
+
+    /// <summary>
+    /// Reads a custom chat channel notice (the kind byte already taken).
+    /// </summary>
+    public static ChatChannelNotice ReadChatChannelNotice(WireReader reader)
+    {
+        var kind = (ChatChannelNoticeKind)reader.ReadByte();
+        string channel = Truncate(reader.ReadString() ?? "", MaxChannelNameChars);
+        string detail = Truncate(reader.ReadString() ?? "", MaxPlayerIdBytes);
+        return new ChatChannelNotice(kind, channel, detail);
     }
 
     /// <summary>
@@ -1068,6 +1484,56 @@ public static class HubProtocol
     }
 
     /// <summary>
+    /// Writes the server's join rules (<see cref="ServerMessage.ServerRules"/>): the rules hash, whether this player already accepted it, and each
+    /// rule line (capped to <see cref="MaxRules"/> rules of <see cref="MaxRuleChars"/> characters).
+    /// </summary>
+    public static void WriteServerRules(WireWriter writer, ServerRulesPayload payload)
+    {
+        writer.WriteByte((byte)ServerMessage.ServerRules);
+        writer.WriteString(payload.Hash);
+        writer.WriteByte((byte)(payload.Accepted ? 1 : 0));
+        int count = Math.Min(MaxRules, payload.Rules.Count);
+        writer.WriteVarUInt((uint)count);
+        for (int i = 0; i < count; i++) writer.WriteString(Truncate(payload.Rules[i], MaxRuleChars));
+    }
+
+    /// <summary>
+    /// Reads the server's join rules (<see cref="WriteServerRules"/>, the kind byte already taken).
+    /// </summary>
+    public static ServerRulesPayload ReadServerRules(WireReader reader)
+    {
+        string hash = reader.ReadString() ?? "";
+        bool accepted = reader.ReadByte() != 0;
+        int count = (int)reader.ReadVarUInt();
+        if (count < 0 || count > MaxRules) throw new WireException("Too many server rules.");
+
+        var rules = new string[count];
+        for (int i = 0; i < count; i++) rules[i] = Truncate(reader.ReadString() ?? "", MaxRuleChars);
+
+        return new ServerRulesPayload(hash, rules, accepted);
+    }
+
+    /// <summary>
+    /// Writes the player's acceptance of the server rules identified by <paramref name="hash"/> (<see cref="ClientMessage.RulesAccepted"/>).
+    /// </summary>
+    public static void WriteRulesAccepted(WireWriter writer, string hash)
+    {
+        writer.WriteByte((byte)ClientMessage.RulesAccepted);
+        writer.WriteString(hash);
+    }
+
+    /// <summary>
+    /// Truncates <paramref name="text"/> to at most <paramref name="maxChars"/> UTF-16 units without splitting a surrogate pair.
+    /// </summary>
+    static string Truncate(string text, int maxChars)
+    {
+        int count = Math.Min(maxChars, text.Length);
+        if (count > 0 && count < text.Length && char.IsHighSurrogate(text[count - 1])) count--;
+
+        return text[..count];
+    }
+
+    /// <summary>
     /// Writes a message of a kind with no fields (<see cref="ClientMessage.KeepAlive"/>, <see cref="ClientMessage.Resync"/>,
     /// <see cref="ClientMessage.Bye"/>).
     /// </summary>
@@ -1125,6 +1591,45 @@ public static class HubProtocol
     /// <paramref name="text"/> with each control character (a line break, a tab) made a space: one line of plain text (a chat message, a ban's reason).
     /// </summary>
     public static string Flatten(string text) => string.Concat(text.Select(c => char.IsControl(c) ? ' ' : c));
+
+    /// <summary>
+    /// Splits <paramref name="text"/> into whitespace-separated arguments, keeping double-quoted phrases together and handling <c>\"</c>/<c>\\</c>
+    /// escapes inside quotes.
+    /// </summary>
+    public static List<string> SplitArgs(string text)
+    {
+        var result = new List<string>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length) break;
+
+            var sb = new System.Text.StringBuilder();
+            bool inQuotes = false;
+            while (i < text.Length && (inQuotes || !char.IsWhiteSpace(text[i])))
+            {
+                char c = text[i++];
+                if (inQuotes && c == '\\' && i < text.Length && text[i] is '"' or '\\')
+                {
+                    sb.Append(text[i++]);
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    continue;
+                }
+
+                sb.Append(c);
+            }
+
+            result.Add(sb.ToString());
+        }
+
+        return result;
+    }
 
     /// <summary>
     /// Whether <paramref name="id"/> is an id a hello may carry: not empty, at most <see cref="MaxPlayerIdBytes"/> bytes, no control characters.

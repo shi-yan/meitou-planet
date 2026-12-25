@@ -326,6 +326,11 @@ public sealed class TaskHandlers
     List<Action>? _undo;
 
     /// <summary>
+    /// The engine's and other mods' handlers the registering mod's take the place of (<see cref="TellTakenOver"/>).
+    /// </summary>
+    List<string>? _takenOver;
+
+    /// <summary>
     /// Whether a system's <see cref="ITaskOwner.RegisterTasks"/> runs now: registering is allowed only then.
     /// </summary>
     bool _open;
@@ -342,6 +347,7 @@ public sealed class TaskHandlers
         {
             var before = _handlers[(byte)task];
             _undo.Add(() => _handlers[(byte)task] = before);
+            TellTakenOver($"task {task}", before);
         }
 
         _handlers[(byte)task] = handler;
@@ -403,6 +409,7 @@ public sealed class TaskHandlers
         try
         {
             owner.RegisterTasks(this);
+            if (_takenOver is { } taken) Console.Error.WriteLine($"mod       {mod}: its task handlers take over {string.Join(", ", taken)}");
         }
         catch (Exception e)
         {
@@ -412,7 +419,7 @@ public sealed class TaskHandlers
         }
         finally
         {
-            (_mod, _claimed, _undo, _guard, _open) = (null, null, null, null, false);
+            (_mod, _claimed, _undo, _guard, _open, _takenOver) = (null, null, null, null, false, null);
         }
     }
 
@@ -428,6 +435,18 @@ public sealed class TaskHandlers
     /// <paramref name="handler"/> as registered: guarded while a mod's system registers (<see cref="RegisterMod"/>), else as it is.
     /// </summary>
     ITaskHandler Guarded(ITaskHandler handler) => _guard is { } guard ? new ModTaskHandler(handler, guard.Faults, guard.System) : handler;
+
+    /// <summary>
+    /// Notes that the registering mod's handler takes the place of <paramref name="before"/> for <paramref name="what"/>, the engine's or another
+    /// mod's (null: nobody's); logged once the mod's registration went through.
+    /// </summary>
+    void TellTakenOver(string what, ITaskHandler? before)
+    {
+        if (before is null) return;
+
+        string whose = before is ModTaskHandler { Owner: { } owner } ? owner == _mod ? "" : $"mod '{owner}'" : "the game";
+        if (whose.Length > 0) (_takenOver ??= []).Add($"{what} from {whose}");
+    }
 
     /// <summary>
     /// The registering mod takes <paramref name="row"/> in <paramref name="table"/>: a row from 1000 up another mod claimed or registered is refused
@@ -450,6 +469,7 @@ public sealed class TaskHandlers
         }
 
         bool had = table.TryGetValue(row, out var before);
+        if ((int)row < SimulationExtensions.FirstModCode) TellTakenOver($"task row {row}", before);
         _undo!.Add(() =>
         {
             if (had) table[row] = before!;
@@ -533,9 +553,8 @@ public static class TaskStart
         if (handler is not null) handler.Start(world, slot, request);
         else
         {
-            ref var n = ref table.Next[slot];
-            n.Task = (byte)request.Task;
-            n.TaskTime = 0;
+            table.SetTask(slot, request.Task);
+            table.Next[slot].TaskTime = 0;
         }
 
         Stamp(table, slot);
@@ -617,9 +636,8 @@ public static class TaskStart
         else
         {
             MovementSystem.Stop(table, slot);
-            ref var n = ref table.Next[slot];
-            n.Task = (byte)request.Task;
-            n.TaskTime = 0;
+            table.SetTask(slot, request.Task);
+            table.Next[slot].TaskTime = 0;
         }
 
         Stamp(table, slot);
@@ -631,7 +649,7 @@ public static class TaskStart
     /// </summary>
     public static void Step(CharacterTable table, int slot, CharacterTask task)
     {
-        table.Next[slot].Task = (byte)task;
+        table.SetTask(slot, task);
         Stamp(table, slot);
     }
 
@@ -763,14 +781,14 @@ public static class TaskStart
         if (current != CharacterTask.Attack) world.Tasks.Of(cold, current)?.End(world, slot, current, reason);
         if (reason != TaskEnd.Replaced)
         {
-            cold.SpeedGroup = -1;
+            // The end of a move does not leave the speed group, only another row's start does (FUN_1405c6ec0): the next queued move keeps the pace.
+            if (reason != TaskEnd.Done || cold.OrderQueue.Front is not { IsMove: true }) cold.SpeedGroup = -1;
             MovementSystem.Stop(table, slot);
         }
         if (reason == TaskEnd.Done)
         {
-            ref var n = ref table.Next[slot];
-            n.Task = (byte)resume;
-            n.TaskTime = 0;
+            table.SetTask(slot, resume);
+            table.Next[slot].TaskTime = 0;
         }
 
         cold.Running = null;

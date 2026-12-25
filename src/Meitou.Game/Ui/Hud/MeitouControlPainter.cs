@@ -21,7 +21,7 @@ internal sealed class MeitouControlPainter
     /// Cached geometry of one edit box drawn this frame, for click-to-caret placement (<see cref="EditCaretAt"/>).
     /// </summary>
     readonly record struct EditBoxRecord(UiRect Box, float TextX, float TextY, float PixelSize, string Text, bool Focused,
-        IReadOnlyList<string>? Lines = null, float LineStep = 0f, bool Wrap = false, string Align = "Left Top");
+        IReadOnlyList<string>? Lines = null, float LineStep = 0f, string Align = "Left Top");
 
     /// <summary>
     /// Cache key for wrapped caption layout: text, quantized wrap width, quantized pixel size, and font atlas generation.
@@ -521,35 +521,32 @@ internal sealed class MeitouControlPainter
         var layout = GetOrBuildTextLayout(canvas.Renderer, c.Caption, wrap ? content.Width : 0f, px);
         float lineH = layout.LineHeight;
         float totalH = MathF.Max(lineH, layout.Lines.Length * lineH);
-        float startY = align.Contains("Bottom", StringComparison.OrdinalIgnoreCase)
-            ? content.Y + content.Height - totalH
-            : align.Contains("Top", StringComparison.OrdinalIgnoreCase)
-                ? content.Y
-                : content.Y + (content.Height - totalH) * 0.5f;
+        bool scrolled = TryReadTextScroll(c, out float scroll);
+        float startY = scrolled ? content.Y - scroll : TextTop(content, totalH, align);
 
         if (isEdit && (wrap || StripTags(c.Caption).Contains('\n')))
         {
             string plain = StripTags(c.Caption);
-            var editLines = wrap ? canvas.Renderer.WrapText(plain, content.Width, px) : plain.Split('\n');
+
+            // A read-only box shows its caption's colour tags, an edited one its text as typed.
+            bool coloured = !focused && !UiPainter.IsTypedCaption(c);
+            IReadOnlyList<string> editLines = coloured
+                ? Array.ConvertAll(layout.Lines, StripTags)
+                : !wrap ? plain.Split('\n')
+                : UiPainter.IsTypedCaption(c) ? canvas.Renderer.WrapEditText(plain, content.Width, px) : canvas.Renderer.WrapText(plain, content.Width, px);
             float editLineH = canvas.Renderer.LineHeight(px);
             float editTotalH = MathF.Max(editLineH, editLines.Count * editLineH);
-            float editStartY = align.Contains("Bottom", StringComparison.OrdinalIgnoreCase)
-                ? content.Y + content.Height - editTotalH
-                : align.Contains("Top", StringComparison.OrdinalIgnoreCase)
-                    ? content.Y
-                    : content.Y + (content.Height - editTotalH) * 0.5f;
-            int[][]? map = focused && editLines.Count > 0 ? UiPainter.MapLineIndices(plain, editLines, wrap) : null;
-            if (map is not null)
-            {
-                int caret = Math.Clamp(ReadInt(c.Properties, "CaretIndex", plain.Length), 0, plain.Length);
-                var (caretLine, _) = UiPainter.IndexToLineCol(map, caret);
-                editStartY -= MathF.Max(0f, (caretLine + 1) * editLineH - content.Height);
-            }
+            int[][]? map = focused && editLines.Count > 0 ? UiPainter.MapLineIndices(plain, editLines) : null;
+
+            // The first line's top: aligned while the text fits, else at the box's top, moved up by the bar or to the caret's line.
+            float editStartY = (editTotalH < content.Height ? TextTop(content, editTotalH, align) : content.Y)
+                - WrappedEditScroll(c, plain, map, editLines.Count, content.Height, editLineH);
 
             canvas.Renderer.PushClip(content);
             PaintWrappedEditCaret(canvas.Renderer, c, plain, editLines, content, new Vector2(content.X, editStartY), px, editLineH, editLineH,
                 baseColour, wrap, align, map);
-            for (int i = 0; i < editLines.Count; i++)
+            if (coloured) DrawColouredLines(canvas.Renderer, layout, content, editStartY, px, baseColour, align, shadow, tooltipRemap);
+            for (int i = 0; i < editLines.Count && !coloured; i++)
             {
                 if (editLines[i].Length == 0) continue;
                 float y = editStartY + i * editLineH;
@@ -571,16 +568,92 @@ internal sealed class MeitouControlPainter
             PaintEditCaret(canvas.Renderer, c, plain, content, new Vector2(editX, startY), px, lineH, baseColour);
         }
 
-        Vector4 currentColour = baseColour;
+        if (scrolled) canvas.Renderer.PushClip(content);
+        DrawColouredLines(canvas.Renderer, layout, content, startY, px, baseColour, align, shadow, tooltipRemap);
+        if (scrolled) canvas.Renderer.PopClip();
+    }
+
+    /// <summary>
+    /// Draws the lines of <paramref name="layout"/> that show in <paramref name="content"/>, the first at <paramref name="top"/>, in their inline
+    /// colours; a colour set on a line above the box carries on into it.
+    /// </summary>
+    static void DrawColouredLines(MeitouUiRenderer renderer, CachedTextLayout layout, UiRect content, float top, float px, Vector4 baseColour,
+        string align, bool shadow, bool tooltipRemap)
+    {
+        Vector4 colour = baseColour;
         for (int i = 0; i < layout.Lines.Length; i++)
         {
-            float y = startY + i * lineH;
-            if (y + lineH < content.Y - 2f || y > content.Y + content.Height + 2f) continue;
+            float y = top + i * layout.LineHeight;
+            if (y > content.Y + content.Height + 2f) return;
+            if (y + layout.LineHeight < content.Y - 2f)
+            {
+                var (_, runs) = MyGuiTextTags.Parse(layout.Lines[i]);
+                if (runs.Count > 0) colour = RunColour(runs[^1].Colour, baseColour.W, tooltipRemap);
+                continue;
+            }
 
             float x = UiTextLayout.LineLeft(content, layout.Widths[i], align);
-            currentColour = DrawColouredLine(canvas.Renderer, layout.Lines[i], x, y, px, currentColour, baseColour.W, shadow, tooltipRemap);
+            colour = DrawColouredLine(renderer, layout.Lines[i], x, y, px, colour, baseColour.W, shadow, tooltipRemap);
         }
     }
+
+    /// <summary>
+    /// The colour an inline tag's <paramref name="rgb"/> draws with.
+    /// </summary>
+    static Vector4 RunColour(Vector3 rgb, float alpha, bool tooltipRemap) => new(tooltipRemap ? RemapTooltipPlateRgb(rgb) : rgb, alpha);
+
+    /// <summary>
+    /// The top of text <paramref name="height"/> tall in <paramref name="area"/> as the <c>TextAlign</c> words <paramref name="align"/> place it:
+    /// at the bottom, at the top (<c>Default</c> is MyGUI's left and top), else centred.
+    /// </summary>
+    static float TextTop(UiRect area, float height, string align) =>
+        align.Contains("Bottom", StringComparison.OrdinalIgnoreCase) ? area.Y + area.Height - height
+        : align.Contains("Top", StringComparison.OrdinalIgnoreCase) || UiTextLayout.HasAlignWord(align, "Default") ? area.Y
+        : area.Y + (area.Height - height) * 0.5f;
+
+    /// <summary>
+    /// Reads the non-negative <c>TextScroll</c> property from <paramref name="c"/> when present.
+    /// </summary>
+    static bool TryReadTextScroll(UiControl c, out float scroll)
+    {
+        if (c.Properties.TryGetValue("TextScroll", out string? scrollText)
+            && float.TryParse(scrollText, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+        {
+            scroll = MathF.Max(0f, parsed);
+            return true;
+        }
+
+        scroll = 0f;
+        return false;
+    }
+
+    /// <summary>
+    /// Vertical scroll for a wrapped edit box of <paramref name="lineCount"/> lines: its bar's position (<c>TextScroll</c> of
+    /// <c>TextScrollMax</c>, by its share of this text's own range, whose line step differs from the measured one) moved to the caret line while
+    /// the box follows it (<see cref="MyGuiPresentation.FollowCaretProperty"/>); without a bar enough to keep the caret line in view when focused.
+    /// </summary>
+    internal static float WrappedEditScroll(UiControl c, string plain, int[][]? map, int lineCount, float innerH, float step)
+    {
+        bool barred = TryReadTextScroll(c, out float scroll);
+        if (barred && float.TryParse(c.Properties.GetValueOrDefault("TextScrollMax"), NumberStyles.Float, CultureInfo.InvariantCulture, out float max)
+            && max > 0f)
+        {
+            scroll = scroll / max * MathF.Max(0f, lineCount * step - innerH);
+        }
+
+        if (map is null || barred && c.Properties.GetValueOrDefault(MyGuiPresentation.FollowCaretProperty) != "true") return scroll;
+
+        int caret = int.TryParse(c.Properties.GetValueOrDefault("CaretIndex"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)
+            ? Math.Clamp(v, 0, plain.Length)
+            : plain.Length;
+        var (caretLine, _) = UiPainter.IndexToLineCol(map, caret);
+        return MyGuiPresentation.KeepInView(scroll, caretLine * step, step, innerH);
+    }
+
+    /// <summary>
+    /// How far <paramref name="c"/>'s bar scrolled its text up (<c>TextScroll</c>), 0 without a bar.
+    /// </summary>
+    internal static float TextScroll(UiControl c) => TryReadTextScroll(c, out float scroll) ? scroll : 0f;
 
     /// <summary>
     /// Records an edit box's single-line <paramref name="plain"/> text, drawn from <paramref name="origin"/> inside <paramref name="box"/>, for
@@ -607,7 +680,7 @@ internal sealed class MeitouControlPainter
     {
         bool focused = c.Properties.GetValueOrDefault("Focused") == "true";
         _lastRenderer = renderer;
-        _editBoxes.Add(new EditBoxRecord(box, origin.X, origin.Y, px, plain, focused, lines, lineStep, wrap, align));
+        _editBoxes.Add(new EditBoxRecord(box, origin.X, origin.Y, px, plain, focused, lines, lineStep, align));
         if (!focused) return;
 
         int selStart = ReadInt(c.Properties, "SelectionStart");
@@ -625,7 +698,7 @@ internal sealed class MeitouControlPainter
             return;
         }
 
-        var map = precomputedMap ?? UiPainter.MapLineIndices(plain, lines, wrap);
+        var map = precomputedMap ?? UiPainter.MapLineIndices(plain, lines);
         if (selLen > 0)
         {
             var (startLine, startCol) = UiPainter.IndexToLineCol(map, Math.Clamp(selStart, 0, plain.Length));
@@ -646,6 +719,7 @@ internal sealed class MeitouControlPainter
         {
             var (caretLine, caretCol) = UiPainter.IndexToLineCol(map, caret);
             float cx = LineLeftX(lines[caretLine]) + renderer.MeasureText(lines[caretLine][..caretCol], px);
+            if (wrap) cx = MathF.Min(cx, box.X + box.Width - 1.5f);
             float cy = origin.Y + caretLine * lineStep;
             renderer.Rect(new UiRect(cx, cy + 1f, 1.5f, MathF.Max(4f, lineH - 2f)), caretColour);
         }
@@ -693,8 +767,7 @@ internal sealed class MeitouControlPainter
             DrawSpan(renderer, segment, cursorX, y, px, colour, shadow);
             cursorX += renderer.MeasureText(segment, px);
 
-            var rgb = tooltipRemap ? RemapTooltipPlateRgb(run.Colour) : run.Colour;
-            colour = new Vector4(rgb, alpha);
+            colour = RunColour(run.Colour, alpha, tooltipRemap);
             pos = run.Start;
         }
 
@@ -851,14 +924,7 @@ internal sealed class MeitouControlPainter
             ? edit.TextX
             : UiTextLayout.LineLeft(edit.Box, renderer.MeasureText(lines[lineIndex], edit.PixelSize), edit.Align);
         int col = renderer.HitCharIndex(lines[lineIndex], edit.PixelSize, p.X - lineX);
-        var map = UiPainter.MapLineIndices(edit.Text, lines, edit.Wrap);
-        int index = map[lineIndex][col];
-        if (edit.Wrap && lineIndex == lines.Count - 1 && col == lines[lineIndex].Length)
-        {
-            while (index < edit.Text.Length && edit.Text[index] == ' ') index++;
-        }
-
-        return index;
+        return UiPainter.MapLineIndices(edit.Text, lines)[lineIndex][col];
     }
 
     /// <summary>

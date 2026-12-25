@@ -68,6 +68,14 @@ robes in slot 14 (845 ARMOUR records, 632 with a mesh), so a worn belt-slot ARMO
 or mask showed). A worn ITEM in `belt` (lanterns) shows its lantern: the light and the meshes of its physics attachment (`Loadout.Carried`,
 [lights](formats/lights.md#carried-lanterns)).
 A code mod's equipment slot ([modding](modding.md#registration-surface)) is drawn the same way: its ARMOUR as clothing, its ITEM as carried.
+RACE `natural armour` (fcs.def "added on top of anything they are wearing") is not drawn: `kenshi_x64.exe` (1.0.65, 1.0.68) does not hold the name
+(**Verified**, string search), while it looks the race's other lists up by names it holds (`combat anatomy`, `limb replacement`, `severed limbs`).
+No base race fills the list; some mods' races do (#3613).
+
+**Verified** against the merged Skeleton Arm records (`95747-Newwworld.mod`, `95748-Newwworld.mod`) and their Ogre vertex weights.
+`ROBOT-ARM_LEFT_Male.mesh` and `ROBOT-ARM_RIGHT_Male.mesh` use the upper arm, forearm and hand on `male_skeleton.skeleton`.
+Their ROBOT-LIMBS material uses `Skeleton_MarkII_Limb-Replacer_DIF_HI.dds`. The [Christmas snowman](game/ui-input.md#christmas-special)
+poses these meshes once for both the title and the Hub. Its workshop arms remain the fallback.
 
 **Verified** (decompilation, `AppearanceBase::setupItemMaterial` `FUN_140536210`): an attached item without a material record whose type is
 LIMB_REPLACEMENT (111) gets the appearance's body material (its textures, skin tone and stat-driven normal blend). The races' stumps
@@ -151,7 +159,7 @@ player squad, floor(weirdness x 10) goes into the generated morph mesh's name (w
 
 CHARACTER `race` overrides the body file's race (fcs.def "will override race in .body file"; the viewer
 follows this, not traced). The candidates (`Faction::chooseARace` `FUN_1407ff1a0`, **Verified** in outline): the squad template's
-`race override` (7 templates) when one is given, else the CHARACTER's `race`, else the faction's `races` (the faction the character is made for: a squad member's is its squad's, the template's `faction` else the town's, which `createRandomSquad` `FUN_140583a10` hands every member and a `slaves` squad its own template's, **Verified** decompile; so the `UC town racists` (template faction United Heroes League) draw from its Greenlander-only `races` in any town, #1050); a weighted draw by the reference value, where an entry of value 0 or less is never drawn (**Verified** for the faction list, `FUN_1407fe270`, and for the CHARACTER's and the override's lists, whose reader `FUN_1409b9400` adds only entries above 0 whose target it finds as a RACE record by id, `FUN_1406bfe60`: a record that only a change created counts, #2773). A CHARACTER whose `race` list is not empty but has no entry above 0 gets the list's first entry instead of the faction's races (**Verified**: `FUN_1407ff1a0` returns the list's first reference when the draw's map is empty and the list is not; Interesting Recruits' Katharciss `Cannibal` and Delend `Cannibal Skav`, both value 0, #2157; `CharacterGenerator.RaceCandidates`). The body file is not consulted for the race (**Verified**: `FUN_140581770` calls `chooseARace` with the CHARACTER and fills the chosen race's appearance from the body afterwards, `FUN_1406c3a70` has no race read); Meitou uses the body file's race only after
+`race override` (7 templates) when one is given (skipped for ANIMAL_CHARACTER type 76, **Verified** decompile `FUN_1407ff1a0`), else the CHARACTER's or ANIMAL_CHARACTER's `race`, else the faction's `races` (the faction the character is made for: a squad member's is its squad's, the template's `faction` else the town's, which `createRandomSquad` `FUN_140583a10` hands every member and a `slaves` squad its own template's, **Verified** decompile; so the `UC town racists` (template faction United Heroes League) draw from its Greenlander-only `races` in any town, #1050); a weighted draw by the reference value, where an entry of value 0 or less is never drawn (**Verified** for the faction list, `FUN_1407fe270`, and for the CHARACTER's and the override's lists, whose reader `FUN_1409b9400` adds only entries above 0 whose target it finds as a RACE record by id, `FUN_1406bfe60`: a record that only a change created counts, #2773). A CHARACTER whose `race` list is not empty but has no entry above 0 gets the list's first entry instead of the faction's races (**Verified**: `FUN_1407ff1a0` returns the list's first reference when the draw's map is empty and the list is not; Interesting Recruits' Katharciss `Cannibal` and Delend `Cannibal Skav`, both value 0, #2157; `CharacterGenerator.RaceCandidates`). The body file is not consulted for the race (**Verified**: `FUN_140581770` calls `chooseARace` with the CHARACTER and fills the chosen race's appearance from the body afterwards, `FUN_1406c3a70` has no race read); Meitou uses the body file's race only after
 when all of those give none (engine fallback; the 19 base-game CHARACTERs with a body and no race list either have an old-format body without a type 66 record or are mod characters). Whenever a character loads a body file, `CharacterGenerator.Generate` stamps the chosen `race` and `sex female` onto the loaded body record so later look rebuilds and saves keep them. With no candidate the original logs "Missing race" and uses RACE `17-gamedata.quack` (Greenlander) **by id**
 (`FUN_140074f00`, `FUN_140538360`, **Verified** read), so a translation mod that renames it changes nothing.
 
@@ -186,13 +194,48 @@ ride in the body vertices' colour Y, the mask in the instance flags (`CharacterC
 an unnamed root-chain bone (pelvis) is no limb. The part-map bit (**Verified** read, `FUN_140075600` / `FUN_140071f90`): the race's `part map male` / `part map female`
 image loaded by name through Ogre's resources; a DXT1-5 file is refused (logged "Convert this to png instead"), so no bits. Each body vertex samples the
 texel (clamp(int(W x u)), clamp(int(H x v))) at its UV; with alpha > 0 an exact table colour sets its bit, any other colour is logged as invalid and sets
-none. Meitou: `CharacterContent.MarkBody` (vertex colour Y: limb bits 0-3, part bits from 4), `CharacterAppearance.HiddenParts` in instance flags bits 18-27.
+none. Meitou: `CharacterContent.MarkBody` (vertex colour Y: limb bits 0-3, the part bit's index + 1 in bits 4-7), `CharacterAppearance.HiddenParts` in
+instance flags bits 18-27.
 Meitou's decapitation (not the original's): vertex bit 14 marks every vertex of the Head part's bones, hidden by instance flag 28 (`CharacterAppearance.Headless`); flag 29 draws only them (a cut-off head, `HeadOnly`).
 Which region each colour marks is the race's own choice (data, not engine). **Observed** (scratch survey of `human_male`/`human_female` with
 `MaleMask_Default.png`/`FemaleMask_Default.png`): white the chest (Y 14-15), red shoulders and upper arms (13-15), green a hip band (11-13); robots' `robot_mask.png`
 is all red. 19 base ARMOURs use `hide parts` (coats 0x3, robes 0x5, plate jackets and skin suits 0x7, ninja rags 0x4).
 Boots (slot 9, not `is locked`) on a character with exactly one fitted leg prosthetic lose that leg's half (`AppearanceBase_SetupItemMaterial`,
 **Observed**): left leg replaced collapses the x >= 0 half, right the x < 0 half. Meitou: `CharacterPart.HideSide`, instance flag bits 16-17.
+
+### Hidden body regions
+
+Engine extension, not in the original (which hides only by `hide parts`, `hide hair` and `hide beard`): a worn item, a code mod's look extras or a
+code mod's live layer hides named regions of the body, so a closed helmet, gauntlets, boots, a one-sided prosthetic or an open-back plate do not show
+the skin through them. A live layer can also show regions whatever hides them (an open visor, rolled-up sleeves;
+[modding](modding.md#hidden-body-regions)). Display only: hits, coverage and armour are unchanged.
+
+- **Data**: a worn ARMOUR's or WEAPON's string `hide body`, a list of names split by `,` or `;` (any case and spacing). Regions: `head`, `neck`,
+  `chest front`, `chest back`, `belly front`, `lower back`, `pelvis`, and per side (`left`/`right`) `upper arm`, `forearm`, `hand`, `thigh`, `shin`,
+  `foot`. Groups: `arms`, `legs`, `hands`, `feet`, `left arm`, `right arm`, `left leg`, `right leg`, `chest` (both chest regions), `trunk` (chest,
+  belly front, lower back), `front`, `back`, `all`. A name that is no region is a note on the look and hides nothing. `hide hands` true is `hands`.
+  The regions of every worn item add up (`CharacterAppearance.HiddenRegions`, `BodyRegionNames`). A costume swap (`WithCostume`) shows what the
+  pieces it took off hid, then hides again what every worn armour, worn unarmed weapon and the look extras hide.
+- **Head**: hiding it hides the body's head only, never a worn item, and leaves out the parts in the hair and beard slots. It keeps no hat-hidden
+  hair (`HiddenHair`), so [dynamic hair fitting](character-renderer.md) has none to bring back. A costume swap that uncovers the head puts the
+  body's hair and beard back as a look is built: under a hat that hides hair the hair is kept for fitting, and an item that hides the beard keeps it off.
+- **Regions** (`BodyRegionMap`): a body vertex's heaviest bone decides. The race's head part's bones are the head; an arm's or leg's bones (the limb
+  map above) are the hand or foot (`Hand`, `Finger`, `Foot`, `Toe` in the bone's or its nearest named ancestor's name), the forearm or shin
+  (`Forearm`, `Calf`, `Shin`), else the upper arm or thigh; `Neck` the neck; `Pelvis` and the root the pelvis; the rest of the trunk (spine, clavicles,
+  breasts) is the chest from the height of `Spine2`'s bind joint up and the belly below, each split into front and back by the spine (the line
+  through the pelvis, spine and neck joints in the bind pose, at the vertex's height; +Z forward). **Verified** by `BodyRegionTests` on the base
+  game's `human_male` and `human_female` with the Greenlander anatomy: every region marks vertices, the head's all carry the head bit, left (+X)
+  and right lie apart, fronts ahead of backs, the limbs' regions stacked down the hanging arms and legs. The female body's trunk is nearly all
+  `Spine2`'s (the spine bones hold 62 vertices), hence the split by height and not by bone.
+- **Drawing**: each body vertex carries its region's index + 1 in bits 8-12 of its colour Y (`CharacterContent.RegionShift`); the body's draw row
+  carries the hidden regions' mask (the look's and the live layers' hides, less the layers' shows) as a whole number, read back with
+  `uint(w + 0.5)`, in the w of its last-frame matrix's fourth row (`CharInstance.PreviousModel.M44`, which the motion vectors do not read; a
+  surface hook reads 0 there on body vertices), the traced characters' job in its matrix's M44. Every character pass binds all nine instance rows
+  (`CharacterShaders.InstanceRows`) for it. The colour, depth, visibility and traced passes hide a vertex of a hidden region like a hidden limb;
+  a traced body is built again when its mask changes, and a portrait drawn again when the live layers' change. A look's regions change with the
+  look; a live layer's reach the next frame without building it again.
+- **Armour fit**: female-worn armour pushed clear of the body (`ArmourClipFix`) is not pushed where the nearest skin is hidden, by the look's
+  `hide parts` or its regions (not the live layers': the fitted mesh is kept with the look).
 
 ### Weapon parts and their material
 
@@ -230,10 +273,9 @@ Engine extension, not in the original: a WEAPON of `skill category` 5 (Unarmed; 
 - **Icon**: an instance carries a manufacturer's model as its material, which its look ignores, so the picture of the record's own first
   `material`, `<item>.<own material>.png`, comes before one of the model's name (`ItemIcons.WornWeaponPicture`): a mod ships one icon for
   every grade.
-- **Hidden hands**: with `hide hands` true (a bool only mods set), the body's hand vertices are not drawn while it is worn, so a weapon that
-  encloses the fist shows no fingers through it (`CharacterAppearance.HiddenHands`). Every body vertex carries bit 22 and, when its heaviest
-  bone is `Bip01 L Hand` / `Bip01 R Hand` or below it, bit 20 / 21 in its colour Y (`CharacterContent.MarkBody`); the body's instance flags
-  carry the hidden hands in bits 16-17, which on other parts are the boots' collapsed side.
+- **Hidden hands**: with `hide hands` true (a bool only mods set), the body's hands are not drawn while it is worn, so a weapon that
+  encloses the fist shows no fingers through it: the `hands` [hidden body regions](#hidden-body-regions) (`CharacterAppearance.HiddenHands`
+  remains). A worn weapon's `hide body` hides its regions too.
 - **Base game**: no such item. **Observed** (records read from `gamedata.base`, `Newwworld.mod` and `rebirth.mod`, 2026-11-19): the only
   WEAPONs of category 5 are `FISTS` and `FISTS- robo`, the races' fists, which no one equips.
 
@@ -262,7 +304,8 @@ white second colour for Bounty Hunters), which paints the colour map's second re
 Meitou (`CharacterAppearance.Build`) draws `human_male.mesh` the same way and ignores CHARACTER `mesh`. **Observed** (a 664-mod save, `draw-state`): 6 of 760 characters were of race
 `Hive Scout Drone` `16-HiverScoutmesh.mod`, a stub left by `Animation - Collection Pack.mod` changing a record of a mod that is not loaded; before
 this rule they were never drawn (the look failed to build, cached, silently). A look that still fails to build prints one
-`characters a look failed to build ...` line and is marked by the debug square (`CharacterFeed.DrawMarkers`). Reproduce with
+`characters a look failed to build ...` line. Only Vulkan's Character boxes overlay marks undrawn characters with faction-coloured
+squares (`CharacterFeed.DrawMarkers`). Reproduce with
 `spawn-at <x> <z> --race "Hive Scout Drone"` and `draw-state`. The race's texture names (empty here) are copied as they are into the character
 material's parameters (`FUN_140070790`, `diffuse` to `diffuseMap`), and `Character`'s `diffuseMap` in `character.material` names no default texture.
 
@@ -423,17 +466,22 @@ exe decompile unless marked; Meitou: `CharacterDraft` (data), `EditCharacter` / 
   arrows, value name, "n/count"; captions "Face", "Hair", "Beard"), a slider `Kenshi_Slider` (name box, `Kenshi_ScrollBar` with arrows, value
   box), the hair colour one `Kenshi_MultiSlider` "Hair colour" with "Colour", "Saturation", "Brightness". Captions are catalog messages, not
   upper-cased. The rows scale with the screen (55 layout px = 73 px at 1440p in the vanilla screenshot). Meitou: a code mod's rows follow the
-  game's on their tab, in those templates and the window's own skins ([modding](modding.md), "Character editor rows"). Meitou: the wheel over a list row steps its choice as
-  its arrows do (wheel down: the next); over a slider's bar it moves the bar, elsewhere on the rows it scrolls them.
-- **Tabs** (`FUN_1405ebd50`, Body first): FACE = head list (if more than one) + XML Face ranges + colours; BODY = "Idle stance" slider, then
-  `Skin Tone` (vec3 interpolated; only with more than one colour), then XML Body ranges, then other colours (order also seen in the original's
+  game's on their tab, in those templates and the window's own skins ([modding](modding.md), "Character editor rows"). Meitou: the wheel over
+  an enabled list row steps its choice as its arrows do (wheel down: the next); over a slider's bar it moves the bar, elsewhere on the rows it
+  scrolls them.
+- **Tabs** (`FUN_1405ebd50`, Body first): FACE = head list (**Verified**: the row is skipped with no head and gets `setEnabled(count > 1)`, the
+  heads being the race's of the gender with a `texture map` (`FUN_140074680`) that are `playable` (`FUN_140079bb0`); **Observed**: a
+  Scorchlander of either gender shows its one head with "1/1" and dimmed arrows; every head of the playable base races is `playable`; Meitou: the look
+  of a character who already wears another of the race's heads keeps it, and the list holds it while it is worn) + XML Face ranges + colours; BODY = "Idle stance" slider, then `Skin Tone`
+  (vec3 interpolated; only with more than one colour), then XML Body ranges, then other colours (order also seen in the original's
   screen); Meitou adds `Metal shine` (0..100) last on BODY for a race with `is robot` (skeletons; `LookMetalShine`): the float
   `meitou metal shine` on the look record (the original ignores it; RESET and a new race's look drop it), 65 without it, the metal share of the
   body's bare parts, seen only with the Advanced materials metal part on, so not in the Faithful look ([character
-  renderer](character-renderer.md), "Metal"); HAIR = Hair (attach slot 2) and Beard (13) lists with
-  "None" (if more than one entry), hair colour multi-slider `Hair Colour` / `Hair Saturation` / `Hair Brightness` 0..100. No Personality tab, no
-  Age. Plain ranges store the integer as the float key; target ranges store value x 0.01 in `target`, a negative value x -0.01 in
-  `target_opposite` (the editor shows the reverse). Meitou: women get no beard list (generator rule).
+  renderer](character-renderer.md), "Metal"); HAIR = a Hair (attach slot 2) and a Beard (13) list, each made when the race lists a `playable` hair of
+  that slot and enabled, as the head list is, only with more than one entry (**Verified**), then the hair colour multi-slider `Hair Colour` /
+  `Hair Saturation` / `Hair Brightness` 0..100. Meitou: both lists start with "None" and hold the hairs that are not `playable` too, and a list with
+  "None" alone is left out. No Personality tab, no Age. Plain ranges store the integer as the float key; target ranges store value x 0.01 in `target`,
+  a negative value x -0.01 in `target_opposite` (the editor shows the reverse). Meitou: women get no beard list (generator rule).
 - **Idle stance**: slider 1..n over a list built once (`FUN_14007d480`, from the idle list of `FUN_1405bbd40`): ANIMATION records in the
   original's list order (`FUN_1406c0420`: the per-type map by string id, [boost-unordered](formats/boost-unordered.md)), not data order, that
   are `idle`, not `disabled`, `weather type` < 1, `layer` not `overlay`, `has weapon L` and `R` both 0, not `crouched`. Writes
@@ -472,11 +520,13 @@ exe decompile unless marked; Meitou: `CharacterDraft` (data), `EditCharacter` / 
   delta x sens x dt x -0.1); the wheel zooms (zoom -= wheel x sens x dt x 0.6, clamped). **Observed**: FACE and HAIR give head mode, BODY body.
   Meitou (`EditorOrbit`, `CharacterRenderer.Editor`, `WorldObjectRenderer.Stage`, `PlayerInterface.EditorBackdrop`): while the editor is open the
   world is not drawn (objects keep streaming); the edited character and the platform (a loose instance, its stage frame the character's turned
-  half round) are drawn into a UNORM stage texture with that lighting (`AtmosphereShaders.stageLight`, fog distance -2), which the interface puts
+  half round; the character upright on it, without the lean of a bed it lies in or of its carrier) are drawn into a UNORM stage texture with that
+  lighting (`AtmosphereShaders.stageLight`, fog distance -2), which the interface puts
   over `SandyGround.dds`, centred between the panels by a projection shift instead of the -3 offset. Orbit starts, limits and zooms are the
   exe's; drag and wheel speeds are engine choices. Its looks are close-ups: meshes without generated LOD levels, which were 99 % of a mesh's
   preparation (a hair 1-2 s; measured 2026-10-21), and the looks the next click can give (next RANDOMISE ALL roll, other gender, neighbouring
-  races, every head/hair/beard of the race) are prepared ahead; a click shows in 1-2 frames. **Blend**: a slider moves the character along: when a new preview look is ready it is drawn
+  races) are prepared ahead for the selected character only. Its head, hair and beard options warm one per frame.
+  **Blend**: a slider moves the character along: when a new preview look is ready it is drawn
   as the mix of the old and new values over 0.12 s, the interval of the throttled rebuild (`CharacterRenderer.Blend`): body shape, posture
   layers, face/body pose weights (morph set recomputed per frame in a scratch ring of `MorphArena`) and skin/hair colours; a look with another
   head, hair or clothes swaps at once.
@@ -547,6 +597,7 @@ Evidence scopes below apply only to their named sources/checks.
 - Order (Verified, `@ 140581770`)
 - Body shading (Observed, HLSL `character.hlsl` main_fs; parameters Verified where noted)
 - Hidden body parts (Verified, `@ 140075600`, `@ 140071f90`, `@ 140531cc0`; HLSL `skin.hlsl`)
+- Hidden body regions (Meitou's; regions Verified by `BodyRegionTests` on the base game's human bodies)
 - Hair meshes (Observed, HLSL; parameters Verified `@ 140532600`)
 - Worn clothing (Observed, HLSL `skin.hlsl`; parameters in runtime-materials.md)
 - Colour space (Observed)

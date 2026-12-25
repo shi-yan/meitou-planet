@@ -166,9 +166,22 @@ public static partial class SaveCapture
 
             FcsRecord? state = null;
             if (held && _entries.TryGetValue(id.Instance, out var entry) && entry.States.Count > 0)
+            {
                 state = _byId.GetValueOrDefault(entry.States[0]);
+                if (site.OriginalSpot is not null && _population.WildCentreOf(site.Index) is { } at &&
+                    (entry.Position.X != at.X || entry.Position.Z != at.Y))
+                    entry.Position = NestPosition(at);
+            }
 
             state ??= NewState(site, nest);
+            if (site.OriginalSpot is { } origin)
+            {
+                state.Floats[WildSite.OriginalX] = origin.X;
+                state.Floats[WildSite.OriginalZ] = origin.Y;
+                state.Bools["discovered"] = false;
+                state.Bools["explored"] = false;
+                state.Bools["recently discovered"] = false;
+            }
 
             // Loaded once: `started` (Observed: set on most nests near the player's path, meaning not decoded).
             if (_population.WildCentreOf(site.Index) is not null) state.Bools["started"] = true;
@@ -186,6 +199,11 @@ public static partial class SaveCapture
         }
 
         /// <summary>
+        /// Ground position for a new or relocated nest.
+        /// </summary>
+        Vector3 NestPosition(Vector2 centre) => new(centre.X, _world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y);
+
+        /// <summary>
         /// A new entry and GAMESTATE_TOWN for a nest that has loaded, remembered by the population; the town list is made first if needed.
         /// </summary>
         FcsRecord NewState(WildSite site, TownData nest)
@@ -197,7 +215,7 @@ public static partial class SaveCapture
             {
                 Id = QuickNumberId(Next()),
                 Target = nest.Id,
-                Position = new Vector3(centre.X, _world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y),
+                Position = NestPosition(centre),
                 Rotation = new Quaternion(0, 0, 0, 0),
             };
             var state = new FcsRecord
@@ -272,6 +290,7 @@ public static partial class SaveCapture
         var writer = new WildPlatoonWriter(builder, world, data, nests, options, clock, buildings, races, FactionsOf(builder.Game));
         WriteSiteSquads(world, data, population, writer);
         WriteStraySquads(world, data, population, writer);
+        writer.Flush();
     }
 
     /// <summary>
@@ -292,21 +311,24 @@ public static partial class SaveCapture
                 bool regenerates = site.Kind == WildKind.Nest && population.NestRegenerates(squad.TemplateId, site.Index);
                 if (!WritesSquad(world, squad, alive, every, regenerates, out var leader, out bool dead)) continue;
 
-                writer.Write(site, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+                writer.Write(site, squad.TemplateId, squad.Faction, squad.Purse, squad.Ai?.Current?.Id,
                     [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
-                    SnapshotOf(world, squad.Id), dead: dead, board: squad.Ai, ai: AiSave.Of(squad.Ai) ?? squad.SavedAi, squadId: squad.Id,
+                    SnapshotOf(world, squad.Id), dead: dead, stay: Ai.TownStay.Of(squad), ai: AiSave.OfSquad(squad), squadId: squad.Id,
                     canRegenerate: !squad.SlaveCreated, patrolGroup: squad.PatrolGroup);
             }
 
-            // Kept while the site is unloaded (the Meitou KeepWild switch): their characters as they were stored.
+            // Kept while the site is unloaded (the Meitou KeepWild switch, an occupier or a code mod's veto): their characters as they were stored,
+            // the living first, then the dead, as a stored platoon's (WriteStoredSquads).
             foreach (var k in population.KeptWildOf(site.Index))
             {
                 if (k.Faction < 0 || k.Faction >= data.Factions.Count || k.Stored.Members.Count == 0) continue;
 
+                var every = k.Stored.Members.Concat(k.Stored.Dead);
                 bool hasLeader = k.Stored.Members.Any(m => m.Leader);
-                writer.Write(site, k.TemplateId, k.Faction, k.Money, k.Stored.Package,
-                    [.. k.Stored.Members.Select((m, i) => (m.Cold, m.Position, m.Yaw, CharacterId.None, m.Leader || !hasLeader && i == 0))],
-                        k.Stored.Memory, ai: k.Stored.Ai, squadId: k.Stored.SquadId, canRegenerate: !k.SlaveCreated, patrolGroup: k.PatrolGroup);
+                writer.Write(site, k.TemplateId, k.Faction, k.Purse, k.Stored.Package,
+                    [.. every.Select((m, i) => (m.Cold, m.Position, m.Yaw, CharacterId.None, m.Leader || !hasLeader && i == 0))],
+                        k.Stored.Memory, stay: k.Stay, ai: k.Stored.Ai, squadId: k.Stored.SquadId, canRegenerate: !k.SlaveCreated,
+                        patrolGroup: k.PatrolGroup);
             }
         }
     }
@@ -334,10 +356,10 @@ public static partial class SaveCapture
             var alive = every.Where(m => table.Cold(m.Slot)!.DiedTick < 0).ToList();
             if (!WritesSquad(world, squad, alive, every, false, out var leader, out bool dead)) continue;
 
-            writer.Write(null, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+            writer.Write(null, squad.TemplateId, squad.Faction, squad.Purse, squad.Ai?.Current?.Id,
                 [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
-                SnapshotOf(world, squad.Id), persistent: true, dead: dead, board: squad.Ai, ai: AiSave.Of(squad.Ai) ?? squad.SavedAi,
-                squadId: squad.Id, patrolGroup: squad.PatrolGroup);
+                SnapshotOf(world, squad.Id), persistent: true, dead: dead, stay: Ai.TownStay.Of(squad),
+                ai: AiSave.OfSquad(squad), squadId: squad.Id, patrolGroup: squad.PatrolGroup);
         }
     }
 
@@ -367,23 +389,34 @@ public static partial class SaveCapture
         Dictionary<string, SaveFaction> factions)
     {
         /// <summary>
+        /// One wild platoon's character writes queued for parallel execution with pre-assigned serials.
+        /// </summary>
+        readonly record struct WildMembersJob(SavePlatoon Platoon, FactionData Faction,
+            List<(CharacterCold Cold, Vector3 Position, float Yaw, CharacterId Id, bool Leader)> Members, (int Portrait, int Handle)[] Serials);
+
+        /// <summary>
+        /// Queued member jobs for all wild platoons created during this pass.
+        /// </summary>
+        readonly List<WildMembersJob> _jobs = [];
+
+        /// <summary>
         /// A platoon of the wild <paramref name="site"/> (none: homeless) with its <paramref name="members"/>; a <paramref name="dead"/> one is
-        /// declared dead (<c>dead</c>, not persistent, as <c>Platoon::declareDead</c> leaves it); its squad's <paramref name="board"/> gives its
+        /// declared dead (<c>dead</c>, not persistent, as <c>Platoon::declareDead</c> leaves it); its squad's <paramref name="stay"/> gives its
         /// town and arrival hour (none: the new record's null handle and 0), and <paramref name="ai"/> its dialogue-given contract and
         /// <c>change AI</c>, written as every platoon's are (<see cref="WriteAi"/>), so a bought slave's contract outlives a load;
         /// <paramref name="squadId"/> is the squad whose slaves make its slave list (<see cref="NoteSlaves"/>, -1: none);
         /// <paramref name="patrolGroup"/> its patrol's group (<see cref="Squad.PatrolGroup"/>, -1: none yet), written as its map area.
         /// </summary>
-        public void Write(WildSite? site, string templateId, int factionIndex, long money, string? package,
+        public void Write(WildSite? site, string templateId, int factionIndex, SquadPurse purse, string? package,
             List<(CharacterCold Cold, Vector3 Position, float Yaw, CharacterId Id, bool Leader)> members, SquadMemoryData? memory = null,
-            bool persistent = false, bool dead = false, Ai.Blackboard? board = null, AiSave? ai = null, int squadId = -1,
+            bool persistent = false, bool dead = false, Ai.TownStay? stay = null, AiSave? ai = null, int squadId = -1,
             bool canRegenerate = true, int patrolGroup = -1)
         {
             var faction = data.FactionRecord(factionIndex);
             factions.TryGetValue(faction.Id, out var state);
             var at = members.First(m => m.Leader).Position;
-            int platoonMoney = (int)Math.Clamp(money, int.MinValue, int.MaxValue);
-            var platoon = builder.AddPlatoon(FreshName(builder, state, faction.Name), faction.Name, faction.Id, templateId, at, platoonMoney);
+            var platoon = builder.AddPlatoon(FreshName(builder, state, faction.Name), faction.Name, faction.Id, templateId, at);
+            purse.Write(platoon);
             var record = platoon.Record;
             record.Ints["sqt"] = 2;
 
@@ -401,19 +434,32 @@ public static partial class SaveCapture
             WriteMapArea(record, data, at, patrolGroup);
             if (package is not null) record.Strings["currentPackage"] = package;
             WriteAi(record, ai);
-            WriteCurrentTown(record, board);
+            if (stay is { } held) WriteCurrentTown(record, held.Town, held.Since);
             NoteMemory(record, memory);
-            foreach (var m in members)
-            {
-                int f = m.Cold.Faction;
-                string owner = f >= 0 && f < data.Factions.Count ? data.FactionRecord(f).Id : faction.Id;
-                WriteCharacter(builder, world, data, options, clock, buildings, races, platoon, null, m.Cold, m.Position, m.Yaw, m.Id, owner,
-                    m.Leader, orders: false);
-            }
-
-            SetCharCount(platoon);
             NoteSlaves(record, squadId);
+
+            var serials = new (int Portrait, int Handle)[members.Count];
+            for (int i = 0; i < members.Count; i++) serials[i] = (builder.Serial(), builder.Serial());
+            _jobs.Add(new WildMembersJob(platoon, faction, members, serials));
         }
+
+        /// <summary>
+        /// Writes all queued wild platoon members in parallel across workers and sets each platoon's character count.
+        /// </summary>
+        public void Flush() =>
+            RunPlatoonJobs(world, data, options, races, _jobs, (job, workerRaces) =>
+            {
+                for (int i = 0; i < job.Members.Count; i++)
+                {
+                    var m = job.Members[i];
+                    int f = m.Cold.Faction;
+                    string owner = f >= 0 && f < data.Factions.Count ? data.FactionRecord(f).Id : job.Faction.Id;
+                    WriteCharacter(builder, world, data, options, clock, buildings, workerRaces, job.Platoon, null, m.Cold, m.Position, m.Yaw, m.Id,
+                        owner, m.Leader, orders: false, job.Serials[i].Portrait, job.Serials[i].Handle);
+                }
+
+                SetCharCount(job.Platoon);
+            });
     }
 
     /// <summary>

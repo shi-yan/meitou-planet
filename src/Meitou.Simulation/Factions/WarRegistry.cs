@@ -148,6 +148,27 @@ public sealed class WarRegistry
     }
 
     /// <summary>
+    /// Pending war proposals involving <paramref name="faction"/> that have not expired at <paramref name="tick"/>, returning a shared empty array
+    /// when none exist.
+    /// </summary>
+    internal IReadOnlyList<WarProposalView> ProposalsForReadOnly(int faction, long tick) =>
+        _proposals.Count == 0 ? [] : ProposalsFor(faction, tick);
+
+    /// <summary>
+    /// Pending war peace offers relevant to <paramref name="faction"/> that have not expired at <paramref name="tick"/>, returning a shared empty
+    /// array when none exist.
+    /// </summary>
+    internal IReadOnlyList<WarPeaceOfferView> PeaceOffersForReadOnly(int faction, long tick) =>
+        _peaceOffers.Count == 0 ? [] : PeaceOffersFor(faction, tick);
+
+    /// <summary>
+    /// Pending mid-war reinforcement requests relevant to <paramref name="faction"/> that have not expired at <paramref name="tick"/>, returning a
+    /// shared empty array when none exist.
+    /// </summary>
+    internal IReadOnlyList<WarJoinRequestView> JoinRequestsForReadOnly(int faction, long tick) =>
+        _joinRequests.Count == 0 ? [] : JoinRequestsFor(faction, tick);
+
+    /// <summary>
     /// Pending war proposals involving <paramref name="faction"/> that have not expired at <paramref name="tick"/>.
     /// </summary>
     public List<WarProposalView> ProposalsFor(int faction, long tick)
@@ -210,18 +231,33 @@ public sealed class WarRegistry
     internal void Step(World world, PopulationData data)
     {
         long tick = world.Tick;
-        _proposals.RemoveAll(p => p.Expires <= tick || !world.Players.MutualWar
-            || !IsActiveFaction(world, p.ProposerFaction) || !IsActiveFaction(world, p.TargetFaction));
-        _peaceOffers.RemoveAll(o => o.Expires <= tick || Find(o.WarId) is not { } w || !w.Involves(o.FromFaction));
-        _joinRequests.RemoveAll(r => r.Expires <= tick || Find(r.WarId) is null || !IsActiveFaction(world, r.Faction));
+        bool mutual = world.Players.MutualWar;
+        for (int i = _proposals.Count - 1; i >= 0; i--)
+        {
+            var p = _proposals[i];
+            if (p.Expires <= tick || !mutual || !IsActiveFaction(world, p.ProposerFaction) || !IsActiveFaction(world, p.TargetFaction))
+                _proposals.RemoveAt(i);
+        }
+
+        for (int i = _peaceOffers.Count - 1; i >= 0; i--)
+        {
+            var o = _peaceOffers[i];
+            if (o.Expires <= tick || Find(o.WarId) is not { } w || !w.Involves(o.FromFaction)) _peaceOffers.RemoveAt(i);
+        }
+
+        for (int i = _joinRequests.Count - 1; i >= 0; i--)
+        {
+            var r = _joinRequests[i];
+            if (r.Expires <= tick || Find(r.WarId) is null || !IsActiveFaction(world, r.Faction)) _joinRequests.RemoveAt(i);
+        }
 
         bool changed = false;
         for (int i = _wars.Count - 1; i >= 0; i--)
         {
             var w = _wars[i];
-            int removedA = w.SideA.RemoveAll(f => !IsActiveFaction(world, f));
-            int removedB = w.SideB.RemoveAll(f => !IsActiveFaction(world, f));
-            if (removedA > 0 || removedB > 0) changed = true;
+            bool removedA = RemoveInactive(world, w.SideA);
+            bool removedB = RemoveInactive(world, w.SideB);
+            if (removedA || removedB) changed = true;
 
             if (w.SideA.Count == 0 || w.SideB.Count == 0)
             {
@@ -230,11 +266,36 @@ public sealed class WarRegistry
                 continue;
             }
 
+            if (removedA || removedB)
+            {
+                foreach (int key in w.Casualties.Keys.ToList())
+                {
+                    if (!IsActiveFaction(world, key)) w.Casualties.Remove(key);
+                }
+            }
+
             if (!w.SideA.Contains(w.LeaderA)) w.LeaderA = w.SideA[0];
             if (!w.SideB.Contains(w.LeaderB)) w.LeaderB = w.SideB[0];
         }
 
         if (changed) CommitAndSync(world, data);
+    }
+
+    /// <summary>
+    /// Removes dissolved or inactive factions from <paramref name="side"/> without allocating a predicate closure.
+    /// </summary>
+    static bool RemoveInactive(World world, List<int> side)
+    {
+        bool removed = false;
+        for (int i = side.Count - 1; i >= 0; i--)
+        {
+            if (IsActiveFaction(world, side[i])) continue;
+
+            side.RemoveAt(i);
+            removed = true;
+        }
+
+        return removed;
     }
 
     /// <summary>
@@ -273,7 +334,7 @@ public sealed class WarRegistry
 
         bool needsLeader = command is WarDeclareBlocCommand or WarRespondProposalCommand or WarWithdrawProposalCommand
             or WarRequestJoinCommand or WarRespondJoinCommand;
-        if (needsLeader && !Leadership.LeadsDiplomacy(seat))
+        if (needsLeader && !Leadership.Leads(seat))
         {
             world.Post(command, Leadership.WarRefusal());
             return;
@@ -928,7 +989,7 @@ public sealed class WarRegistry
     /// <summary>
     /// Expiry tick for newly created offers.
     /// </summary>
-    static long Expiry(World world) => world.Tick + (long)(OfferLifeSeconds / world.Settings.TickSeconds);
+    static long Expiry(World world) => world.Tick + (long)(OfferLifeSeconds / world.TickSeconds);
 
     /// <summary>
     /// Display name of <paramref name="faction"/>.

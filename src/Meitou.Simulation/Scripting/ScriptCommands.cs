@@ -1,10 +1,14 @@
+using System.Numerics;
 using Meitou.Data;
 using Meitou.Data.Characters;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay.Bodies;
+using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
+using Meitou.Simulation.Construction;
 using Meitou.Simulation.Editing;
 using Meitou.Simulation.Items;
+using Meitou.Simulation.Player;
 using Meitou.Simulation.Population;
 
 namespace Meitou.Simulation.Scripting;
@@ -14,6 +18,50 @@ namespace Meitou.Simulation.Scripting;
 /// (docs/simulation.md "Script commands"). Each carries the bounds a script may ask for, so the world enforces them whoever sent it.
 /// </summary>
 public abstract record ScriptCommand(CharacterId Character) : SimCommand;
+
+/// <summary>
+/// A character factory call. The Lua host applies it synchronously in inputs so the caller can use the returned handle.
+/// </summary>
+public sealed record ScriptSpawnCharacter(int Faction, int? SquadId, string Record, Vector3 Position, float Age, string? Home)
+    : ScriptCommand(CharacterId.None)
+{
+    /// <summary>
+    /// Creates one character during inputs. The supplied faction must own the squad.
+    /// </summary>
+    public CharacterId Spawn(World world)
+    {
+        if (world.Characters.Phase != TablePhase.Inputs || world.SystemOf<PopulationSystem>() is not { } population) return CharacterId.None;
+        if (Faction < 0 || !float.IsFinite(Position.Y) || string.IsNullOrWhiteSpace(Record)) return CharacterId.None;
+
+        var id = population.SpawnScriptMember(world, this);
+        if (!id.IsNone && Home is { } building) AssignHome(world, population.Data, id, building);
+
+        return id;
+    }
+
+    /// <summary>
+    /// The first eligible home sticks. Ownerships belongs to the player faction as a whole, or to the NPC platoon.
+    /// </summary>
+    void AssignHome(World world, PopulationData data, CharacterId id, string building)
+    {
+        var site = world.Buildings.Find(building);
+        var placed = world.Fixtures.PropertyBuilding(building) ?? data.BuildingsNamed(building)
+            .Select(x => x.Building)
+            .FirstOrDefault();
+        if ((site?.Record ?? placed?.BuildingId) is not { } record) return;
+        if (world.SystemOf<ConstructionSystem>()?.Data(record) is not { } details || !PlayerHome.Accepts(details)) return;
+
+        if (world.Players.Of(Faction) is { } player)
+        {
+            player.Home ??= site?.Id ?? placed?.Key;
+            return;
+        }
+
+        if (world.Characters.Cold(id.Slot) is not { } cold || world.Squads.Find(cold.SquadId) is not { HomeBuilding: null } squad) return;
+
+        AiSystem.SetHome(squad, site is null ? placed : SquadAutonomy.BuiltHome(site));
+    }
+}
 
 /// <summary>
 /// Puts up to <see cref="ScriptCommandRules.MaxGiveCount"/> new items of record <see cref="Record"/> at grade <see cref="Level"/> (0 to 100) into the
@@ -28,9 +76,20 @@ public sealed record ScriptGiveItems(CharacterId Character, string Record, int C
 public sealed record ScriptRemoveItems(CharacterId Character, string Item, int Count) : ScriptCommand(Character);
 
 /// <summary>
-/// Turns one limb of the character into a stump: <see cref="Limb"/> 0 the left arm, 1 the right arm, 2 the left leg, 3 the right leg.
+/// Cuts off one original or crushed limb of the character, as a cut in a fight does (<see cref="Bodies.LimbSurgery.Amputate"/>): <see cref="Limb"/>
+/// 0 the left arm, 1 the right arm, 2 the left leg, 3 the right leg. A stump or a prosthetic is left as it is.
 /// </summary>
 public sealed record ScriptAmputate(CharacterId Character, int Limb) : ScriptCommand(Character);
+
+/// <summary>
+/// Sets the character's name under the editor's length and whitespace rules.
+/// </summary>
+public sealed record ScriptRename(CharacterId Character, string Name) : ScriptCommand(Character);
+
+/// <summary>
+/// Replaces the knockout timer in seconds, including when shortening or clearing it.
+/// </summary>
+public sealed record ScriptSetKnockoutTimer(CharacterId Character, float Seconds) : ScriptCommand(Character);
 
 /// <summary>
 /// Sets the character's blood to <see cref="Blood"/>, clamped to -200..200.
@@ -81,16 +140,17 @@ public static class ScriptCommandRules
     public const int MaxRemoveCount = 50;
 
     /// <summary>
-    /// The limbs <see cref="ScriptAmputate.Limb"/> names, by number: matched against the body parts' string ids.
-    /// </summary>
-    static readonly string[] Limbs = ["left arm", "right arm", "left leg", "right leg"];
-
-    /// <summary>
     /// Applies <paramref name="command"/> to <paramref name="world"/>, its items made by <paramref name="data"/>'s factory (a loaded world's own
     /// when there is none); inputs phase only.
     /// </summary>
     internal static void Apply(World world, PopulationData? data, ScriptCommand command)
     {
+        if (command is ScriptSpawnCharacter spawn)
+        {
+            spawn.Spawn(world);
+            return;
+        }
+
         if (!world.Characters.TryResolveNext(command.Character, out int slot)
             || world.Characters.Cold(slot) is not { } cold) return;
 
@@ -104,7 +164,13 @@ public static class ScriptCommandRules
                 RemoveItems(items, cold, remove);
                 break;
             case ScriptAmputate amputate:
-                Amputate(cold, amputate.Limb);
+                if (data is not null) LimbSurgery.Amputate(world, data, amputate.Character, amputate.Limb);
+                break;
+            case ScriptRename rename when !string.IsNullOrWhiteSpace(rename.Name):
+                CharacterEditing.Rename(cold, rename.Name);
+                break;
+            case ScriptSetKnockoutTimer timer when float.IsFinite(timer.Seconds) && cold.Medical is { } medical:
+                medical.KoTimer = timer.Seconds;
                 break;
             case ScriptSetBlood blood:
                 SetBlood(cold, blood.Blood);
@@ -180,24 +246,6 @@ public static class ScriptCommandRules
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// Turns the first body part whose string id names limb <paramref name="limb"/> into a stump; nothing for another number.
-    /// </summary>
-    static void Amputate(CharacterCold cold, int limb)
-    {
-        if (cold.Medical is not { } medical) return;
-        if (limb < 0 || limb >= Limbs.Length) return;
-
-        foreach (HealthPart part in medical.Parts)
-        {
-            if (!part.Template.StringId.Contains(Limbs[limb], StringComparison.OrdinalIgnoreCase)) continue;
-
-            part.Limb = LimbState.Stump;
-            part.Flesh = Math.Min(part.Flesh, -part.MaxHp);
-            break;
-        }
     }
 
     /// <summary>

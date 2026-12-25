@@ -1,3 +1,4 @@
+using Meitou.Game.Rendering.Characters;
 using Meitou.Game.Rendering.Foliage;
 using Meitou.Game.Rendering.Gi;
 using Meitou.Game.Rendering.Gpu;
@@ -21,6 +22,7 @@ static class WorldShaderPrecompile
     /// </summary>
     internal static void PrecompileActive(IGpuContext gpu, WorldGpu world, WorldRenderOptions render, Action<int, int>? progress = null)
     {
+        PrimeLighting(world);
         var native = new List<(string, string)>();
         var tess = new List<(string, string, string, string)>();
         var compute = new List<string>();
@@ -29,9 +31,9 @@ static class WorldShaderPrecompile
         CollectTerrain(world, render, native, tess);
         CollectSceneGeometry(gpu, world, native);
         CollectSkyAndClouds(world, compute, legacy);
-        if (gpu is GpuContext)
+        if (gpu is GpuContext ctx)
         {
-            CollectGiAndLighting(world, compute, legacy);
+            CollectGiAndLighting(ctx, world, compute, legacy);
             CollectPost(world, compute, legacy);
         }
 
@@ -39,14 +41,31 @@ static class WorldShaderPrecompile
     }
 
     /// <summary>
-    /// Appends the active terrain patch, trails, resolve and relief shaders.
+    /// Seeds <see cref="LeanLighting"/> from <paramref name="world"/>'s initial settings so precompilation warms the active specialization before
+    /// the first world frame runs.
+    /// </summary>
+    static void PrimeLighting(WorldGpu world)
+    {
+        bool probesOn = world.Probes is { Enabled: true, Shade: true } || world.ProbeGi is { Enabled: true, Shade: true };
+        bool traced = world.PostChain is { Options.TracedSun: true } && world.Shadow is { Enabled: true, Meitou: true } && world.Gi is not null;
+        bool probesIdle = !probesOn && !traced;
+        LeanLighting.ProbesIdle = LeanLighting.Enabled && probesIdle;
+        LeanLighting.Active = LeanLighting.Enabled && probesIdle && world.Shadow is not { Enabled: true };
+        LeanLighting.ShadowMeitou = LeanLighting.Enabled && world.Shadow is { Enabled: true } s ? s.Meitou : null;
+        LeanLighting.SimpleShadows = world.Shadow is { Enabled: true, Meitou: false, SimpleFilter: true };
+        LeanLighting.NoWetWorld = LeanLighting.Enabled && world.Surfaces is not { WetWorld: true };
+    }
+
+    /// <summary>
+    /// Appends the active terrain patch, trails, resolve (both dry and wet puddles while wet-world is on) and relief shaders.
     /// </summary>
     static void CollectTerrain(WorldGpu world, WorldRenderOptions render, List<(string, string)> native,
         List<(string, string, string, string)> tess)
     {
         bool trails = TerrainTrails.Enabled && world.Trails is not null;
         bool reliefTargets = TerrainLateColour.Enabled && world.Terrain.ReliefPassWanted;
-        world.Terrain.CollectPrecompileActive(render, trails, reliefTargets, native, tess);
+        bool wetWorld = world.Surfaces is { WetWorld: true };
+        world.Terrain.CollectPrecompileActive(render, trails, reliefTargets, native, tess, wetWorld);
     }
 
     /// <summary>
@@ -54,48 +73,85 @@ static class WorldShaderPrecompile
     /// </summary>
     static void CollectSceneGeometry(IGpuContext gpu, WorldGpu world, List<(string, string)> native)
     {
-        bool lean = LeanLighting.Active;
+        LightingMode lighting = LeanLighting.Mode;
         bool fb = world.TexFeedback is not null;
 
         if (world.Objects is not null)
         {
             string vs = BuildingLodShaders.VertexNative();
-            native.Add((vs, BuildingLodShaders.FragmentNative(lean: lean, groundBlend: false)));
-            native.Add((vs, BuildingLodShaders.FragmentNative(solid: true, lean: lean, groundBlend: false)));
+            native.Add((vs, BuildingLodShaders.FragmentNative(false, lighting, groundBlend: false)));
+            native.Add((vs, BuildingLodShaders.FragmentNative(true, lighting, groundBlend: false)));
             if (fb)
             {
-                native.Add((vs, BuildingLodShaders.FragmentNative(lean: lean, feedback: true, groundBlend: false)));
-                native.Add((vs, BuildingLodShaders.FragmentNative(solid: true, lean: lean, feedback: true, groundBlend: false)));
+                native.Add((vs, BuildingLodShaders.FragmentNative(false, lighting, feedback: true, groundBlend: false)));
+                native.Add((vs, BuildingLodShaders.FragmentNative(true, lighting, feedback: true, groundBlend: false)));
             }
 
             if (GroundBandShaders.Enabled)
             {
                 string bandVs = gpu.HasClipDistance ? BuildingLodShaders.BandVertexNative() : vs;
-                native.Add((bandVs, BuildingLodShaders.BandNative(lean)));
+                native.Add((bandVs, BuildingLodShaders.BandNative(lighting)));
             }
         }
 
         if (world.Foliage is not null)
         {
             string fvs = FoliageShaders.MeshVertexNative();
-            native.Add((fvs, FoliageShaders.MeshFragmentNative(groundBlend: false, lean: lean)));
-            native.Add((fvs, FoliageShaders.MeshFragmentNative(solid: true, lean: lean)));
-            native.Add((fvs, FoliageShaders.MeshFragmentNative(solid: true, groundBlend: false, lean: lean)));
+            native.Add((fvs, FoliageShaders.MeshFragmentNative(false, false, groundBlend: false, lighting)));
+            native.Add((fvs, FoliageShaders.MeshFragmentNative(true, false, groundBlend: true, lighting)));
+            native.Add((fvs, FoliageShaders.MeshFragmentNative(true, false, groundBlend: false, lighting)));
             native.Add((fvs, FoliageShaders.MeshPrepassNative(false)));
             native.Add((fvs, FoliageShaders.MeshPrepassNative(true)));
             if (fb)
             {
-                native.Add((fvs, FoliageShaders.MeshFragmentNative(feedback: true, groundBlend: false, lean: lean)));
-                native.Add((fvs, FoliageShaders.MeshFragmentNative(solid: true, feedback: true, lean: lean)));
-                native.Add((fvs, FoliageShaders.MeshFragmentNative(solid: true, feedback: true, groundBlend: false, lean: lean)));
+                native.Add((fvs, FoliageShaders.MeshFragmentNative(false, true, groundBlend: false, lighting)));
+                native.Add((fvs, FoliageShaders.MeshFragmentNative(true, true, groundBlend: true, lighting)));
+                native.Add((fvs, FoliageShaders.MeshFragmentNative(true, true, groundBlend: false, lighting)));
             }
 
+            if (LeanLighting.FilterMode is var filter && filter != LightingMode.Full)
+                native.Add((FoliageGrassShaders.GrassVertexGpu(), FoliageGrassShaders.GrassFragmentGpu(filter)));
+
             string ivs = ImpostorShaders.VertexNative();
-            native.Add((ivs, ImpostorShaders.FragmentNative(lean)));
-            native.Add((ivs, ImpostorShaders.FragmentAfterPrepassNative(lean)));
+            LightingMode impostorLighting = LeanLighting.ModeFor(usesWetWorld: false);
+            native.Add((ivs, ImpostorShaders.FragmentNative(impostorLighting)));
+            native.Add((ivs, ImpostorShaders.FragmentAfterPrepassNative(impostorLighting)));
             native.Add((ivs, ImpostorShaders.PrepassFragmentNative()));
-            native.Add((ivs, ImpostorShaders.RockFragmentNative(lean)));
+            native.Add((ivs, ImpostorShaders.RockFragmentNative(impostorLighting)));
         }
+
+        if (world.Characters is not null)
+        {
+            LightingMode charLighting = LeanLighting.ModeFor(usesWetWorld: false);
+            string cvs = CharacterShaders.Vertex();
+            bool lateDepth = gpu.Shaders.DiscardNeedsLateDepth;
+            AddCharacterFragment(native, cvs, charLighting, lateDepth, earlyDepth: false, fb);
+            if (CharacterPrepass.Enabled)
+            {
+                // What the main view draws after its prepass (CharacterRenderer.ColourProg).
+                AddCharacterFragment(native, cvs, charLighting, lateDepth: false, earlyDepth: !lateDepth, fb);
+                native.Add((cvs, CharacterShaders.PrepassFragment()));
+            }
+
+            if (gpu is GpuContext)
+            {
+                string rfs = GiResolveShaders.WithAlbedo(CharacterVisibilityShaders.ResolveFragment(charLighting), inShader: true);
+                if (fb) rfs = TextureFeedback.EnableShader(rfs, earlyDepth: false);
+                native.Add((CharacterVisibilityShaders.ResolveVertex(), rfs));
+                native.Add((CharacterVisibilityShaders.ResolveVertex(), CharacterVisibilityShaders.MotionFragment()));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Appends one world character colour fragment variant (and its feedback twin when <paramref name="feedback"/> is enabled) to
+    /// <paramref name="native"/>.
+    /// </summary>
+    static void AddCharacterFragment(List<(string, string)> native, string vertex, LightingMode lighting, bool lateDepth, bool earlyDepth,
+        bool feedback)
+    {
+        native.Add((vertex, CharacterRenderer.ColourFragment(lighting, lateDepth, feedback: false, worldOnly: true, earlyDepth)));
+        if (feedback) native.Add((vertex, CharacterRenderer.ColourFragment(lighting, lateDepth, feedback: true, worldOnly: true, earlyDepth)));
     }
 
     /// <summary>
@@ -117,7 +173,7 @@ static class WorldShaderPrecompile
     /// <summary>
     /// Appends the active Vulkan ray-query GI, traced sun, penumbra, ground-side and lamp-shadow compute and resolve shaders.
     /// </summary>
-    static void CollectGiAndLighting(WorldGpu world, List<string> compute, List<(string, string)> legacy)
+    static void CollectGiAndLighting(GpuContext gpu, WorldGpu world, List<string> compute, List<(string, string)> legacy)
     {
         string vs = PostProcessShaders.Vertex;
         bool hasGi = world.Gi is not null;
@@ -126,6 +182,7 @@ static class WorldShaderPrecompile
         bool relocate = world.Probes?.Relocate == true;
         bool clouds = world.Probes?.CloudShadows == true;
         int rays = world.Probes?.Rays ?? GiProbes.DefaultRays;
+        bool subgroup32 = gpu.Device.HasWave32Subgroups;
 
         if (world.Probes is not null)
         {
@@ -137,7 +194,7 @@ static class WorldShaderPrecompile
             compute.Add(GiShaders.Reflect);
             compute.Add(CharacterLightShaders.SurfelList);
             compute.Add(CharacterLightShaders.SurfelWeights);
-            compute.Add(CharacterLightShaders.Gather);
+            compute.Add(CharacterLightShaders.GatherFor(subgroup32));
             compute.Add(CharacterLightShaders.Expand);
             compute.Add(CharacterLightShaders.Pixels);
             compute.Add(CharacterOcclusionPass.Trace);
@@ -150,7 +207,7 @@ static class WorldShaderPrecompile
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Evict, cap));
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Touch, cap));
             compute.Add(GiCacheShaders.Arguments);
-            compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds), cap));
+            compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds, subgroup32), cap));
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Gather, cap));
         }
 
@@ -163,7 +220,8 @@ static class WorldShaderPrecompile
         if (GroundBandShaders.Enabled) compute.Add(GroundSidePass.Trace);
 
         // Traced sun, grass/character ray builders, penumbra filter and lamp shadows.
-        compute.Add(TracedSunShaders.Mask);
+        compute.Add(TracedSunShaders.Quarter);
+        compute.Add(TracedSunShaders.Fill);
         compute.Add(TracedSunVolume.Source);
         compute.Add(TracedGrass.Expand);
         compute.Add(TracedGrass.MarkSource);

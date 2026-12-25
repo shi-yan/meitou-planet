@@ -19,10 +19,10 @@ namespace Meitou.Simulation.Navigation;
 public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
 {
     /// <summary>
-    /// Gathers (a zone's buildings, roofs or foliage) kept at most besides the requested and loaded zones' (<see cref="HoldZones"/>); the least
-    /// recently asked for goes first (engine choice).
+    /// Gathers (a zone's buildings, roofs, features or foliage) kept at most besides the requested and loaded zones' (<see cref="HoldZones"/>); the
+    /// least recently asked for goes first (engine choice).
     /// </summary>
-    const int MaxZones = 24;
+    const int MaxZones = 32;
 
     /// <summary>
     /// How far a building's collision may reach from its placement (the navmesh gatherer's reach).
@@ -55,12 +55,17 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
         /// <see cref="ZoneGeometryGatherer.FeatureTriangles"/> (collision group 14: rocks, cliffs, statues, bridges).
         /// </summary>
         Features,
+        /// <summary>
+        /// <see cref="ZoneGeometryGatherer.WalkableFoliageTriangles"/> (collision group 14: walkable foliage and resource rocks).
+        /// </summary>
+        WalkableFoliage,
     }
 
     /// <summary>
-    /// The gathers a requested zone waits for before it loads (<see cref="ZoneRead"/>): its buildings, map features and foliage.
+    /// The gathers a requested zone waits for before it loads (<see cref="ZoneRead"/>): its buildings, map features, foliage and group-14 walkable
+    /// foliage.
     /// </summary>
-    static readonly Kind[] ReadKinds = [Kind.Buildings, Kind.Features, Kind.Foliage];
+    static readonly Kind[] ReadKinds = [Kind.Buildings, Kind.Features, Kind.Foliage, Kind.WalkableFoliage];
 
     /// <summary>
     /// Gathers the zones' building, feature and foliage collision (the navmesh's foliage left out); used under <see cref="_gatherLock"/>.
@@ -108,6 +113,17 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     /// The buildings placed at run time, whose changes gather the zones they touch again; null: none.
     /// </summary>
     readonly NavRuntimeBuildings? _runtime;
+
+    /// <summary>
+    /// Guards <see cref="_clearSeen"/> and queueing of clear-triggered re-gathers so concurrent readers never observe an updated snapshot before
+    /// re-gathers are queued.
+    /// </summary>
+    readonly object _clearGate = new();
+
+    /// <summary>
+    /// The <see cref="MapKind.Clear"/> patches last seen when gathering cached cells.
+    /// </summary>
+    MapPatches _clearSeen = MapPatches.Empty(MapKind.Clear);
     /// <summary>
     /// The counter behind <see cref="Generation"/>, bumped each time a run-time building change's triangles are in.
     /// </summary>
@@ -121,6 +137,18 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     /// gathered. Without it every collision ask counted the dictionary under all its locks.
     /// </summary>
     int _evictDue = 1;
+
+    /// <summary>
+    /// How long <see cref="EvictSoon"/> waits, in ms. A look goes through every zone, and while players spread out a zone starts or finishes
+    /// gathering several times a tick.
+    /// </summary>
+    const int EvictDelayMs = 500;
+
+    /// <summary>
+    /// 1 while a wait of <see cref="EvictSoon"/> runs.
+    /// </summary>
+    int _evictQueued;
+
     /// <summary>
     /// Set by <see cref="Dispose"/> under <see cref="_gatherLock"/>: a gather again still queued then does nothing.
     /// </summary>
@@ -151,7 +179,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
         NavRuntimeBuildings? runtime = null, bool synchronous = false)
     {
         Synchronous = synchronous;
-        _gatherer = new ZoneGeometryGatherer(install, db, levels, new CollisionCache(install), runtime) { IncludeFoliage = false };
+        _gatherer = new ZoneGeometryGatherer(install, db, levels, CollisionCache.For(install), runtime) { IncludeFoliage = false };
         this._runtime = runtime;
         if (runtime is not null) runtime.Changed += Changed;
 
@@ -173,6 +201,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
         Regather((zone, Kind.Buildings));
         Regather((zone, Kind.Roofs));
         Regather((zone, Kind.Foliage));
+        Regather((zone, Kind.WalkableFoliage));
         Regather((zone, Kind.CutterPosts));
     }
 
@@ -195,13 +224,15 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     /// </summary>
     void GatherAgain((ZoneCoordinate Zone, Kind Kind) key)
     {
+        Task<ZoneCells>? replaced = null;
         lock (_gatherLock)
         {
             if (_disposed || !_zones.TryGetValue(key, out var entry)) return;
 
-            Volatile.Write(ref entry.Task, Task.FromResult(Gather(key.Zone, key.Kind)));
+            replaced = Interlocked.Exchange(ref entry.Task, Task.FromResult(Gather(key.Zone, key.Kind)));
         }
 
+        if (replaced is not null) ReleaseTask(replaced);
         Interlocked.Increment(ref _generation);
     }
 
@@ -256,6 +287,16 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     }
 
     /// <summary>
+    /// The group-14 foliage collision triangles (<see cref="ZoneGeometryGatherer.WalkableFoliageTriangles"/>), gathered and kept per zone like
+    /// <see cref="Buildings"/>.
+    /// </summary>
+    public bool WalkableFoliage(Vector3 min, Vector3 max, List<Vector3> triangles)
+    {
+        var add = new Appender(triangles);
+        return Collect(min, max, Kind.WalkableFoliage, ref add);
+    }
+
+    /// <summary>
     /// The map features' collision triangles (<see cref="ZoneGeometryGatherer.FeatureTriangles"/>, group 14), gathered and kept per zone like
     /// <see cref="Buildings"/>.
     /// </summary>
@@ -285,16 +326,25 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
         VisitRuns(min, max, Kind.Foliage, ref visitor);
 
     /// <summary>
-    /// Hands the visitor the triangles of the buildings (<paramref name="roofs"/>: the roofs alone), then with <paramref name="features"/> the map
-    /// features' and with <paramref name="foliage"/> the foliage's, as the cells' own columns, uncopied (the line tests' path,
-    /// <see cref="Combat.SolidHits"/>); false while some of them are still being gathered.
+    /// Hands the visitor the gathered group-14 foliage cells' triangles a cell at a time, copied
+    /// (<see cref="IRagdollEnvironment.VisitWalkableFoliage"/>).
     /// </summary>
-    internal bool VisitColumns<TVisitor>(Vector3 min, Vector3 max, bool roofs, bool features, bool foliage, ref TVisitor visitor)
+    public bool VisitWalkableFoliage<TVisitor>(Vector3 min, Vector3 max, ref TVisitor visitor) where TVisitor : struct, ITriangleVisitor =>
+        VisitRuns(min, max, Kind.WalkableFoliage, ref visitor);
+
+    /// <summary>
+    /// Hands the visitor the triangles of the buildings (<paramref name="roofs"/>: the roofs alone), then with <paramref name="features"/> the map
+    /// features', with <paramref name="foliage"/> all foliage's, or with <paramref name="walkableFoliage"/> the group-14 foliage's, as the cells'
+    /// own columns, uncopied (the line tests' path, <see cref="Combat.SolidHits"/>); false while some of them are still being gathered.
+    /// </summary>
+    internal bool VisitColumns<TVisitor>(Vector3 min, Vector3 max, bool roofs, bool features, bool foliage, ref TVisitor visitor,
+        bool walkableFoliage = false)
         where TVisitor : struct, ITriangleColumnsVisitor
     {
-        bool ready = Collect(min, max, roofs ? Kind.Roofs : Kind.Buildings, ref visitor);
-        if (features) ready &= Collect(min, max, Kind.Features, ref visitor);
-        if (foliage) ready &= Collect(min, max, Kind.Foliage, ref visitor);
+        bool ready = Collect(min, max, roofs ? Kind.Roofs : Kind.Buildings, ref visitor, cullHeight: true);
+        if (features) ready &= Collect(min, max, Kind.Features, ref visitor, cullHeight: true);
+        if (foliage) ready &= Collect(min, max, Kind.Foliage, ref visitor, cullHeight: true);
+        else if (walkableFoliage) ready &= Collect(min, max, Kind.WalkableFoliage, ref visitor, cullHeight: true);
 
         return ready;
     }
@@ -361,11 +411,39 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     }
 
     /// <summary>
-    /// Hands the visitor the gathered triangles of the cells between the corners, from every zone within <see cref="Reach"/> of them, starting a
-    /// gather for a zone not asked for yet; false while one of those zones is still being gathered.
+    /// Re-gathers cached building, roof and feature cells whose 3 x 3 ring touches a changed <see cref="MapKind.Clear"/> patch.
     /// </summary>
-    bool Collect<TVisitor>(Vector3 min, Vector3 max, Kind kind, ref TVisitor visitor) where TVisitor : struct, ITriangleColumnsVisitor
+    void RefreshClear()
     {
+        if (_runtime is null) return;
+        var clear = _runtime.Terrain.Maps.Clear;
+        if (ReferenceEquals(clear, Volatile.Read(ref _clearSeen))) return;
+
+        lock (_clearGate)
+        {
+            if (Volatile.Read(ref _disposed) || ReferenceEquals(clear, _clearSeen)) return;
+            var zones = new HashSet<ZoneCoordinate>();
+            NavSystem.AddClearZones(zones, clear, _clearSeen);
+            foreach (var zone in zones)
+            {
+                Regather((zone, Kind.Buildings));
+                Regather((zone, Kind.Roofs));
+                Regather((zone, Kind.Features));
+            }
+            Volatile.Write(ref _clearSeen, clear);
+        }
+    }
+
+    /// <summary>
+    /// Hands the visitor the gathered triangles of the cells between the corners, from every zone within <see cref="Reach"/> of them, starting a
+    /// gather for a zone not asked for yet; false while one of those zones is still being gathered. With <paramref name="cullHeight"/> a cell
+    /// whose triangles lie wholly above or below the corners is skipped: only for a real 3D box, since other callers (the static physics
+    /// tiles) ask with a flat one.
+    /// </summary>
+    bool Collect<TVisitor>(Vector3 min, Vector3 max, Kind kind, ref TVisitor visitor, bool cullHeight = false)
+        where TVisitor : struct, ITriangleColumnsVisitor
+    {
+        RefreshClear();
         bool ready = true;
         int cx0 = ZoneCells.Cell(min.X);
         int cx1 = ZoneCells.Cell(max.X - 1e-3f);
@@ -386,7 +464,22 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
                     continue;
                 }
 
-                task.Result.Visit(cx0, cx1, cz0, cz1, ref visitor);
+                var cells = task.Result;
+                if (!cells.TryAddRef())
+                {
+                    ready = false;
+                    continue;
+                }
+
+                try
+                {
+                    if (cullHeight) cells.Visit(cx0, cx1, cz0, cz1, min.Y, max.Y, ref visitor);
+                    else cells.Visit(cx0, cx1, cz0, cz1, ref visitor);
+                }
+                finally
+                {
+                    cells.Release();
+                }
             }
         }
 
@@ -401,6 +494,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     /// </summary>
     public bool ZoneRead(ZoneCoordinate zone)
     {
+        RefreshClear();
         bool read = true;
         foreach (var kind in ReadKinds) read &= Ask(zone, kind).IsCompleted;
 
@@ -431,7 +525,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     public void HoldZones(IReadOnlyCollection<ZoneCoordinate> zones)
     {
         _held = [.. zones];
-        Volatile.Write(ref _evictDue, 1);
+        EvictSoon();
     }
 
     /// <summary>
@@ -464,7 +558,7 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     /// </summary>
     ZoneEntry Start((ZoneCoordinate Zone, Kind Kind) key)
     {
-        Volatile.Write(ref _evictDue, 1);
+        EvictSoon();
         long now = Interlocked.Increment(ref _clock);
         var task = Synchronous ? Task.FromResult(Gather(key.Zone, key.Kind)) : Task.Run(() => Gather(key.Zone, key.Kind));
         return new ZoneEntry(task, now);
@@ -483,6 +577,8 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
                 _gatherer.RoofTriangles(zone, _gathered);
             else if (kind == Kind.Foliage)
                 _gatherer.FoliageTriangles(zone, _gathered);
+            else if (kind == Kind.WalkableFoliage)
+                _gatherer.WalkableFoliageTriangles(zone, _gathered);
             else if (kind == Kind.CutterPosts)
                 _gatherer.CutterPosts(zone, _gathered);
             else if (kind == Kind.Features)
@@ -495,11 +591,32 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
     }
 
     /// <summary>
+    /// Has <see cref="Evict"/> look again: at once when <see cref="Synchronous"/> (what it holds must not depend on the clock), else once
+    /// <see cref="EvictDelayMs"/> from now however often it is asked meanwhile.
+    /// </summary>
+    void EvictSoon()
+    {
+        if (Synchronous)
+        {
+            Volatile.Write(ref _evictDue, 1);
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _evictQueued, 1) != 0) return;
+
+        _ = Task.Delay(EvictDelayMs).ContinueWith(_ =>
+        {
+            Volatile.Write(ref _evictQueued, 0);
+            Volatile.Write(ref _evictDue, 1);
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>
     /// Drops the least recently asked for gathered zones past <see cref="MaxZones"/> (only finished ones, never a requested or loaded one).
     /// </summary>
     void Evict()
     {
-        if (Interlocked.Exchange(ref _evictDue, 0) == 0) return;
+        if (Volatile.Read(ref _evictDue) == 0 || Interlocked.Exchange(ref _evictDue, 0) == 0) return;
 
         // Its own method: the lambdas' closure over the held zones is made at method entry, which here was every collision ask.
         EvictSpare(_held);
@@ -516,11 +633,32 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
 
         foreach (var (zone, entry) in _zones.Where(u => !held.Contains(u.Key.Zone)).OrderBy(u => Volatile.Read(ref u.Value.LastUsed)).Take(spare).ToList())
         {
-            if (Volatile.Read(ref entry.Task).IsCompleted && _zones.TryRemove(zone, out _)) spare--;
+            if (Volatile.Read(ref entry.Task).IsCompleted && _zones.TryRemove(zone, out var removed))
+            {
+                ReleaseTask(Volatile.Read(ref removed.Task));
+                spare--;
+            }
         }
 
-        // A zone still being gathered could not go: look again on the next ask.
-        if (spare > 0) Volatile.Write(ref _evictDue, 1);
+        // A zone still being gathered could not go.
+        if (spare > 0) EvictSoon();
+    }
+
+    /// <summary>
+    /// Releases the cache owner reference on <paramref name="task"/>'s <see cref="ZoneCells"/> immediately when completed, or as soon as it finishes.
+    /// </summary>
+    static void ReleaseTask(Task<ZoneCells> task)
+    {
+        if (task.IsCompleted)
+        {
+            if (task.IsCompletedSuccessfully) task.Result.Release();
+            return;
+        }
+
+        _ = task.ContinueWith(static t =>
+        {
+            if (t.IsCompletedSuccessfully) t.Result.Release();
+        }, TaskScheduler.Default);
     }
 
     /// <summary>
@@ -532,14 +670,17 @@ public sealed class RagdollGeometry : IRagdollEnvironment, IDisposable
 
         foreach (var entry in _zones.Values)
         {
+            var task = Volatile.Read(ref entry.Task);
             try
             {
-                Volatile.Read(ref entry.Task).Wait();
+                task.Wait();
             }
             catch (AggregateException)
             {
                 // A failed gather has nothing to wait for.
             }
+
+            if (task.IsCompletedSuccessfully) task.Result.Release();
         }
 
         _ground.Dispose();

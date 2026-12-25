@@ -28,6 +28,7 @@ internal sealed partial class ZoneGeometryGatherer
         var features = Features();
         foreach (var zone in FoliageRing(g.Zone))
         {
+            if (_gatherTerrain.Maps.ClearsFeatures(zone)) continue;
             int index = zone.Y * WorldLayout.ZoneCount + zone.X;
             if (index >= features.Zones.Count) continue;
 
@@ -67,9 +68,10 @@ internal sealed partial class ZoneGeometryGatherer
     }
 
     /// <summary>
-    /// The map feature file the game reads (<see cref="MapFeatureFile.PathOf"/>), opened once; an empty file when there is none.
+    /// The map feature file the game reads (<see cref="MapFeatureFile.PathOf"/>), the running game's one
+    /// copy, which the level editor edits; an empty file when there is none.
     /// </summary>
-    MapFeatureFile Features() => _features ??= MapFeatureFile.Open(_install);
+    MapFeatureFile Features() => _features ??= MapFeatureFile.Shared(_install);
 
     /// <summary>
     /// The collision triangles of the map features that ragdolls land on (docs/game/ragdolls.md "Collision groups": an outdoor body, group 3, hits
@@ -78,9 +80,11 @@ internal sealed partial class ZoneGeometryGatherer
     /// </summary>
     internal void AddRagdollFeatures(ZoneCoordinate zone, List<Vector3> output)
     {
+        TakeTerrain();
         var features = Features();
         foreach (var near in FoliageRing(zone))
         {
+            if (_gatherTerrain.Maps.ClearsFeatures(near)) continue;
             int index = near.Y * WorldLayout.ZoneCount + near.X;
             if (index >= features.Zones.Count) continue;
 

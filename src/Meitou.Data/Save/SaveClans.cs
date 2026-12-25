@@ -70,7 +70,7 @@ public sealed class SaveClans
     /// </summary>
     public void HideIdentities(Func<string, string> hide)
     {
-        for (int i = 0; i < Bindings.Count; i++) Bindings[i] = Bindings[i] with { PlayerId = hide(Bindings[i].PlayerId) };
+        for (int i = 0; i < Bindings.Count; i++) Bindings[i] = Bindings[i] with { PlayerId = hide(Bindings[i].PlayerId), Alias = null };
         for (int i = 0; i < Roles.Count; i++)
         {
             var roles = Roles[i];
@@ -103,6 +103,16 @@ public sealed class SaveClans
     /// Custom player-placed map pins saved with their sharing scope and owning faction/player.
     /// </summary>
     public List<SaveMapPin> Pins { get; } = [];
+
+    /// <summary>
+    /// Each end of a carry across the boundary between the original and clan platoon files.
+    /// </summary>
+    public Dictionary<Hand, (Hand Partner, bool Carrier)> Carries { get; } = [];
+
+    /// <summary>
+    /// Full character handles to the persistent player ids of the members who brought them into a faction.
+    /// </summary>
+    public Dictionary<Hand, string> JoinedWith { get; } = [];
 
     /// <summary>
     /// Per-clan dialogue locks set on NPCs in <c>FreeClans</c> mode (character handle, clan id, DIALOGUE string id and locked flag).
@@ -267,6 +277,8 @@ public sealed class SaveClans
         w.WriteNumber("squadAi", clan.SquadAi);
         w.WriteBoolean("banditsLoot", clan.BanditsLoot);
         if (clan.Dissolved) w.WriteBoolean("dissolved", true);
+        if (clan.LastOnlineUtc > 0) w.WriteNumber("lastOnlineUtc", clan.LastOnlineUtc);
+        if (clan.DissolvedUtc > 0) w.WriteNumber("dissolvedUtc", clan.DissolvedUtc);
         WriteIds(w, "known", clan.Known);
         if (clan.MapsRead.Count > 0) WriteIds(w, "mapsRead", clan.MapsRead);
         w.WriteStartArray("towns");
@@ -374,6 +386,8 @@ public sealed class SaveClans
             FactionName = Text(item, "factionName"),
             FactionColour = Text(item, "factionColour"),
             Money = Long(item, "money"),
+            LastOnlineUtc = Long(item, "lastOnlineUtc"),
+            DissolvedUtc = Long(item, "dissolvedUtc"),
             SquadAi = Int(item, "squadAi") ?? 0,
             BanditsLoot = !item.TryGetProperty("banditsLoot", out var loot) || loot.ValueKind != JsonValueKind.False,
             Dissolved = item.TryGetProperty("dissolved", out var dissolved) && dissolved.ValueKind == JsonValueKind.True,
@@ -502,6 +516,16 @@ public sealed class SaveClan
     /// Whether the clan was dissolved: nobody is left in it and what it owns is abandoned (written only when true).
     /// </summary>
     public bool Dissolved { get; init; }
+
+    /// <summary>
+    /// Last multiplayer presence in Unix seconds, zero if unknown.
+    /// </summary>
+    public long LastOnlineUtc { get; init; }
+
+    /// <summary>
+    /// Multiplayer clan dissolution in Unix seconds, zero before dissolution or for older saves.
+    /// </summary>
+    public long DissolvedUtc { get; init; }
 
     /// <summary>
     /// The ids of the factions the clan has met (game data factions and clans).

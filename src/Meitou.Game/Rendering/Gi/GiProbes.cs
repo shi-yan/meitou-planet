@@ -629,10 +629,12 @@ internal sealed unsafe class GiProbes : IDisposable
         var block = WriteConstants(scene, g, phases, phase, lamps, out var ground);
 
         var cmd = BeginProbePasses();
+        var trace = GiDiagnostics.Begin(_ctx, cmd);
         if (moved) Invalidate(cmd, block, bases);
         if (Relocate) PublishOffsets(cmd, bases, block);
         Trace(cmd, scene, variant.Trace, variant.TracePipeline, block, ground, lamps, listed);
         cmd.Barrier(ComputeAfterCompute);
+        GiDiagnostics.End(_ctx, trace, GiDiag.GpuProbesTrace, cmd);
 
         // Two segments, so that the pass meter (StageClock.Sub) times the trace and the blend apart.
         cmd.EndLabel();
@@ -640,9 +642,11 @@ internal sealed unsafe class GiProbes : IDisposable
         StageClock.Sub("gi trace");
         cmd = (CommandList)_ctx.BeginNative("gi blend");
         cmd.BeginLabel("gi blend");
+        var blend = GiDiagnostics.Begin(_ctx, cmd);
         if (Relocate) RelocateListed(cmd, bases, block, listed);
         Blend(cmd, variant.Blend, variant.BlendPipeline, block, bases, listed);
         cmd.Barrier(ComputeAfterCompute);
+        GiDiagnostics.End(_ctx, blend, GiDiag.GpuProbesBlend, cmd);
         cmd.EndLabel();
         _ctx.EndNative(cmd);
         _updated = true;
@@ -800,7 +804,9 @@ internal sealed unsafe class GiProbes : IDisposable
     {
         var cmd = (CommandList)_ctx.BeginNative("gi probes");
         cmd.BeginLabel("gi probes");
+        var barrier = GiDiagnostics.Begin(_ctx, cmd);
         cmd.Barrier(BarrierBatch.Full);
+        GiDiagnostics.End(_ctx, barrier, GiDiag.GpuProbesBarrier, cmd);
         if (StageClock.OnClose is not null)
         {
             cmd.EndLabel();
@@ -1193,8 +1199,11 @@ internal sealed unsafe class GiProbes : IDisposable
             (10, DescriptorType.CombinedImageSampler), (11, DescriptorType.CombinedImageSampler), (12, DescriptorType.CombinedImageSampler),
             (18, DescriptorType.CombinedImageSampler),
             (19, DescriptorType.StorageBuffer), (20, DescriptorType.StorageBuffer), (21, DescriptorType.StorageBuffer),
+            (22, DescriptorType.StorageBuffer),
         ];
-        _surfelGather = _ctx.Shaders.Compute(CharacterLightShaders.Gather, "gi character surfels", gatherBindings, GpuSetLayout.Bindless);
+        bool subgroup32 = _ctx.Device.HasWave32Subgroups;
+        _surfelGather = _ctx.Shaders.Compute(CharacterLightShaders.GatherFor(subgroup32), "gi character surfels", gatherBindings,
+            subgroup32 ? 32u : 0u, GpuSetLayout.Bindless);
         _surfelGatherPipeline = _ctx.Pipelines.Get(new ComputePipelineDesc(_surfelGather.Value, "gi character surfels"));
         _lightExpand = _ctx.Shaders.Compute(CharacterLightShaders.Expand, "gi character light spread", [(0, DescriptorType.StorageBuffer)]);
         _lightExpandPipeline = _ctx.Pipelines.Get(new ComputePipelineDesc(_lightExpand, "gi character light spread"));
@@ -1209,7 +1218,7 @@ internal sealed unsafe class GiProbes : IDisposable
     {
         var program = _surfelGather!.Value;
         var jobs = _ctx.Frame.Constants.Write<CharacterLightShaders.GatherJob>(people.GatherJobs, 256);
-        var (bones, morphs) = people.Palettes;
+        var (bones, morphs, bulgeDeltas) = people.Palettes;
         var top = scene.Top!.Handle;
         var asWrite = AccelerationWrite(&top);
         var records = new DescriptorBufferInfo(_ctx.Device.BufferAt(scene.Records.Buffer.Index), scene.Records.Offset, scene.Records.Size);
@@ -1217,19 +1226,20 @@ internal sealed unsafe class GiProbes : IDisposable
         var images = stackalloc DescriptorImageInfo[9];
         for (int i = 0; i < _traceImages.Length; i++) images[i] = _traceImages[i];
         var tiles = TileImage;
-        var buffers = stackalloc DescriptorBufferInfo[3];
+        var buffers = stackalloc DescriptorBufferInfo[4];
         buffers[0] = new DescriptorBufferInfo(_ctx.Device.BufferAt(bones.Buffer.Index), bones.Offset, bones.Size);
         buffers[1] = new DescriptorBufferInfo(_ctx.Device.BufferAt(morphs.Buffer.Index), morphs.Offset, morphs.Size);
         buffers[2] = new DescriptorBufferInfo(_ctx.Device.BufferAt(jobs.Handle.Index), jobs.Offset,
             (ulong)(people.GatherJobs.Length * sizeof(CharacterLightShaders.GatherJob)));
+        buffers[3] = new DescriptorBufferInfo(_ctx.Device.BufferAt(bulgeDeltas.Buffer.Index), bulgeDeltas.Offset, bulgeDeltas.Size);
 
-        var writes = stackalloc WriteDescriptorSet[16];
+        var writes = stackalloc WriteDescriptorSet[17];
         writes[0] = Acceleration(0, &asWrite);
         writes[1] = Buffer(1, DescriptorType.StorageBuffer, &records);
         writes[2] = Buffer(3, DescriptorType.UniformBuffer, &constants);
         for (int i = 0; i < 9; i++) writes[3 + i] = Sampled((uint)(4 + i), &images[i]);
         writes[12] = Sampled(18, &tiles);
-        for (int i = 0; i < 3; i++) writes[13 + i] = Buffer((uint)(19 + i), DescriptorType.StorageBuffer, &buffers[i]);
+        for (int i = 0; i < 4; i++) writes[13 + i] = Buffer((uint)(19 + i), DescriptorType.StorageBuffer, &buffers[i]);
 
         float fill = CharacterLightShaders.FillFor(InteriorEnabled, InteriorGain);
         var push = new CharacterLightShaders.GatherPush
@@ -1238,7 +1248,7 @@ internal sealed unsafe class GiProbes : IDisposable
         };
         var (x, y) = CharacterLightShaders.GatherGroups(people.LightCounts.Slots);
         cmd.BindPipeline(_surfelGatherPipeline);
-        cmd.PushDescriptors(program, 0, new ReadOnlySpan<WriteDescriptorSet>(writes, 16), GpuBindPoint.Compute);
+        cmd.PushDescriptors(program, 0, new ReadOnlySpan<WriteDescriptorSet>(writes, 17), GpuBindPoint.Compute);
         cmd.BindBindlessTable(program, 1, GpuBindPoint.Compute);
         cmd.PushConstants(program, GpuStage.Compute, in push);
         cmd.Dispatch(x, y);

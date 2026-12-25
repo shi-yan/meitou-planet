@@ -180,6 +180,7 @@ sealed class Feedback(Store store, Config config, GithubAuth github, IHttpClient
         if (!ValidToken(token) || await store.GetFeedback(token) is not { } row) return (null, "no such form");
         if (row.Issue is { } done) return (new(done, row.IssueUrl!), null);
         if (!github.Configured) return (null, "feedback is not set up on the server");
+
         var labels = new JsonArray();
         if (row.Discord is null && row.Github is null) labels.Add((JsonNode)NoContactLabel);
         var issue = new JsonObject { ["title"] = $"Feedback: {row.Title}", ["body"] = IssueBody(row), ["labels"] = labels };
@@ -188,6 +189,7 @@ sealed class Feedback(Store store, Config config, GithubAuth github, IHttpClient
         try
         {
             if (await github.Token() is not { } auth) return (null, "GitHub did not take the issue, try again later");
+
             var (ok, status, text) = await OpenIssue(issue, auth);
             if (status == HttpStatusCode.UnprocessableEntity && type is not null)
             {
@@ -195,11 +197,13 @@ sealed class Feedback(Store store, Config config, GithubAuth github, IHttpClient
                 issue.Remove("type");
                 (ok, status, text) = await OpenIssue(issue, auth);
             }
+
             if (!ok)
             {
                 log.LogWarning("Feedback issue not opened: {Status} {Body}", (int)status, text);
                 return (null, "GitHub did not take the issue, try again later");
             }
+
             var created = JsonNode.Parse(text)!;
             var result = new FeedbackIssue((int)created["number"]!, (string)created["html_url"]!);
             await store.SetFeedbackIssue(token, result.Number, result.Url);

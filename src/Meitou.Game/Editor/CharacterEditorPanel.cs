@@ -31,10 +31,20 @@ sealed class CharacterEditorPanel(PlayerInterface player)
         /// A surgeon's dialogue took the money already (<see cref="EditCharacter.Paid"/>).
         /// </summary>
         public bool Paid { get; } = paid;
+
+        /// <summary>
+        /// The starting town selected for the whole squad.
+        /// </summary>
+        public SpawnTownPicker? SpawnTowns { get; init; }
+
         /// <summary>
         /// The debug menu's Edit characters window opened it: the edits apply to any character (<see cref="EditCharacter.AnyCharacter"/>).
         /// </summary>
         public bool AnyCharacter { get; init; }
+        /// <summary>
+        /// Whether this session may change the shown character's race and gender: at creation, or in the debug menu's Edit characters window.
+        /// </summary>
+        public bool CanChangeRaceAndSex => Kind == EditKind.Creation || AnyCharacter;
         /// <summary>
         /// Whether the editor makes the start's characters or a plastic surgeon edits one.
         /// </summary>
@@ -59,6 +69,10 @@ sealed class CharacterEditorPanel(PlayerInterface player)
         /// Whether the characters are shown with their clothes on.
         /// </summary>
         public bool Clothes = true;
+        /// <summary>
+        /// Whether simulation bulge layers marked <see cref="ModLookBulges.HideableInEditor"/> are shown in the editor preview.
+        /// </summary>
+        public bool ShowModShapes = true;
         /// <summary>
         /// The drafts made so far, by character.
         /// </summary>
@@ -230,7 +244,12 @@ sealed class CharacterEditorPanel(PlayerInterface player)
 
         // Opened in play (the original's mode 1), the editor grows back the listed humans' shaven hair (FUN_1405f4dd0).
         if (kind != EditKind.Creation) player.Say(new InPlayEditorOpened(listed) { Tick = player.Session.CommandTick });
-        Editor = new EditorSession(kind, listed, animals, surgeon, paid) { AnyCharacter = anyCharacter };
+        Editor = new EditorSession(kind, listed, animals, surgeon, paid)
+        {
+            AnyCharacter = anyCharacter,
+            SpawnTowns = kind == EditKind.Creation && player.Viewer.SpawnTowns is { Count: > 1 } towns ? new SpawnTownPicker(towns) : null,
+        };
+        player.FaithfulScreens.ClearSelection("editor", "SpawnTown");
         Previews.Clear();
         player.FaithfulScreens.Open("editor");
         ShowEditorCharacter();
@@ -432,12 +451,13 @@ sealed class CharacterEditorPanel(PlayerInterface player)
     }
 
     /// <summary>
-    /// Steps the list row under <paramref name="p"/> one choice: back for the wheel up, on for the wheel down (as a bar moves); false off a list row.
+    /// Steps the list row under <paramref name="p"/> one choice: back for the wheel up, on for the wheel down (as a bar moves); false off a list
+    /// row or on a disabled one.
     /// </summary>
     bool PickerWheel(EditorSession s, Vector2 p, float steps)
     {
         if (steps == 0 || Draft(s.Current) is not { } draft || EditorRowAt(p) is not { } row) return false;
-        if (draft.Controls(s.Tab).ElementAtOrDefault(row) is not { IsPicker: true } control) return false;
+        if (draft.Controls(s.Tab).ElementAtOrDefault(row) is not { IsPicker: true, Enabled: true } control) return false;
 
         draft.Step(control, steps > 0 ? -1 : 1);
         return true;
@@ -473,13 +493,19 @@ sealed class CharacterEditorPanel(PlayerInterface player)
     /// </summary>
     internal void EditorAction(MyGuiEvent e)
     {
+        if (e.Widget == "SpawnTown")
+        {
+            if (e.Action == "select") Editor?.SpawnTowns?.Select((int)e.Value);
+            return;
+        }
+
         if (Editor is { } open && open.Animals.Contains(open.Current))
         {
             AnimalEditorAction(open, e);
             return;
         }
         if (Editor is not { } s || Draft(s.Current) is not { } draft || EditorData is not { } data) return;
-        bool creation = s.Kind == EditKind.Creation;
+        bool canChangeRaceAndSex = s.CanChangeRaceAndSex;
         switch (e.Widget)
         {
             case "BodyTabButton":
@@ -506,17 +532,20 @@ sealed class CharacterEditorPanel(PlayerInterface player)
             case "ClothesButton":
                 s.Clothes = !s.Clothes;
                 return;
+            case "ShapesButton":
+                s.ShowModShapes = !s.ShowModShapes;
+                return;
             case "CharLeftArrow" or "CharRightArrow":
                 ChangeEditorCharacter(s, e.Widget);
                 return;
-            case "RaceLeftButton" or "RaceRightButton" or "SubRaceLeftButton" or "SubRaceRightButton" when creation:
+            case "RaceLeftButton" or "RaceRightButton" or "SubRaceLeftButton" or "SubRaceRightButton" when canChangeRaceAndSex:
                 {
                     int step = e.Widget.Contains("Left", StringComparison.Ordinal) ? -1 : 1;
                     bool race = e.Widget.StartsWith("Race", StringComparison.Ordinal);
                     StepRace(s, EditorRaces(data.Db), draft, race ? step : 0, race ? 0 : step);
                     return;
                 }
-            case "GenderLeftButton" or "GenderRightButton" when creation:
+            case "GenderLeftButton" or "GenderRightButton" when canChangeRaceAndSex:
                 draft.SetFemale(!draft.Female, s.Seed++);
                 return;
             case "ConfirmButton":
@@ -564,6 +593,9 @@ sealed class CharacterEditorPanel(PlayerInterface player)
                 return;
             case "ClothesButton":
                 s.Clothes = !s.Clothes;
+                return;
+            case "ShapesButton":
+                s.ShowModShapes = !s.ShowModShapes;
                 return;
             case "CharLeftArrow" or "CharRightArrow":
                 ChangeEditorCharacter(s, e.Widget);
@@ -656,10 +688,16 @@ sealed class CharacterEditorPanel(PlayerInterface player)
     }
 
     /// <summary>
-    /// The races this session offers: at creation the playable ones, limited to the start's <c>force race</c>; a surgeon offers none (race stays).
+    /// The races this session offers: at creation the playable ones, limited to the start's <c>force race</c>; in the debug menu's Edit characters
+    /// window every playable race; a surgeon or recruit offers none (race stays).
     /// </summary>
     internal IReadOnlyList<EditorRaceGroup> EditorRaces(GameDatabase db) =>
-        Editor?.Kind == EditKind.Creation ? PlayableRaces.Of(db, [.. player.Viewer.CreationRaces]) : [];
+        Editor switch
+        {
+            { Kind: EditKind.Creation } => PlayableRaces.Of(db, [.. player.Viewer.CreationRaces]),
+            { AnyCharacter: true } => PlayableRaces.Of(db),
+            _ => [],
+        };
 
     /// <summary>
     /// CONFIRM. Like the original (<c>FUN_1405e9f40</c>), a squad with characters never shown asks first ("There are other characters whose
@@ -706,7 +744,11 @@ sealed class CharacterEditorPanel(PlayerInterface player)
             if (singleStarter || name != s.StartNames.GetValueOrDefault(id)) player.Say(EditOf(s, id, null, name, tick));
         }
 
-        if (s.Kind == EditKind.Creation && !singleStarter) player.Say(new FinishCreation { Tick = tick });
+        if (s.Kind != EditKind.Creation || singleStarter) return;
+
+        int town = s.SpawnTowns?.ServerIndex ?? 0;
+        player.Say(new FinishCreation { Tick = tick, SpawnTown = town });
+        if (town > 0) player.Follow = player.Viewer.Starter;
     }
 
     /// <summary>
@@ -764,17 +806,95 @@ sealed class CharacterEditorPanel(PlayerInterface player)
     }
 
     /// <summary>
+    /// Returns the localised upper-case caption for the preview shapes toggle button.
+    /// </summary>
+    internal static string ShapesCaption() => Loc.Tr("Shapes").ToUpperInvariant();
+
+    /// <summary>
+    /// Whether the currently shown character has at least one drawn simulation bulge layer marked <see cref="ModLookBulges.HideableInEditor"/>.
+    /// </summary>
+    internal bool CurrentHasHideableShapes
+    {
+        get
+        {
+            if (Editor is not { } s) return false;
+            var chars = player.Session.CurrentSnapshot.Characters;
+            var current = s.Current;
+            for (int i = 0; i < chars.Count; i++)
+                if (chars[i].Id == current) return chars[i].DrawnLook()?.HasHideableBulges == true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Adds the hidden-by-default <c>ShapesButton</c> toggle beside <c>ClothesButton</c> inside <c>NamePanel</c> of the original MyGUI editor
+    /// layout, so both interfaces offer the same preview-only hide switch whenever a mod marks a shown layer hideable.
+    /// </summary>
+    internal static MyGuiLayout WithShapesButton(MyGuiLayout layout)
+    {
+        static MyGuiWidget Add(MyGuiWidget w)
+        {
+            if (w.Name == "NamePanel" && w.Children.FirstOrDefault(c => c.Name == "ClothesButton") is { } clothes
+                && !w.Children.Any(c => c.Name == "ShapesButton"))
+            {
+                var shapes = new MyGuiWidget("Button", "ShapesButton", "Kenshi_TickButton1", "", "",
+                    new(0.51f, clothes.Position.Y, 0.44f, clothes.Position.Height), true,
+                    new Dictionary<string, string> { ["Caption"] = "SHAPES", ["StateSelected"] = "true", ["TextAlign"] = "Center" },
+                    new Dictionary<string, string>(), []);
+                return w with { Children = [.. w.Children, shapes] };
+            }
+            return w with { Children = [.. w.Children.Select(Add)] };
+        }
+
+        var spawn = new MyGuiWidget("ComboBox", "SpawnTown", "Kenshi_ComboBox", "", "", new(.37f, .02f, .26f, .04f), true,
+            new Dictionary<string, string> { ["ReadOnly"] = "true", ["MaxListLength"] = "320" }, new Dictionary<string, string>(), []);
+        return layout with { Roots = [.. layout.Roots.Select(Add), spawn] };
+    }
+
+    /// <summary>
+    /// Binds <c>ClothesButton</c> and the optional <c>ShapesButton</c> beside it: when the shown character has no hideable simulation shape layers,
+    /// <c>ShapesButton</c> stays hidden and <c>ClothesButton</c> keeps its original centred layout slot.
+    /// </summary>
+    void BindPreviewToggles(UiBindings b, EditorSession s)
+    {
+        string clothes = s.Clothes ? "true" : "false";
+        b.Properties["ClothesButton"] = new Dictionary<string, string> { ["Checked"] = clothes, ["StateSelected"] = clothes };
+
+        if (!CurrentHasHideableShapes)
+        {
+            b.Hidden.Add("ShapesButton");
+            return;
+        }
+
+        b.Disabled.Remove("ShapesButton");
+        b.Actions["ShapesButton"] = "ShapesButton";
+        b.Text["ShapesButton"] = ShapesCaption();
+        string shapes = s.ShowModShapes ? "true" : "false";
+        b.Properties["ShapesButton"] = new Dictionary<string, string> { ["Checked"] = shapes, ["StateSelected"] = shapes };
+        if (player.FaithfulScreens.Layout("editor").Find("ClothesButton") is { } clothesWidget)
+            b.RelativePositions[clothesWidget] = new(0.05f, clothesWidget.Position.Y, 0.44f, clothesWidget.Position.Height);
+    }
+
+    /// <summary>
     /// Fills the editor window's bindings for the current character and tab (an animal's own for one).
     /// </summary>
     internal void BindEditor(UiBindings b)
     {
+        if (Editor?.SpawnTowns is { } towns)
+        {
+            b.Disabled.Remove("SpawnTown");
+            b.Lists["SpawnTown"] = towns.Items;
+            b.SelectedItems["SpawnTown"] = towns.Selected;
+        }
+        else b.Hidden.Add("SpawnTown");
+
         if (Editor is { } open && open.Animals.Contains(open.Current))
         {
             BindAnimalEditor(b, open);
             return;
         }
         if (Editor is not { } s || Draft(s.Current) is not { } draft || EditorData is not { } data) return;
-        bool creation = s.Kind == EditKind.Creation;
+        bool canChangeRaceAndSex = s.CanChangeRaceAndSex;
         string[] buttons =
         [
             "BodyTabButton", "FaceTabButton", "HairTabButton", "RandomiseButton", "RandomiseAllButton", "ResetButton", "ClothesButton", "ConfirmButton",
@@ -785,7 +905,8 @@ sealed class CharacterEditorPanel(PlayerInterface player)
             b.Actions[name] = name;
         }
 
-        // Race, subrace and gender arrows: only at creation, and only where there is a choice (FUN_1405ee0c0); hidden otherwise.
+        // Race, subrace and gender arrows: at creation or in the debug menu's Edit characters window, and only where there is a choice
+        // (FUN_1405ee0c0); hidden otherwise.
         var groups = EditorRaces(data.Db);
         var (g, _) = RaceSlotOf(s, groups, draft.Race);
         void Arrows(bool live, params string[] names)
@@ -798,9 +919,9 @@ sealed class CharacterEditorPanel(PlayerInterface player)
                 }
                 else b.Hidden.Add(name);
         }
-        Arrows(creation && groups.Count > 1, "RaceLeftButton", "RaceRightButton");
-        Arrows(creation && g >= 0 && groups[g].Races.Count > 1, "SubRaceLeftButton", "SubRaceRightButton");
-        Arrows(creation && !draft.Race.GetBool("single gender"), "GenderLeftButton", "GenderRightButton");
+        Arrows(canChangeRaceAndSex && groups.Count > 1, "RaceLeftButton", "RaceRightButton");
+        Arrows(canChangeRaceAndSex && g >= 0 && groups[g].Races.Count > 1, "SubRaceLeftButton", "SubRaceRightButton");
+        Arrows(canChangeRaceAndSex && !draft.Race.GetBool("single gender"), "GenderLeftButton", "GenderRightButton");
         // CHANGE CHARACTER stays with one character, its arrows and "1/1" disabled (FUN_1405f1a40; the original's screen shows them).
         if (s.Characters.Count > 1)
             foreach (string name in new[] { "CharLeftArrow", "CharRightArrow" })
@@ -819,8 +940,7 @@ sealed class CharacterEditorPanel(PlayerInterface player)
         foreach (var (name, key) in EditorCaptions) b.Text[name] = Loc.Tr(key).ToUpperInvariant();
         string tabButton = s.Tab switch { EditorTab.Face => "FaceTabButton", EditorTab.Hair => "HairTabButton", _ => "BodyTabButton" };
         b.Properties[tabButton] = new Dictionary<string, string> { ["Checked"] = "true" };
-        b.Properties["ClothesButton"] = new Dictionary<string, string> { ["Checked"] = s.Clothes ? "true" : "false",
-            ["StateSelected"] = s.Clothes ? "true" : "false" };
+        BindPreviewToggles(b, s);
         b.Text["RaceText"] = RaceCaption(groups, g, data.Db, draft.Race);
         b.Text["SubRaceText"] = draft.Race.ShownName();
         // "-" without a choice of gender (FUN_1405ee0c0: the race's gender list has fewer than two entries).
@@ -859,8 +979,7 @@ sealed class CharacterEditorPanel(PlayerInterface player)
         else b.Disabled.Add("CharIndexText");
         foreach (var (name, key) in EditorCaptions) b.Text[name] = Loc.Tr(key).ToUpperInvariant();
 
-        string clothes = s.Clothes ? "true" : "false";
-        b.Properties["ClothesButton"] = new Dictionary<string, string> { ["Checked"] = clothes, ["StateSelected"] = clothes };
+        BindPreviewToggles(b, s);
         b.Text["RaceText"] = look.Race.ShownName();
         b.Text["SubRaceText"] = look.Race.ShownName();
         b.Text["GenderText"] = "-";
@@ -1025,6 +1144,7 @@ sealed class CharacterEditorPanel(PlayerInterface player)
                 b.Text[owner + ".ElementText"] = c.Kind switch { EditorControlKind.Head => "Face", EditorControlKind.Beard => "Beard", _ => "Hair" };
                 b.Text[owner + ".ElementValueText"] = draft.ShownOptionName(c.Kind);
                 b.Text[owner + ".NumberText"] = $"{draft.OptionIndex(c.Kind) + 1}/{options.Count}";
+                if (!c.Enabled) b.Disabled.Add(owner);   // the whole ListScrollBar disabled, arrows included (FUN_1405ebd50)
                 continue;
             }
             int value = draft.Value(c);

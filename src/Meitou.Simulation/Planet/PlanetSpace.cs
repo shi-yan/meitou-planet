@@ -100,7 +100,7 @@ public sealed class PlanetSpace
                 {
                     if (!table.TryResolveNext(actor, out int slot)) continue;
 
-                    MovementSystem.Stop(table, slot);
+                    Ai.TaskStart.Stand(table, slot);
                     table.Next[slot].Velocity = Vector3.Zero;
                 }
                 continue;
@@ -116,9 +116,9 @@ public sealed class PlanetSpace
                 const int half = WorldLayout.HalfWorldSize;
                 if (!(Math.Abs(point.X) <= half && Math.Abs(point.Z) <= half)) continue;
 
-                MovementSystem.Stop(table, slot);
+                Ai.TaskStart.Stand(table, slot);
                 table.Cold(slot)!.SurfaceGoal = new(face, point.X, point.Z);
-                table.Next[slot].Task = (byte)CharacterTask.GoTo;
+                Ai.TaskStart.Step(table, slot, CharacterTask.GoTo);
             }
         }
     }
@@ -210,7 +210,7 @@ public sealed class PlanetSpace
         int slot = leader.Slot;
         if (!table.IsAlive(leader) || slot == i)
         {
-            MovementSystem.Stop(table, i);
+            Ai.TaskStart.Stand(table, i);
             return;
         }
 

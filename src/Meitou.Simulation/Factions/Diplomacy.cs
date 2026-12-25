@@ -26,7 +26,7 @@ static class Diplomacy
             return;
         }
 
-        if (LeadersOnly(world, own, other, command) is { } refusal && !Leadership.LeadsDiplomacy(seat))
+        if (LeadersOnly(world, own, other, command) is { } refusal && !Leadership.Leads(seat))
         {
             world.Post(command, refusal);
             return;
@@ -312,7 +312,7 @@ static class Diplomacy
     /// <summary>
     /// The tick an offer made now lapses at (<see cref="PeaceOffers.LifeSeconds"/> on).
     /// </summary>
-    static long Expiry(World world) => world.Tick + (long)(PeaceOffers.LifeSeconds / world.Settings.TickSeconds);
+    static long Expiry(World world) => world.Tick + (long)(PeaceOffers.LifeSeconds / world.TickSeconds);
 
     /// <summary>
     /// The two factions are neutral again: the offers between them close and their characters' fights against each other end.

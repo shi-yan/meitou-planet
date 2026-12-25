@@ -20,9 +20,10 @@ internal static class StreamEncoders
     {
         var members = MemberEncoder.Encode(SpatialMembers.Global, parts.Snapshot, previous, []);
         var order = ElementList.Encode(SiteShape, parts.MachineSites, previous?.Lists[0]);
+        var clock = ClockDelta.Capture(parts.Snapshot.Clock, previous);
 
         bool grew = previous is not null && TablesGrew(previousCounts, counts);
-        return new StreamState(members, [], [order], TablePreamble(tables, previousCounts, counts), grew, previous);
+        return new StreamState(members, [], [order], TablePreamble(tables, previousCounts, counts), grew, previous, clock);
     }
 
     /// <summary>
@@ -54,9 +55,12 @@ internal static class StreamEncoders
     /// </summary>
     public static IReadOnlyList<object> ReadGlobal(WireReader r, WireTables tables, object?[] values, IReadOnlyList<object>? held)
     {
-        r.ReadByte();
+        byte flags = r.ReadByte();
+        bool compactClock = (flags & ClockDelta.Flag) != 0;
+        if (compactClock && (flags & 1) != 0) throw new WireException("Clock delta in a keyframe");
+
         tables.ReadDefinitions(r);
-        ReadMembers(r, SpatialMembers.Global, values, extras: 0, static (_, _) => null);
+        ReadMembers(r, SpatialMembers.Global, values, extras: 0, static (_, _) => null, compactClock);
 
         return ElementList.Apply(r, SiteShape, held);
     }
@@ -67,18 +71,25 @@ internal static class StreamEncoders
 
     /// <summary>
     /// A faction's stream: its members, its relation row, the characters it singles out, the sneakers it may see and the details of the characters its
-    /// seats select or inspect (<paramref name="details"/>, <see cref="ReplicationParts.DetailsOf"/>).
+    /// seats select or inspect (<see cref="ReplicationCapture.DetailsOf"/>).
     /// </summary>
-    public static StreamState Faction(FactionPart part, WireTables tables, IReadOnlyList<CharacterSnapshot> revealed,
-        IReadOnlyList<CharacterSnapshot> details, StreamState? previous)
+    public static StreamState Faction(ReplicationCapture capture, int faction, WireTables tables, StreamState? previous)
     {
-        var members = MemberEncoder.Encode(WorldMembers.Faction, part.Views, previous, [HostileBytes(part)]);
+        var part = capture.Factions[faction];
+        var characters = capture.Masks.VisibleTo(faction, part.Characters);
+        var details = capture.Masks.VisibleTo(faction, capture.DetailsOf(faction));
+        var revealed = capture.RevealedTo(faction);
+
+        int hostileIndex = WorldMembers.Faction.Count;
+        var members = MemberEncoder.Encode(WorldMembers.Faction, part.Views, previous, [HostileBytes(part, previous, hostileIndex)]);
+        members.Values[hostileIndex] = part.HostileRow;
+        members.Gates[hostileIndex] = part.HostileToAll;
 
         CharSet[] sets =
         [
-            CharSetEncoder.Encode(OverlayUnits.Faction, tables, part.Characters),
-            CharSetEncoder.Encode(PublicUnits.Table, tables, revealed),
-            CharSetEncoder.Encode(OverlayUnits.Details, tables, details),
+            CharSetEncoder.Encode(OverlayUnits.Faction, tables, characters, previous?.Sets[0]),
+            CharSetEncoder.Encode(PublicUnits.Table, tables, revealed, previous?.Sets[1]),
+            CharSetEncoder.Encode(OverlayUnits.Details, tables, details, previous?.Sets[2]),
         ];
 
         var machines = ElementList.Encode(MachineShape, part.Machines, previous?.Lists[0]);
@@ -93,15 +104,22 @@ internal static class StreamEncoders
     /// <summary>
     /// The relation row <see cref="SnapshotDerive"/> reads: whether every faction is hostile, and for each faction place whether it is.
     /// </summary>
-    static byte[] HostileBytes(FactionPart part)
+    static byte[] HostileBytes(FactionPart part, StreamState? previous, int index)
     {
+        if (previous is not null && MemberEncoder.TrustReferences && index < previous.Values.Length
+            && ReferenceEquals(part.HostileRow, previous.Values[index])
+            && index < previous.GateValues.Length && previous.GateValues[index] is bool prevAll && prevAll == part.HostileToAll)
+        {
+            return previous.Members[index];
+        }
+
         var w = MemberEncoder.Scratch;
         w.Reset();
         w.WriteBit(part.HostileToAll);
         w.WriteVarUInt((ulong)part.HostileRow.Count);
         foreach (bool hostile in part.HostileRow) w.WriteBit(hostile);
 
-        return w.ToArray();
+        return MemberEncoder.SameAs(w.Written, previous, index);
     }
 
     /// <summary>
@@ -130,13 +148,29 @@ internal static class StreamEncoders
     #region Seat
 
     /// <summary>
+    /// Encoded <see cref="MachineChanges"/> when no machine differs from the neutral list.
+    /// </summary>
+    static readonly byte[] EmptyMachineChanges = [0, 0];
+
+    /// <summary>
+    /// Scratch indices of replaced machines for <see cref="MachineChanges"/>, one per thread.
+    /// </summary>
+    [ThreadStatic]
+    static List<int>? s_changedMachines;
+
+    /// <summary>
     /// A seat's stream: its members, its changes to the machines list, the knock-out member and the characters it singles out.
     /// </summary>
-    public static StreamState Seat(SeatPart part, ReplicationParts parts, WireTables tables, StreamState? previous)
+    public static StreamState Seat(SeatPart part, ReplicationCapture capture, WireTables tables, StreamState? previous)
     {
-        var members = MemberEncoder.Encode(WorldMembers.Seat, part.Views, previous, [MachineChanges(part, parts), KoBytes(part)]);
+        var parts = capture.Parts;
+        var characters = capture.Masks.VisibleTo(part.FactionIndex, part.Characters);
+        int extras = WorldMembers.Seat.Count;
+        var members = MemberEncoder.Encode(WorldMembers.Seat, part.Views, previous,
+            [MachineChanges(part, parts, previous, extras), KoBytes(part, previous, extras + 1)]);
+        members.Values[extras + 1] = part.KoAttacker;
 
-        CharSet[] sets = [CharSetEncoder.Encode(OverlayUnits.Seat, tables, part.Characters)];
+        CharSet[] sets = [CharSetEncoder.Encode(OverlayUnits.Seat, tables, characters, previous?.Sets[0])];
         return new StreamState(members, sets, [], null, false, previous);
     }
 
@@ -144,34 +178,65 @@ internal static class StreamEncoders
     /// The seat's machines list against the neutral one: the entries that are not the neutral ones (by place) and the machines past its end, each
     /// written whole (a replica puts them in place by their sites).
     /// </summary>
-    static byte[] MachineChanges(SeatPart part, ReplicationParts parts)
+    static byte[] MachineChanges(SeatPart part, ReplicationParts parts, StreamState? previous, int index)
     {
+        var seat = part.Views.Machines;
+        var neutral = parts.PublicMachines;
+        if (ReferenceEquals(seat, neutral)) return EmptyMachineChanges;
+
+        if (seat is Production.ShownMachineList overlay && ReferenceEquals(overlay.Neutral, neutral))
+        {
+            if (overlay.Replaced.Length == 0 && overlay.Extra is null) return EmptyMachineChanges;
+
+            var ow = MemberEncoder.Scratch;
+            ow.Reset();
+            var ocodec = WireCodecs.For<MachineSnapshot>();
+
+            ow.WriteVarUInt((ulong)overlay.Replaced.Length);
+            for (int k = 0; k < overlay.Replaced.Length; k++) ocodec.Write(ow, overlay.Replaced[k].View);
+
+            ow.WriteVarUInt(overlay.Extra is null ? 0UL : 1UL);
+            if (overlay.Extra is not null) ocodec.Write(ow, overlay.Extra);
+
+            return MemberEncoder.SameAs(ow.Written, previous, index);
+        }
+
+        int shared = Math.Min(seat.Count, neutral.Count);
+        var changed = s_changedMachines ??= [];
+        changed.Clear();
+        for (int i = 0; i < shared; i++)
+        {
+            if (!ReferenceEquals(seat[i], neutral[i])) changed.Add(i);
+        }
+
+        if (changed.Count == 0 && seat.Count == shared) return EmptyMachineChanges;
+
         var w = MemberEncoder.Scratch;
         w.Reset();
         var codec = WireCodecs.For<MachineSnapshot>();
-        var seat = part.Views.Machines;
-        var neutral = parts.PublicMachines;
-        int shared = Math.Min(seat.Count, neutral.Count);
-        var changed = Enumerable.Range(0, shared).Where(i => !ReferenceEquals(seat[i], neutral[i])).ToList();
 
         w.WriteVarUInt((ulong)changed.Count);
-        foreach (int i in changed) codec.Write(w, seat[i]);
+        for (int k = 0; k < changed.Count; k++) codec.Write(w, seat[changed[k]]);
 
         w.WriteVarUInt((ulong)(seat.Count - shared));
         for (int i = shared; i < seat.Count; i++) codec.Write(w, seat[i]);
 
-        return w.ToArray();
+        return MemberEncoder.SameAs(w.Written, previous, index);
     }
 
     /// <summary>
     /// The selection's knock-out member as bytes.
     /// </summary>
-    static byte[] KoBytes(SeatPart part)
+    static byte[] KoBytes(SeatPart part, StreamState? previous, int index)
     {
+        if (previous is not null && MemberEncoder.TrustReferences && index < previous.Values.Length
+            && previous.Values[index] is CharacterId prev && prev == part.KoAttacker)
+            return previous.Members[index];
+
         var w = MemberEncoder.Scratch;
         w.Reset();
         w.WriteCharacterId(part.KoAttacker);
-        return w.ToArray();
+        return MemberEncoder.SameAs(w.Written, previous, index);
     }
 
     /// <summary>
@@ -221,9 +286,11 @@ internal static class StreamEncoders
     /// Reads a member mask and the members it names into <paramref name="values"/> at their <see cref="WorldMember.Index"/>; the bits past the
     /// members belong to <paramref name="readExtra"/>, whose value comes back for the last extra (the global stream's machines).
     /// </summary>
-    static void ReadMembers(WireReader r, IReadOnlyList<WorldMember> members, object?[] values, int extras, Func<WireReader, int, object?> readExtra)
+    static void ReadMembers(WireReader r, IReadOnlyList<WorldMember> members, object?[] values, int extras, Func<WireReader, int, object?> readExtra,
+        bool compactClock = false)
     {
         ulong mask = r.ReadVarUInt();
+        if (compactClock && (mask & (1UL << ClockDelta.Ordinal)) == 0) throw new WireException("Clock delta without a clock member");
 
         for (int i = 0; i < members.Count + extras; i++)
         {
@@ -231,7 +298,7 @@ internal static class StreamEncoders
 
             r.ClearStrings();
 
-            if (i < members.Count) ReadMember(r, members[i], values);
+            if (i < members.Count) ReadMember(r, members[i], values, compactClock && i == ClockDelta.Ordinal);
             else readExtra(r, i - members.Count);
 
             r.AlignToByte();
@@ -242,11 +309,15 @@ internal static class StreamEncoders
     /// Reads one member into <paramref name="values"/>, naming it in the exception of bytes that are not one. A collection member's elements are
     /// applied to the elements of the collection held.
     /// </summary>
-    static void ReadMember(WireReader r, WorldMember member, object?[] values)
+    static void ReadMember(WireReader r, WorldMember member, object?[] values, bool compactClock)
     {
         try
         {
-            values[member.Index] = member.Shape is { } shape ? ReadCollection(r, shape, values[member.Index]) : member.Read(r);
+            var held = values[member.Index];
+
+            values[member.Index] = compactClock ? ClockDelta.Read(r, held)
+                : member.Shape is { } shape ? ReadCollection(r, shape, held)
+                : member.Read(r);
         }
         catch (WireException ex)
         {

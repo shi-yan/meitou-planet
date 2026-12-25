@@ -21,6 +21,11 @@ sealed class GameSound(GameHost host)
     internal AudioSystem? Audio;
 
     /// <summary>
+    /// Seasonal effects follow the mounted pilot.
+    /// </summary>
+    readonly SleighSounds _sleigh = new();
+
+    /// <summary>
     /// The characters' sounds.
     /// </summary>
     internal readonly CharacterAudio Characters = new(host);
@@ -124,9 +129,15 @@ sealed class GameSound(GameHost host)
     internal void UpdateAudio(double realSeconds)
     {
         // The Audio settings' Sound voices slider (config.Audio.Voices) is applied by AudioSystem.Apply.
-        if (Audio is null || host.Player is null || host.Player.TitleOpen
+        if (host.Player is null || host.Player.TitleOpen
             || host.Player.CharacterEditor.EditorOpen && host.CharacterEditor.CreationWarmOwed)
             return;
+
+        if (Audio is null)
+        {
+            host.Player.Voice.SyncWithoutAudio(host.Config);
+            return;
+        }
 
         var target = host.Camera.Target;
         var eye = host.Camera.Eye;
@@ -148,6 +159,7 @@ sealed class GameSound(GameHost host)
             eye.Y - host.ActiveGround(eye.X, eye.Z), realSeconds);
         World.Update(Audio, ears == eye ? target : ears, ears);
         Characters.Update(Audio, ears);
+        _sleigh.Update(host, Audio.Player, ears, realSeconds);
         Turrets.Update(Audio, ears, realSeconds);
         host.Modding.Mods?.Streams.Update(Audio, ears, realSeconds);
     }

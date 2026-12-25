@@ -16,9 +16,20 @@ public sealed record WorldRules
     public bool ForceCameraLeash { get; init; }
 
     /// <summary>
+    /// Allow admins to use the pause shortcut (<see cref="ServerScaling.AdminPauseKey"/>).
+    /// </summary>
+    public bool AdminPauseKey { get; init; } = true;
+
+    /// <summary>
     /// The build gizmo moves a building at most half its size whatever the client's setting (<see cref="ServerScaling.LimitBuildingMoves"/>).
     /// </summary>
     public bool LimitBuildingMoves { get; init; }
+
+    /// <summary>
+    /// Exterior buildings may not be placed or moved within <see cref="Data.Gameplay.Construction.PlacementRules.RoadBlockMargin"/> beyond any road's
+    /// half-width (<see cref="ServerScaling.NoRoadBuilding"/>).
+    /// </summary>
+    public bool NoRoadBuilding { get; init; }
 
     /// <summary>
     /// Equipment slot visibility toggles only hide gear for the owning faction's own view (<see cref="ServerScaling.LocalHiddenSlots"/>).
@@ -49,6 +60,11 @@ public sealed record WorldRules
     /// How far proximity voice chat carries in world units (<see cref="ServerScaling.VoiceRadius"/>); 0 when voice chat is off.
     /// </summary>
     public float VoiceRadius { get; init; }
+
+    /// <summary>
+    /// Local text chat radius in world units, independent of voice settings.
+    /// </summary>
+    public float ChatLocalRadius { get; init; } = Data.World.KenshiCamera.LeashRadius;
 
     /// <summary>
     /// <see cref="Player.PlayerRoster.MutualWar"/>.
@@ -246,6 +262,11 @@ public sealed record WorldRules
     public bool Luckyren { get; init; }
 
     /// <summary>
+    /// Seasonal switches and rider, shared by all viewers.
+    /// </summary>
+    public ChristmasState Christmas { get; init; } = new();
+
+    /// <summary>
     /// <see cref="World.StorageLevelsApply"/>.
     /// </summary>
     public bool StorageLevelsApply { get; init; }
@@ -264,6 +285,16 @@ public sealed record WorldRules
     /// <see cref="World.Landlords"/>: houses may be sold out of outposts, rented out and reclaimed by eminent domain.
     /// </summary>
     public bool Landlords { get; init; }
+
+    /// <summary>
+    /// Daily upkeep as a percentage of the assessed value of houses in NPC towns.
+    /// </summary>
+    public float TownPropertyUpkeepPercent { get; init; }
+
+    /// <summary>
+    /// Share of the current city price paid for a voluntary house return, in percent.
+    /// </summary>
+    public float TownHouseBuybackPercent { get; init; }
 
     /// <summary>
     /// Server character cap per human player in a faction in Clans mode (<see cref="ServerScaling.CharactersPerPlayer"/>); 0 when not on a server.
@@ -298,7 +329,9 @@ public sealed record WorldRules
     {
         Seed = world.Seed,
         ForceCameraLeash = world.Settings.Server?.ForceCameraLeash == true,
+        AdminPauseKey = world.Settings.Server?.AdminPauseKey != false,
         LimitBuildingMoves = world.Settings.Server?.LimitBuildingMoves == true,
+        NoRoadBuilding = world.Settings.Server?.NoRoadBuilding == true,
         LocalHiddenSlots = world.LocalHiddenSlots,
         PvpHiddenSlots = world.PvpHiddenSlots,
         DyeAllGear = world.ServerDyeAllGear ?? GearDyeMode.Off,
@@ -342,10 +375,14 @@ public sealed record WorldRules
         DropFromLoot = world.DropFromLoot,
         RotateItems = world.RotateItems,
         Luckyren = world.Luckyren,
+        ChatLocalRadius = world.Settings.ChatLocalRadius,
+        Christmas = world.Christmas,
         StorageLevelsApply = world.StorageLevelsApply,
         LearnInPlace = world.LearnInPlace,
         GroundItemLimit = world.GroundItems.Limit,
         Landlords = world.Landlords,
+        TownPropertyUpkeepPercent = world.Settings.Server?.TownPropertyUpkeepPercent ?? 0,
+        TownHouseBuybackPercent = world.Settings.Server?.TownHouseBuybackPercent ?? 0,
         CharactersPerPlayer = world.Settings.Server?.CharactersPerPlayer ?? 0,
         CoopMaxFactionSize = world.Settings.Server?.CoopMaxFactionSize ?? 0,
         CoopMaxSquadSize = world.Settings.Server?.CoopMaxSquadSize ?? 0,

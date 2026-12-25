@@ -1,20 +1,36 @@
 using System.Numerics;
+using Meitou.Data.Gameplay.Construction;
+using Meitou.Game.Rendering.Overlays;
 
 namespace Meitou.Game.Building;
 
 /// <summary>
-/// Meitou only (docs/game/buildings-production.md "Town range ring"): while build mode holds a building, each of the player's outposts draws its
-/// current radius as a red band on the ground. Drawn by <see cref="Rendering.Overlays.NavmeshOverlayRenderer"/> (<c>WorldGpu.TownRangeOverlay</c>);
-/// the band is rebuilt only when the player's outposts change.
+/// Meitou only (docs/game/buildings-production.md "Town range ring"): draws player town limits as a white ground circle with a 20-unit tall
+/// fading gradient wall in build mode and while hovering the town panel when <see cref="PlayerInterface.ShowTownLimits"/> is on (or as the
+/// red band while holding a building when it is off); nearby roads (with red clearance strips when <c>--no-road-building</c> is active) are
+/// drawn whenever the player turns on the world-roads overlay (<see cref="PlayerInterface.ShowWorldRoads"/>), turns on build mode's Roads
+/// toggle (<see cref="BuildMode.ShowRoads"/>) while in build mode, or holds an exterior building under <c>--no-road-building</c>. Drawn by
+/// <see cref="Rendering.Overlays.NavmeshOverlayRenderer"/> (<c>WorldGpu.TownRangeOverlay</c>); rebuilt only when the shown towns, road rule or
+/// coarse camera cell change.
 /// </summary>
 sealed class TownRangeRing(GameHost host)
 {
     #region Ring
 
     /// <summary>
-    /// The band's width inward from the radius, and how far above the terrain it is drawn so the ground does not swallow it.
+    /// The red band's width inward from the radius, and how far above the terrain it is drawn so the ground does not swallow it.
     /// </summary>
     const float BandWidth = 10, Lift = 3;
+
+    /// <summary>
+    /// The white town limit ground strip's inward width and its vertical fading wall height.
+    /// </summary>
+    const float LimitBandWidth = 6, LimitWallHeight = 20;
+
+    /// <summary>
+    /// Coarse camera-cell size and view half-extent (X/Z) used when drawing nearby road no-build corridors in build mode.
+    /// </summary>
+    const float RoadCell = 500, RoadViewExtent = 5000;
 
     /// <summary>
     /// The longest segment of the circle.
@@ -27,93 +43,212 @@ sealed class TownRangeRing(GameHost host)
     const int MinSegments = 64, MaxSegments = 4096;
 
     /// <summary>
-    /// The band's fill and its edges' colour.
+    /// The red build-limit band's fill and its edges' colour.
     /// </summary>
     static readonly Vector4 FillColour = new(1f, 0.12f, 0.08f, 0.45f), EdgeColour = new(1f, 0.2f, 0.12f, 0.95f);
 
     /// <summary>
-    /// The outposts (number, centre, radius) the band was last built for; null while it is hidden.
+    /// The white town-limit ground circle and vertical fading wall colours.
     /// </summary>
-    (int Number, Vector3 Position, float Radius)[]? _shown;
+    static readonly Vector4 LimitEdgeColour = new(1f, 1f, 1f, 0.95f),
+        LimitGroundOuter = new(1f, 1f, 1f, 0.65f),
+        LimitGroundInner = new(1f, 1f, 1f, 0f),
+        LimitWallBottom = new(1f, 1f, 1f, 0.40f),
+        LimitWallTop = new(1f, 1f, 1f, 0f);
 
     /// <summary>
-    /// Once a frame: shows the rings while a building is held in build mode, rebuilding them when the player's outposts changed, else hides them.
+    /// The white-wall towns (number, centre, radius) the mesh was last built for; null while hidden.
+    /// </summary>
+    (int Number, Vector3 Position, float Radius)[]? _shownLimits;
+
+    /// <summary>
+    /// The red-band outposts (number, centre, radius) the mesh was last built for; null while hidden.
+    /// </summary>
+    (int Number, Vector3 Position, float Radius)[]? _shownRed;
+
+    /// <summary>
+    /// The coarse road-corridor view state (enabled, clearance margin, cell X, cell Z) the mesh was last built for.
+    /// </summary>
+    (bool Active, float Margin, int CellX, int CellZ) _shownRoads;
+
+    /// <summary>
+    /// Once a frame: shows white town limit walls in build mode and while hovering the town panel when enabled, red outpost bands while holding a
+    /// building when disabled, and nearby road overlays when enabled, rebuilding when towns, margin or coarse camera cell changed.
     /// </summary>
     internal void Update()
     {
         if (host.Gpu?.TownRangeOverlay is not { } overlay) return;
-
-        var towns = Placing() ? PlayerTowns() : null;
-        if (towns is null or [] || host.Nav is null)
+        if (host.Player.TitleOpen || host.Nav is null)
         {
-            overlay.Visible = false;
-            _shown = null;
+            Hide(overlay);
             return;
         }
 
-        overlay.Visible = true;
-        if (_shown is not null && _shown.AsSpan().SequenceEqual(towns)) return;
+        bool buildMode = host.Player.Build.BuildModeOn;
+        var current = buildMode ? host.Player.Build.CurrentBuilding() : null;
+        bool showLimits = host.Player.ShowTownLimits;
+        var limitTowns = showLimits ? LimitTowns(buildMode) : [];
+        var redTowns = !showLimits && current is not null ? PlayerTowns() : [];
 
-        _shown = towns;
-        var (origin, fill, edges) = Geometry(towns);
+        var roads = host.PopData?.Roads ?? host.Nav.Walkability.Roads;
+        bool noRoadBuilding = host.Session.CurrentSnapshot.Rules.NoRoadBuilding;
+        bool showRoads = roads is not null
+            && (host.Player.ShowWorldRoads
+                || (buildMode
+                    && (host.Player.Build.ShowRoads
+                        || (current is not null && noRoadBuilding && PlacementRules.BlocksRoad(current, inOwnedBuilding: false)))));
+        if (limitTowns.Length == 0 && redTowns.Length == 0 && !showRoads)
+        {
+            Hide(overlay);
+            return;
+        }
+
+        float margin = noRoadBuilding ? PlacementRules.RoadBlockMargin : 0f;
+        var target = host.Session.Camera.Current.Target;
+        var roadKey = showRoads
+            ? (true, margin, (int)MathF.Floor(target.X / RoadCell), (int)MathF.Floor(target.Z / RoadCell))
+            : default;
+
+        overlay.Visible = true;
+        if (_shownLimits is not null
+            && _shownRed is not null
+            && _shownLimits.AsSpan().SequenceEqual(limitTowns)
+            && _shownRed.AsSpan().SequenceEqual(redTowns)
+            && _shownRoads == roadKey)
+        {
+            return;
+        }
+
+        _shownLimits = limitTowns;
+        _shownRed = redTowns;
+        _shownRoads = roadKey;
+        var (origin, fill, edges) = Geometry(limitTowns, redTowns, showRoads ? roads : null, margin, target);
         overlay.SetMesh(origin, fill, edges);
     }
 
     /// <summary>
-    /// Build mode holds a building (the ghost follows the cursor).
+    /// Hides the overlay and clears cached state.
     /// </summary>
-    bool Placing() => host.Player.Build.BuildModeOn && host.Player.Build.CurrentBuilding() is not null;
+    void Hide(NavmeshOverlayRenderer overlay)
+    {
+        overlay.Visible = false;
+        _shownLimits = null;
+        _shownRed = null;
+        _shownRoads = default;
+    }
 
     /// <summary>
-    /// The player faction's outposts in the latest snapshot.
+    /// The towns drawn with the white ground circle and fading vertical wall: buildable outposts in build mode plus the hovered town-panel town
+    /// when not already included.
     /// </summary>
-    (int, Vector3, float)[] PlayerTowns()
+    (int Number, Vector3 Position, float Radius)[] LimitTowns(bool buildMode)
     {
-        int player = host.Session.CurrentSnapshot.Viewer.Faction;
+        var hovered = host.Player.TownPanel.PanelHovered ? host.Player.TownPanel.ActiveTown() : null;
+        if (!buildMode)
+        {
+            return hovered is { Radius: > 0 }
+                ? [(hovered.Number, hovered.Position, hovered.Radius)]
+                : [];
+        }
+
+        var towns = PlayerTowns();
+        if (hovered is not { Radius: > 0 } || towns.Any(t => t.Number == hovered.Number)) return towns;
+
+        return [.. towns, (hovered.Number, hovered.Position, hovered.Radius)];
+    }
+
+    /// <summary>
+    /// The player faction's outposts and any allied outposts permitting the viewer to build in the latest snapshot.
+    /// </summary>
+    (int Number, Vector3 Position, float Radius)[] PlayerTowns()
+    {
+        var snapshot = host.Session.CurrentSnapshot;
         return
         [
-            .. host.Session.CurrentSnapshot.Outposts
-                .Where(o => o.Owner == player && o.Radius > 0)
+            .. snapshot.Outposts
+                .Where(o => o.Radius > 0 && Ui.DiplomacySection.CanBuildInOutpost(snapshot, o))
                 .Select(o => (o.Number, o.Position, o.Radius))
         ];
     }
 
     /// <summary>
-    /// Every ring's band (triangles) and its inner and outer edges (lines), relative to the first outpost's centre.
+    /// White town-limit walls, red build-limit bands, and nearby road ribbons with optional no-build clearance strips when <paramref name="roads"/>
+    /// is set.
     /// </summary>
-    (Vector3 Origin, float[] Fill, float[] Edges) Geometry((int Number, Vector3 Position, float Radius)[] towns)
+    (Vector3 Origin, float[] Fill, float[] Edges) Geometry(
+        (int Number, Vector3 Position, float Radius)[] limitTowns, (int Number, Vector3 Position, float Radius)[] redTowns,
+        Simulation.Towns.RoadNetwork? roads, float clearanceMargin, Vector3 cameraTarget)
     {
-        var origin = towns[0].Position;
+        Vector3? origin = limitTowns.Length > 0
+            ? limitTowns[0].Position
+            : redTowns.Length > 0
+                ? redTowns[0].Position
+                : null;
         var fill = new List<float>();
         var edges = new List<float>();
-        foreach (var town in towns) AddRing(town.Position, town.Radius, origin, fill, edges);
-        return (origin, [.. fill], [.. edges]);
+        if (origin is { } o)
+        {
+            foreach (var town in limitTowns) AddLimitRing(town.Position, town.Radius, o, fill, edges);
+            foreach (var town in redTowns) AddRing(town.Position, town.Radius, o, fill, edges);
+        }
+
+        if (roads is not null)
+        {
+            RoadOverlayGeometry.Append(roads, host.Nav!.Walkability.TerrainHeight,
+                cameraTarget.X - RoadViewExtent, cameraTarget.Z - RoadViewExtent,
+                cameraTarget.X + RoadViewExtent, cameraTarget.Z + RoadViewExtent,
+                Lift, clearanceMargin, ref origin, fill, edges);
+        }
+
+        return (origin ?? Vector3.Zero, [.. fill], [.. edges]);
     }
 
     /// <summary>
-    /// Adds one ring: a band from <paramref name="radius"/> inward by <see cref="BandWidth"/>, following the terrain.
+    /// Adds one white town-limit ring: a ground line, an inward-fading ground strip, and a <see cref="LimitWallHeight"/>-tall vertical gradient
+    /// wall fading to transparent at the top.
+    /// </summary>
+    void AddLimitRing(Vector3 centre, float radius, Vector3 origin, List<float> fill, List<float> edges)
+    {
+        int segments = Math.Clamp((int)MathF.Ceiling(2 * MathF.PI * radius / SegmentLength), MinSegments, MaxSegments);
+        float innerRadius = MathF.Max(0, radius - LimitBandWidth);
+        var (outerA, innerA) = Pair(centre, radius, innerRadius, 0, origin);
+        var topA = outerA + new Vector3(0, LimitWallHeight, 0);
+        for (int k = 1; k <= segments; k++)
+        {
+            var (outerB, innerB) = Pair(centre, radius, innerRadius, 2 * MathF.PI * k / segments, origin);
+            var topB = outerB + new Vector3(0, LimitWallHeight, 0);
+            AddGradientQuad(fill, outerA, outerB, innerB, innerA, LimitGroundOuter, LimitGroundInner);
+            AddGradientQuad(fill, outerA, outerB, topB, topA, LimitWallBottom, LimitWallTop);
+            AddLine(edges, outerA, outerB, LimitEdgeColour);
+            (outerA, innerA, topA) = (outerB, innerB, topB);
+        }
+    }
+
+    /// <summary>
+    /// Adds one red ring: a band from <paramref name="radius"/> inward by <see cref="BandWidth"/>, following the terrain.
     /// </summary>
     void AddRing(Vector3 centre, float radius, Vector3 origin, List<float> fill, List<float> edges)
     {
         int segments = Math.Clamp((int)MathF.Ceiling(2 * MathF.PI * radius / SegmentLength), MinSegments, MaxSegments);
-        var (outerA, innerA) = Pair(centre, radius, 0, origin);
+        float innerRadius = radius - BandWidth;
+        var (outerA, innerA) = Pair(centre, radius, innerRadius, 0, origin);
         for (int k = 1; k <= segments; k++)
         {
-            var (outerB, innerB) = Pair(centre, radius, 2 * MathF.PI * k / segments, origin);
-            AddQuad(fill, outerA, outerB, innerB, innerA);
-            AddLine(edges, outerA, outerB);
-            AddLine(edges, innerA, innerB);
+            var (outerB, innerB) = Pair(centre, radius, innerRadius, 2 * MathF.PI * k / segments, origin);
+            AddGradientQuad(fill, outerA, outerB, innerB, innerA, FillColour, FillColour);
+            AddLine(edges, outerA, outerB, EdgeColour);
+            AddLine(edges, innerA, innerB, EdgeColour);
             (outerA, innerA) = (outerB, innerB);
         }
     }
 
     /// <summary>
-    /// The band's outer and inner points at <paramref name="angle"/>, on the terrain, relative to <paramref name="origin"/>.
+    /// The outer and inner points at <paramref name="angle"/>, on the terrain, relative to <paramref name="origin"/>.
     /// </summary>
-    (Vector3 Outer, Vector3 Inner) Pair(Vector3 centre, float radius, float angle, Vector3 origin)
+    (Vector3 Outer, Vector3 Inner) Pair(Vector3 centre, float outerRadius, float innerRadius, float angle, Vector3 origin)
     {
         var direction = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
-        return (OnGround(centre, direction * radius, origin), OnGround(centre, direction * (radius - BandWidth), origin));
+        return (OnGround(centre, direction * outerRadius, origin), OnGround(centre, direction * innerRadius, origin));
     }
 
     /// <summary>
@@ -128,25 +263,25 @@ sealed class TownRangeRing(GameHost host)
     }
 
     /// <summary>
-    /// Adds the quad a-b-c-d as two triangles.
+    /// Adds the quad a-b-c-d as two triangles with <paramref name="edgeAB"/> on vertices a and b and <paramref name="edgeCD"/> on c and d.
     /// </summary>
-    static void AddQuad(List<float> to, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+    static void AddGradientQuad(List<float> to, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector4 edgeAB, Vector4 edgeCD)
     {
-        Add(to, a, FillColour);
-        Add(to, b, FillColour);
-        Add(to, c, FillColour);
-        Add(to, a, FillColour);
-        Add(to, c, FillColour);
-        Add(to, d, FillColour);
+        Add(to, a, edgeAB);
+        Add(to, b, edgeAB);
+        Add(to, c, edgeCD);
+        Add(to, a, edgeAB);
+        Add(to, c, edgeCD);
+        Add(to, d, edgeCD);
     }
 
     /// <summary>
     /// Adds an edge line from <paramref name="a"/> to <paramref name="b"/>.
     /// </summary>
-    static void AddLine(List<float> to, Vector3 a, Vector3 b)
+    static void AddLine(List<float> to, Vector3 a, Vector3 b, Vector4 colour)
     {
-        Add(to, a, EdgeColour);
-        Add(to, b, EdgeColour);
+        Add(to, a, colour);
+        Add(to, b, colour);
     }
 
     /// <summary>

@@ -175,8 +175,12 @@ internal sealed class NavMeshService : IDisposable
         Settings = settings ?? new NavBuildSettings();
         Cache = cache ?? new NavMeshCache();
         _solver = new ZoneKeptSolver(Settings);
-        _collisions = new CollisionCache(install);
-        _worker = new Thread(Work) { Name = "NavMeshBuilder", IsBackground = true, Priority = ThreadPriority.Normal };
+        _collisions = CollisionCache.For(install);
+        _worker = new Thread(() =>
+        {
+            Platform.LinuxAffinity.PinCurrentToBackground();
+            Work();
+        }) { Name = "NavMeshBuilder", IsBackground = true, Priority = ThreadPriority.Normal };
         _worker.Start();
     }
 
@@ -258,7 +262,12 @@ internal sealed class NavMeshService : IDisposable
     /// <summary>
     /// Ranks the queued zones by where <paramref name="world"/>'s player characters stand and walk (<see cref="NavBuildQueue.Favour"/>).
     /// </summary>
-    public void Favour(World world) => _queue.Favour(world);
+    public void Favour(World world, float gameSpeed) => _queue.Favour(world, gameSpeed);
+
+    /// <summary>
+    /// The zones those characters reach soon (<see cref="NavBuildQueue.Soon"/>).
+    /// </summary>
+    public IReadOnlyCollection<ZoneCoordinate> ReachedSoon => _queue.Soon;
 
     /// <summary>
     /// Builds a zone again although its mesh is loaded (the buildings round it changed, <see cref="NavRuntimeBuildings"/>): the new mesh replaces the
@@ -312,12 +321,11 @@ internal sealed class NavMeshService : IDisposable
             if (!_full.TryGetValue(zone, out var mesh) || !_live.TryGetValue(zone, out var kept) || Walkability.World.Find(zone) is null)
                 return false;
 
-            var test = (bool[])kept.Clone();
-            if (!SeedPruner.ExtendAcross(mesh, test, [at], Settings)) return false;
+            var grown = (bool[])kept.Clone();
+            if (!SeedPruner.ExtendAcross(mesh, grown, [at], Settings)) return false;
 
-            var standing = WithStanding(zone, at);
             var trial = _solver.Fork();
-            var changed = trial.Update(_full, standing, [zone]);
+            var changed = trial.Extend(_full, zone, grown);
             if (!ZoneKeptClosure.ReachesUnloadedBorder(_full, _live, trial.Keep, changed)) return false;
 
             (_standing.TryGetValue(zone, out var points) ? points : _standing[zone] = []).Add(at);
@@ -325,17 +333,6 @@ internal sealed class NavMeshService : IDisposable
             Walkability.SetWorld(Publish(Walkability.World, changed));
             return true;
         }
-    }
-
-    /// <summary>
-    /// A copy of <see cref="_standing"/> with <paramref name="at"/> added to <paramref name="zone"/>, for testing whether it reaches an unloaded
-    /// border before committing it.
-    /// </summary>
-    Dictionary<ZoneCoordinate, List<Vector3>> WithStanding(ZoneCoordinate zone, Vector3 at)
-    {
-        var copy = new Dictionary<ZoneCoordinate, List<Vector3>>(_standing);
-        copy[zone] = _standing.TryGetValue(zone, out var points) ? [.. points, at] : [at];
-        return copy;
     }
 
     /// <summary>

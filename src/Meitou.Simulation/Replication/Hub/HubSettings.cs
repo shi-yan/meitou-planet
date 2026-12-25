@@ -55,7 +55,7 @@ public sealed record HubSettings
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// A connection that has not said hello, or has no seat yet, after this long is dropped.
+    /// A connection that has not proven its key this long after it was made, or has no seat this long after that, is dropped.
     /// </summary>
     public TimeSpan JoinTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
@@ -77,7 +77,7 @@ public sealed record HubSettings
     /// <summary>
     /// The threads a send's encode runs on beside the world's ticks (1 encodes on one).
     /// </summary>
-    public int EncodeThreads { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    public int EncodeThreads { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
 
     /// <summary>
     /// The mode the roster is put in before the first remote seat joins (null: left as it is). Applied only while the host holds the only seat.
@@ -107,6 +107,11 @@ public sealed record HubSettings
     public ModParityManifest? ModParity { get; init; }
 
     /// <summary>
+    /// The Steam account of an in-game Steam server, for its token-authenticated loopback host only.
+    /// </summary>
+    internal ulong LocalSteamId { get; init; }
+
+    /// <summary>
     /// The host token: the connection that proves it with <see cref="Protocol.ClientMessage.HostAuth"/> is the host's (saves, loads, the mode, kicks).
     /// Null or empty: the server has no host and refuses every host request.
     /// </summary>
@@ -128,6 +133,27 @@ public sealed record HubSettings
     /// The server's moderation file, a JSON file of its bans and mutes (docs/replication.md "Moderation"); null keeps them in memory for the run.
     /// </summary>
     public string? ModerationFile { get; init; }
+
+    /// <summary>
+    /// The server's join rules file (docs/replication.md "Server join rules"): one rule per non-empty line, lines starting with <c>#</c> ignored.
+    /// Null or missing means no rules prompt is shown on join.
+    /// </summary>
+    public string? RulesFile { get; init; }
+
+    /// <summary>
+    /// The server's persistent custom chat channels JSON file (docs/replication.md "Chat"); null keeps channels in memory for the run.
+    /// </summary>
+    public string? ChannelsFile { get; init; }
+
+    /// <summary>
+    /// Whether non-admin players may create and manage their own custom chat channels (<c>--player-chat-channels</c>; default off).
+    /// </summary>
+    public bool PlayerChatChannels { get; init; }
+
+    /// <summary>
+    /// Whether players may opt out of built-in Global chat (<c>--global-chat-opt-out</c>; default off).
+    /// </summary>
+    public bool GlobalChatOptOut { get; init; }
 
     /// <summary>
     /// How far a Local chat message carries (docs/replication.md "Chat", <c>--chat-local-radius</c>): a player hears it when a living character of

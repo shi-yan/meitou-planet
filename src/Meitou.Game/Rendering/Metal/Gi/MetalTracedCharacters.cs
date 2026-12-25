@@ -397,6 +397,7 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
             var part = c.Parts[i];
             ref readonly var last = ref entry.Skinned[i];
             if (part.Flags != last.Flags || part.MorphBase != last.Morphs) return true;
+            if (BitConverter.SingleToUInt32Bits(part.Model.M44) != BitConverter.SingleToUInt32Bits(last.Model.M44)) return true;   // hidden regions
 
             Matrix4x4 a = part.Model, b = last.Model;
             if (Vector3.DistanceSquared(a.Translation, b.Translation) > PlacedShift * PlacedShift) return true;
@@ -483,9 +484,9 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
     int _gatherSlots, _expandCorners;
 
     /// <summary>
-    /// This update's palettes and morphs (the gather skins its surfels as the frame draws them).
+    /// This update's palettes, morphs and bulge deltas (the gather skins its surfels as the frame draws them).
     /// </summary>
-    GpuBufferBinding _bones, _morphs;
+    GpuBufferBinding _bones, _morphs, _bulgeDeltas;
 
     /// <summary>
     /// Timestamp of the previous <see cref="PlanLight"/> call, for frame-rate-independent surfel temporal blending.
@@ -513,9 +514,9 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
     public (int Slots, int Corners) LightCounts => (_gatherSlots, _expandCorners);
 
     /// <summary>
-    /// This update's palettes and morphs.
+    /// This update's palettes, morphs and bulge deltas.
     /// </summary>
-    public (GpuBufferBinding Bones, GpuBufferBinding Morphs) Palettes => (_bones, _morphs);
+    public (GpuBufferBinding Bones, GpuBufferBinding Morphs, GpuBufferBinding BulgeDeltas) Palettes => (_bones, _morphs, _bulgeDeltas);
 
     /// <summary>
     /// What the gather and the spread reach by address.
@@ -535,6 +536,7 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
         (_gatherSlots, _expandCorners) = (0, 0);
         _bones = people.RayBones;
         _morphs = people.RayMorphs is { Size: > 0 } m ? m : _bones;
+        _bulgeDeltas = people.RayBulgeDeltas is { Size: > 0 } b ? b : _morphs;
         CharacterLightShaders.StepFrameTime(ref _lastPlanTick, ref _frameSeconds);
 
         foreach (var (c, entry, _, skin) in _shown)
@@ -641,6 +643,7 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
         CollectionsMarshal.AsSpan(_jobs).CopyTo(new Span<Job>((void*)jobs.Pointer, _jobs.Count));
         var palettes = people.RayBones;
         var morphs = people.RayMorphs is { Size: > 0 } m ? m : palettes;
+        var bulgeDeltas = people.RayBulgeDeltas is { Size: > 0 } b ? b : morphs;
 
         var cmd = (MetalCommandList)ctx.BeginNative("traced characters");
         ClearNew(cmd);
@@ -648,9 +651,11 @@ sealed unsafe class MetalTracedCharacters(MetalContext ctx) : IDisposable
         var e = cmd.ComputeEncoder();
         var (bones, bonesOffset) = ctx.Buffer(palettes);
         var (deltas, deltasOffset) = ctx.Buffer(morphs);
+        var (bulges, bulgesOffset) = ctx.Buffer(bulgeDeltas);
         e.SetBuffer(bones, bonesOffset, 0);
         e.SetBuffer(deltas, deltasOffset, 1);
         e.SetBuffer(ctx.BufferAt(jobs.Handle), jobs.Offset, 2);
+        e.SetBuffer(bulges, bulgesOffset, 3);
         uint* counts = stackalloc uint[2] { (uint)_jobs.Count, (uint)_jobTriangles };
         e.SetBytes((nint)counts, 8, MslTranslator.PushConstantBinding);
         UseSources(cmd);

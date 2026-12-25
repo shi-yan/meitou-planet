@@ -725,7 +725,7 @@ sealed class AgentWorld(GameHost host)
         mv.Yaw1 = goal.YawBy is { } by ? mv.Yaw0 + by
             : goal.Yaw is { } ya ? mv.Yaw0 + Simulation.Session.Interp.WrapAngle(ya - mv.Yaw0)
             : mv.Yaw0;
-        if (host.AgentChannel.ControlDir is not null)
+        if (host.AgentChannel.Socket is not null)
         {
             mv.Id = host.AgentChannel.CurrentControlId;
             host.AgentChannel.ControlReplyDeferred = true;
@@ -1662,7 +1662,8 @@ sealed class AgentWorld(GameHost host)
         }
 
         bool exterior = args.Count == 2;
-        var list = host.InteriorEditorHost.InteriorEditorLayouts(record, exterior);
+        var layouts = host.LevelEditorHost.Layouts;
+        var list = layouts.Names(record, exterior).Select(n => host.Scene.Objects?.Layouts.Find(record, n, exterior)).OfType<Data.GameRecord>().ToList();
         con.Print($"{list.Count} {(exterior ? "exterior" : "interior")} layouts for {record.Name} ({record.StringId})");
         foreach (var l in list)
         {

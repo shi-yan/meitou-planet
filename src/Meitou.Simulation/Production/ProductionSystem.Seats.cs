@@ -47,6 +47,11 @@ public sealed partial class ProductionSystem
     readonly HashSet<(TaskType Row, string Seat, SeatAnswer Answer)> _seatRefusalsLogged = [];
 
     /// <summary>
+    /// Player-built chairs and the furniture they can face.
+    /// </summary>
+    readonly SeatFacings _seatFacings = new();
+
+    /// <summary>
     /// The facing a sitter takes on a seat site. Town-layout seats already carry their effective facing. A player-built chair must resolve its
     /// current house/outpost's furniture at use time.
     /// </summary>
@@ -58,23 +63,7 @@ public sealed partial class ProductionSystem
         if (m.Data.Function != TownBuildings.ChairFunction || m.Data.FunctionFlags is not (1 or 2) || world.Buildings.Find(site.Id) is null)
             return yaw;
 
-        return TownBuildings.SeatYaw(site.Position, yaw, m.Data.FunctionFlags, Targets(), faithful: !world.BenchFacingFix);
-
-        IEnumerable<Vector3> Targets()
-        {
-            if (site.Parent is { } parent)
-                foreach (var at in world.Fixtures.TablesOfBuilding(parent)) yield return at;
-
-            foreach (var other in world.Buildings.All)
-            {
-                if (other.Complete && !other.Destroyed && other.Parent == site.Parent && (site.Parent is not null || other.Town == site.Town)
-                    && Data(other.Record)?.Function is TownBuildings.TableFunction or TownBuildings.CorpseDisposalFunction
-                        or TownBuildings.RefineryFunction)
-                {
-                    yield return other.Position;
-                }
-            }
-        }
+        return _seatFacings.Yaw(world, this, site, yaw, m.Data.FunctionFlags);
     }
 
     /// <summary>
@@ -84,10 +73,10 @@ public sealed partial class ProductionSystem
     static bool SeatOccupied(World world, BuildSite site)
     {
         var table = world.Characters;
-
-        for (int i = 0; i < table.HighWater; i++)
+        var next = table.Next;
+        foreach (int i in table.Slots(ColdColumn.Sitting))
         {
-            if (table.Next[i].Alive && RestsOn(in table.Next[i], table.Cold(i), site)) return true;
+            if (next[i].Alive && RestsOn(in next[i], table.Cold(i), site)) return true;
         }
 
         return false;
@@ -107,20 +96,22 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// Whether seat <paramref name="seat"/> (at <paramref name="site"/>) is taken: a character other than the one at <paramref name="except"/>
     /// rests on it (<see cref="RestsOn"/>), or its operators (<see cref="OperatorsOf"/>), less <paramref name="own"/>, reach <paramref name="max"/>.
-    /// One walk over the table for both, as a mod may ask it of many seats.
     /// </summary>
     static bool SeatTaken(World world, BuildSite site, string seat, int except, int own, int max, bool checkResting = true)
     {
         var table = world.Characters;
+        var next = table.Next;
+        if (checkResting)
+        {
+            foreach (int i in table.Slots(ColdColumn.Sitting))
+                if (i != except && next[i].Alive && RestsOn(in next[i], table.Cold(i), site)) return true;
+        }
+
         var dummy = DummyAt(world, seat);
         int operators = 0;
-        for (int i = 0; i < table.HighWater; i++)
+        foreach (int i in table.Slots(ColdColumn.Operator))
         {
-            if (!table.Next[i].Alive) continue;
-
-            var cold = table.Cold(i);
-            if (checkResting && i != except && RestsOn(in table.Next[i], cold, site)) return true;
-            if (cold is not null && Operates(in table.Next[i], cold, seat, dummy, m: null)) operators++;
+            if (next[i].Alive && table.Cold(i) is { } cold && Operates(in next[i], cold, seat, dummy, m: null)) operators++;
         }
 
         return operators - own >= max;

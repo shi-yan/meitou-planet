@@ -16,53 +16,104 @@ public sealed partial class MovementSystem
     public const float SpliceReach = 4000;
 
     /// <summary>
+    /// The shortest navmesh part (units) of a long route whose rest is asked for on its way (<see cref="AskAheadFrom"/>; engine choice: a shorter one
+    /// ends at a zone not loaded yet, whose going live asks anyway).
+    /// </summary>
+    const float AskAheadLength = 1000;
+
+    /// <summary>
+    /// The point of <paramref name="path"/> from which a walker asks for the way past its navmesh part, the first <paramref name="exact"/> points:
+    /// the first with less than half that part left. <see cref="int.MaxValue"/> without a provisional part, or after a navmesh part under
+    /// <see cref="AskAheadLength"/>.
+    /// </summary>
+    internal static int AskAheadFrom(Vector3 start, Vector3[] path, int exact)
+    {
+        if (exact >= path.Length) return int.MaxValue;
+
+        float length = 0;
+        for (int i = 0; i < exact; i++) length += LegLength(start, path, i);
+        if (length < AskAheadLength) return int.MaxValue;
+
+        float along = 0;
+        int ask = 0;
+        while (ask < exact && along < length / 2) along += LegLength(start, path, ask++);
+
+        return ask;
+    }
+
+    /// <summary>
+    /// The X/Z length of the leg to point <paramref name="i"/> of <paramref name="path"/> (the first from <paramref name="start"/>).
+    /// </summary>
+    static float LegLength(Vector3 start, Vector3[] path, int i)
+    {
+        var a = i == 0 ? start : path[i - 1];
+        return Vector2.Distance(new(a.X, a.Z), new(path[i].X, path[i].Z));
+    }
+
+    /// <summary>
     /// Asks for a splice of the walker's path (partition-safe: its own state): to the point <see cref="SpliceReach"/> along it, or past the last of
-    /// <paramref name="zones"/> it crosses when that is further.
+    /// <paramref name="zones"/> its navmesh part crosses when that is further. On the provisional part that point can lie on a leg
+    /// (<see cref="CharacterCold.SpliceTo"/>): the terrain grid's legs are up to thousands of units long, and its corner before such a leg can stand
+    /// in a pocket of the navmesh, from which the next splice turned the walker back.
     /// </summary>
     static void AskSplice(ref CharacterHot n, CharacterCold cold, IReadOnlySet<ZoneCoordinate>? zones = null)
     {
         if ((n.Flags & (ushort)(MoveFlags.NeedPath | MoveFlags.Pending)) != 0 || n.PathCursor >= cold.Path.Length)
             return;
 
-        int end = Math.Max(ReachEnd(n.Position, cold.Path, n.PathCursor),
-            zones is null ? -1 : LastCrossing(n.Position, cold.Path, n.PathCursor, zones));
+        if (cold.PathGoal != n.Goal)
+        {
+            cold.SplicePath = null;
+            n.Flags |= (ushort)MoveFlags.NeedPath;
+            return;
+        }
+
+        int reach = ReachEnd(n.Position, cold.Path, n.PathCursor, cold.PathExact, out var onLeg);
+        int crossing = zones is null ? -1 : LastCrossing(n.Position, cold.Path, n.PathCursor, cold.PathExact, zones);
 
         cold.SplicePath = cold.Path;
-        cold.SpliceEnd = end;
+        cold.SpliceEnd = Math.Max(reach, crossing);
+        cold.SpliceTo = crossing > reach ? null : onLeg;
         cold.SpliceGoal = n.Goal;
         n.Flags |= (ushort)MoveFlags.NeedPath;
     }
 
     /// <summary>
-    /// The last point of the path from <paramref name="cursor"/> within <see cref="SpliceReach"/> of <paramref name="at"/> along it (the next point
-    /// at least).
+    /// The last point of the path from <paramref name="cursor"/> within <see cref="SpliceReach"/> of <paramref name="at"/> along it: the next point
+    /// at least, or the one before it when the leg to the next is provisional (from point <paramref name="exact"/> on) and longer.
+    /// <paramref name="onLeg"/>: the point <see cref="SpliceReach"/> along when a provisional leg goes past it, else null.
     /// </summary>
-    static int ReachEnd(Vector3 at, Vector3[] path, int cursor)
+    internal static int ReachEnd(Vector3 at, Vector3[] path, int cursor, int exact, out Vector3? onLeg)
     {
-        var a = new Vector2(at.X, at.Z);
+        onLeg = null;
+        var a = at;
         float along = 0;
-        int end = cursor;
         for (int i = cursor; i < path.Length; i++)
         {
-            var b = new Vector2(path[i].X, path[i].Z);
-            along += Vector2.Distance(a, b);
-            if (along > SpliceReach && i > cursor) break;
+            float leg = Vector2.Distance(new(a.X, a.Z), new(path[i].X, path[i].Z));
+            if (along + leg > SpliceReach)
+            {
+                if (i >= exact && along < SpliceReach) onLeg = Vector3.Lerp(a, path[i], (SpliceReach - along) / leg);
+                if (i > cursor || onLeg is not null) return i - 1;
+            }
 
-            end = i;
-            a = b;
+            along += leg;
+            a = path[i];
         }
 
-        return end;
+        return path.Length - 1;
     }
 
     /// <summary>
-    /// The end of the last leg from <paramref name="cursor"/> on that enters one of <paramref name="zones"/> (-1: none does).
+    /// The end of the last leg from <paramref name="cursor"/> on that enters one of <paramref name="zones"/> (-1: none does), on the navmesh part alone
+    /// (up to point <paramref name="exact"/>): the provisional part is asked for anew as the walker nears it, and its corners are the terrain
+    /// grid's, which can stand in a pocket of the navmesh.
     /// </summary>
-    static int LastCrossing(Vector3 at, Vector3[] path, int cursor, IReadOnlySet<ZoneCoordinate> zones)
+    static int LastCrossing(Vector3 at, Vector3[] path, int cursor, int exact, IReadOnlySet<ZoneCoordinate> zones)
     {
         int last = -1;
         var a = at;
-        for (int i = cursor; i < path.Length; i++)
+        for (int i = cursor; i < Math.Min(exact, path.Length); i++)
         {
             if (Crosses(a, [path[i]], 0, zones)) last = i;
 
@@ -73,22 +124,24 @@ public sealed partial class MovementSystem
     }
 
     /// <summary>
-    /// The point a splice asked for goes to; null when the request is for the whole way (no splice, or the path or goal changed since).
+    /// The point a splice asked for goes to (one on a leg at the terrain grid's height, the caller's to set on the ground); null when the request is for the whole way (no splice, or the path or goal changed since).
     /// </summary>
     static Vector3? SpliceTarget(in CharacterHot n, CharacterCold cold)
     {
         if (cold.SplicePath is not { } path || !ReferenceEquals(path, cold.Path) || cold.SpliceGoal != n.Goal)
             return null;
 
-        if ((n.Flags & (ushort)MoveFlags.HasPath) == 0 || cold.SpliceEnd < n.PathCursor || cold.SpliceEnd >= path.Length)
+        // The point on a leg is still ahead while the walker heads for that leg's end.
+        int last = cold.SpliceTo is null ? cold.SpliceEnd : cold.SpliceEnd + 1;
+        if ((n.Flags & (ushort)MoveFlags.HasPath) == 0 || last < n.PathCursor || last >= path.Length)
             return null;
 
-        return path[cold.SpliceEnd];
+        return cold.SpliceTo ?? path[last];
     }
 
     /// <summary>
-    /// Takes a splice's answer (true), or asks for the whole way when it found none or the path changed meanwhile (false: the caller handles the
-    /// answer as an ordinary one when it was not a splice at all).
+    /// Takes a splice's answer (true), or asks for the whole way when it found none, only a dead end, or the path changed meanwhile
+    /// (false: the caller handles the answer as an ordinary one when it was not a splice at all).
     /// </summary>
     static bool TakeSpliceAnswer(IWalkability walk, ref CharacterHot n, CharacterCold cold, PathAnswer answer)
     {
@@ -98,7 +151,9 @@ public sealed partial class MovementSystem
         cold.SpliceRequest = 0;
         cold.SplicePath = null;
 
-        if (answer.Path.Found && old is not null && ReferenceEquals(old, cold.Path) && (n.Flags & (ushort)MoveFlags.HasPath) != 0)
+        // A point of its path the walker cannot reach is no way on: the whole way is asked for, past it.
+        bool leadsOn = answer.Path is { Found: true, IsDeadEnd: false };
+        if (leadsOn && old is not null && ReferenceEquals(old, cold.Path) && (n.Flags & (ushort)MoveFlags.HasPath) != 0)
             Splice(walk, ref n, cold, old, answer.Path);
         else
             n.Flags |= (ushort)MoveFlags.NeedPath;
@@ -123,5 +178,6 @@ public sealed partial class MovementSystem
         if (head.Exact > 1) cold.ProvisionalBlocked = 0;
 
         n.PathCursor = Join(walk, n.Position, head.Points[0], cold.Path);
+        cold.PathAskAhead = AskAheadFrom(cold.PathStart, cold.Path, cold.PathExact);
     }
 }

@@ -242,9 +242,10 @@ sealed class WorldPicking(PlayerInterface player)
     /// </summary>
     StaticHit? SiteHit(BuildServices host, BuildingSnapshot site, Vector3 origin, Vector3 direction, float limit)
     {
+        if (!RayNearSite(host, (origin, direction), site, limit, site.Destroyed, out var footprint) || footprint is null) return null;
+
         // Not drawn above the viewed floor of an opened house: no face there.
         if (HasRooms?.Invoke(site.Id) == true || player.Furniture.SiteAboveViewedFloor(site)) return null;
-        if (host.Placement.Footprint(site.Record) is not { } footprint) return null;
 
         var mesh = ClosedMeshOf(site.Record, site.Id, site.Destroyed);
         var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, PlacementCheck.YawOf(site.Rotation));
@@ -558,7 +559,7 @@ sealed class WorldPicking(PlayerInterface player)
         Seat,
 
         /// <summary>
-        /// A town building that is a machine (a farm, a mine).
+        /// A town building or a piece of a house's furniture that is a machine (a farm, a mine, a stove).
         /// </summary>
         TownMachine,
 
@@ -571,10 +572,10 @@ sealed class WorldPicking(PlayerInterface player)
     /// <summary>
     /// The right button's target under the pixel, with characters selected (docs/game/ui-input.md "Building picking and selection"): the nearest
     /// along the ray of a character with a quick order, a ground item, a container, a door, a rock, a town turret, a town machine (a farm by its
-    /// plot), a site that is an object (unfinished, a machine, storage, furnace or turret) and a code mod's object, as the original's pick walks its
-    /// hits nearest first. What a building seen from outside hides is left out (each helper's <see cref="PlayerInterface.Hidden"/> test, the
-    /// original's floor rule). A plain building is not a candidate: it takes the click only when nothing is (<see cref="BuildMode.SitePress"/>).
-    /// Hover and click share it, as in the original.
+    /// plot, a machine among a house's furniture), a site that is an object (unfinished, a machine, storage, furnace or turret) and
+    /// a code mod's object, as the original's pick walks its hits nearest first. What a building seen from outside hides is left out (each helper's
+    /// <see cref="PlayerInterface.Hidden"/> test, the original's floor rule). A plain building is not a candidate: it takes the click only when
+    /// nothing is (<see cref="BuildMode.SitePress"/>). Hover and click share it, as in the original.
     /// </summary>
     internal (Picked Kind, float T) PickAt(Vector2 p)
     {
@@ -650,13 +651,13 @@ sealed class WorldPicking(PlayerInterface player)
 
     /// <summary>
     /// The player's characters whose middle projects into the screen box from <paramref name="a"/> to <paramref name="b"/>, within the box-select
-    /// range.
+    /// range, but for those a mod shut away under a closed roof (<see cref="StealthView.ShutAway"/>).
     /// </summary>
     internal IReadOnlyList<CharacterId> InBox(Vector2 a, Vector2 b)
     {
         var list = new List<CharacterId>();
         foreach (var c in player.Session.CurrentSnapshot.Characters)
-            if (player.MaySelect(c) && BoxedAt(c, a, b) is not null) list.Add(c.Id);
+            if (player.MaySelect(c) && BoxedAt(c, a, b) is not null && !player.StealthView.ShutAway(c, player.Where(c))) list.Add(c.Id);
 
         return list;
     }
@@ -727,9 +728,39 @@ sealed class WorldPicking(PlayerInterface player)
     readonly Dictionary<(string Record, bool Destroyed), IReadOnlyList<int>> _collisionDoors = [];
 
     /// <summary>
+    /// Each loaded site footprint and the reach of both its hull and its collision, including a ruin's different collision.
+    /// </summary>
+    readonly Dictionary<(string Record, bool Destroyed), (BuildingFootprint Footprint, float Reach)> _siteBounds = [];
+
+    /// <summary>
     /// The up axis's height below which a placement counts as tilted (<see cref="Tilted"/>): cos 0.8 degrees.
     /// </summary>
     const float TiltedUp = 0.9999f;
+
+    /// <summary>
+    /// Rejects distant sites before placing their hulls or filtering door shapes. Selection tests the intact mesh even on a ruin, while
+    /// movement and occlusion test its destroyed mesh. A tilted site's full collision can extend beyond the upright hull.
+    /// </summary>
+    internal bool RayNearSite(BuildServices host, (Vector3 Origin, Vector3 Direction) ray, BuildingSnapshot site, float limit, bool destroyed,
+        out BuildingFootprint? footprint)
+    {
+        var key = (site.Record, destroyed);
+        if (!_siteBounds.TryGetValue(key, out var bounds))
+        {
+            // A plot, a sitting node or a site still loading has no footprint. Leave it to the caller and try again next time.
+            footprint = host.Placement.Footprint(site.Record);
+            if (footprint is null) return true;
+
+            float reach = player.GroundItemPicks.ShapeReach(CollisionMeshOf(site.Record, destroyed));
+            foreach (var point in footprint.Hull) reach = MathF.Max(reach, point.Length());
+
+            bounds = (footprint, reach);
+            _siteBounds[key] = bounds;
+        }
+
+        footprint = bounds.Footprint;
+        return RayPassesXz(ray, site.Position, bounds.Reach, limit);
+    }
 
     /// <summary>
     /// The collision triangles of building record <paramref name="record"/>, intact or <paramref name="destroyed"/> (a ruin's: no doors), read once

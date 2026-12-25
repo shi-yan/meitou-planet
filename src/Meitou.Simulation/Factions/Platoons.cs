@@ -84,7 +84,12 @@ public sealed class Platoon
     /// <summary>
     /// The purse while the squad is not loaded (<see cref="Squad.Money"/> while it is; save key <c>money</c>).
     /// </summary>
-    public long Money { get; set; }
+    public long Money { get => Purse.Money; set => Purse = Purse with { Money = value }; }
+
+    /// <summary>
+    /// The unloaded balance and its shopping day, transferred together to the active squad.
+    /// </summary>
+    internal SquadPurse Purse { get; set; }
     /// <summary>
     /// Where it is in its life: a stand-in, being made, or loaded (<see cref="PlatoonState"/>).
     /// </summary>
@@ -138,6 +143,11 @@ public sealed class Platoon
     /// <c>FUN_1407ee2d0</c> reads (<c>FUN_140272c20</c>); its squad being built from the template later (<c>FUN_1404ffad0</c>) keeps it.
     /// </summary>
     public Saving.CurrentTownSave? SavedTown { get; set; }
+    /// <summary>
+    /// The stay in a town a platoon that is not a town's own left the world with, until the AI gives its next squad a blackboard and applies it, or
+    /// its stand-in walks out of that town (then null); hashed while held.
+    /// </summary>
+    internal Ai.TownStay? Stay { get; set; }
     /// <summary>
     /// A squad the population made, kept as its characters while it is not in the world (null: none): a town's squad since its town unloaded, or (the
     /// Meitou <see cref="PopulationSystem.KeepRoamers"/> switch) a roaming one since it first left. Made of them again, never rolled anew. Set with
@@ -220,7 +230,7 @@ public sealed class Platoon
     /// </summary>
     public int SeparatedFrom { get; set; } = -1;
     /// <summary>
-    /// The squad the member was split from when that squad has no platoon (a town's own squad); -1 otherwise. Not saved.
+    /// The parent squad id until its town unloads and gives it a platoon, else -1. Saved as the parent platoon's handle.
     /// </summary>
     public int SeparatedFromSquad { get; set; } = -1;
     /// <summary>
@@ -440,6 +450,12 @@ public sealed record StoredMember(CharacterCold Cold, Vector3 Position, float Ya
     /// Exact address while the character has no live slot in a planetary world.
     /// </summary>
     internal Data.World.SurfacePosition? Surface { get; init; }
+
+    /// <summary>
+    /// The code mod (its manifest id) that withheld this member from its squad (<see cref="Population.WithheldResidents"/>); null for none. Its squad
+    /// is made without it when it comes back into the world, and it stays withheld. Not saved: a save writes it as a member.
+    /// </summary>
+    public string? WithheldBy { get; init; }
 }
 
 /// <summary>
@@ -633,7 +649,7 @@ public sealed class PlatoonRegistry
             h.Add(p.Faction);
             h.Add(p.Key);
             h.Add(p.Size);
-            h.Add(p.Money);
+            p.Purse.Hash(ref h);
             h.Add(p.Position);
             h.Add(p.Target);
             h.Add(p.GoingHome);
@@ -659,6 +675,7 @@ public sealed class PlatoonRegistry
                 {
                     if (m.Surface is { } point) CharacterTable.HashSurface(ref h, point);
                     else h.Add(m.Position);
+                    if (m.WithheldBy is { } mod) h.Add(0x57746864 ^ Rng.StableHash(mod));   // "Wthd": only while a code mod withholds one
                 }
 
                 if (stored.Dead.Count > 0)
@@ -694,6 +711,7 @@ public sealed class PlatoonRegistry
                 h.Add(saved.Touched);
             }
             p.SavedTown?.Hash(ref h);   // likewise, until the AI applies it
+            p.Stay?.Hash(ref h);
         }
     }
 

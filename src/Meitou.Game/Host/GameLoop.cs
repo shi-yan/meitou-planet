@@ -190,16 +190,23 @@ sealed class GameLoop(GameHost host)
     Vector2? _appliedHeadlessMouse;
 
     /// <summary>
-    /// Rotating pins the pointer. Windows and macOS put it back after every move (HoldPointer); Linux locks it (GLFW's disabled cursor), because
-    /// putting it back over-counts the movement there: - Wayland: the pointer is never put back (glfwSetCursorPos is unavailable), so each move
-    /// counts the whole distance from the start. - X11 (native and XWayland): moves are counted more than once and the pointer jitters (Observed
-    /// 2026-10-25). While locked, the game treats the pointer as at <see cref="_orbitAnchor"/>.
+    /// Rotating pins the pointer. Windows and Linux lock it (GLFW's disabled cursor), while macOS puts it back after every move (HoldPointer).
+    /// On Windows, putting it back with SetCursorPos on every WM_MOUSEMOVE spams OS cursor updates inside DoEvents (especially with a visible
+    /// cursor under frame generation and high-polling-rate mice) and pins against screen edges; on Linux it over-counts movement (Wayland ignores
+    /// glfwSetCursorPos; X11 and XWayland double-count and jitter, Observed 2026-10-25). While locked, the game treats the pointer as at
+    /// <see cref="_orbitAnchor"/>.
     /// </summary>
     bool _lockOrbit;
     /// <summary>
     /// The pointer's position while the orbit locks it (Linux); null when not locked.
     /// </summary>
     Vector2? _orbitAnchor;
+    /// <summary>
+    /// The orbit locked the pointer in the poll under way: the moves of that poll do not count. On Windows the lock puts the pointer in the middle
+    /// of the window, and a move message queued before still holds the old position, which GLFW measures from the middle: the camera jumped by the
+    /// distance between the two (#3463).
+    /// </summary>
+    bool _orbitLocking;
     /// <summary>
     /// The window's cursor mode as last set.
     /// </summary>
@@ -293,6 +300,17 @@ sealed class GameLoop(GameHost host)
     /// The frames in the fps counter's window.
     /// </summary>
     int _fpsWindowFrames;
+
+    /// <summary>
+    /// Actual images presented during the two statistics intervals.
+    /// </summary>
+    uint _fpsWindowPresented, _statsPresented, _lastPresented;
+
+    /// <summary>
+    /// Samples the presentation layer counter once per rendered frame.
+    /// </summary>
+    readonly FrameGenerationSetup.PresentCounter _presentCounter = new();
+
     /// <summary>
     /// The statistics second's summed draw time (ms) and GPU time (ms), and its length so far (seconds).
     /// </summary>
@@ -412,7 +430,7 @@ sealed class GameLoop(GameHost host)
             FramesPerSecond = 0,
             UpdatesPerSecond = 0,
         }, _vsync, dlss: true, frameGeneration: _frameGenerationAsked, hdr: _hdrAtStart, monitor: host.WorldOptions.Monitor);
-        _frameGenerationLoaded = FrameGenerationSetup.Available(_display, _frameGenerationAsked) ? _frameGenerationAsked : FrameGenerationMethod.Off;
+        _frameGenerationLoaded = _display.ActiveFrameGeneration;
         host.Streamline = _display.Streamline;
         host.Ngx = _display.Ngx;
         _window = _headless ? null : _display.Window!;
@@ -636,7 +654,7 @@ sealed class GameLoop(GameHost host)
             var (atlas, sampled) = portraits.PortraitAtlas;
             host.Player.SetUiTexture(PortraitBar.PortraitTexture, atlas, sampled);
         }
-        host.DebugMenu.DebugToolsOn = true;
+        host.DebugMenu.DrawsCharacterOverlays = true;
         host.DebugMenu.Profiler = _overlay is null ? null : new FrameProfiler(_display.Context, () => _display.Context.GpuFrameMs);
     }
 
@@ -678,7 +696,7 @@ sealed class GameLoop(GameHost host)
             ScreenModeRows = _screen?.Hooks,
             GpuCards = _headless ? null : GpuCards,
             // The loaded frame generation's state; a change it cannot follow shows as pending until the restart.
-            FrameGenerationStatus = () => FrameGenerationSetup.FrameGenerationState(_display, _frameGenerationLoaded,
+            FrameGenerationStatus = () => FrameGenerationSetup.FrameGenerationState(_display, _frameGen,
                 host.Config.FrameGenerationMethod, _hdrAtStart),
         };
         SettingsLink.Connect(_panel, host);
@@ -697,6 +715,15 @@ sealed class GameLoop(GameHost host)
     };
 
     /// <summary>
+    /// Whether the command line overrides <paramref name="label"/> for this run, so neither saved graphics values nor the saved quality preset
+    /// should move it.
+    /// </summary>
+    bool SliderOverridden(string label, string[] args) =>
+        _runOnly.Contains(label)
+        || (host.WorldOptions.Post.Upscale.Explicit && WorldFrame.UpscalerSliders.Contains(label))
+        || TextureQualityOverridden(label, args);
+
+    /// <summary>
     /// The saved sliders, the look the command line chose, then the saved switches and preset.
     /// </summary>
     void ApplySavedGraphics()
@@ -706,13 +733,11 @@ sealed class GameLoop(GameHost host)
             foreach (var slider in _panel.Sliders)
                 // the saved one was applied before the boot (Program); the technique choices set switches, so they come after the switches below,
                 // and not at all when the command line chose the look (a saved GTAO choice would turn --faithful's occlusion back on)
-                if (!_runOnly.Contains(slider.Label) && !WorldFrame.ChoiceSliders.Contains(slider.Label)
-                        && host.Config.Graphics.TryGetValue(slider.Label, out float v)
-                        && !(host.WorldOptions.Post.Upscale.Explicit && WorldFrame.UpscalerSliders.Contains(slider.Label))
-                        && !TextureQualityOverridden(slider.Label, args))
+                if (!WorldFrame.ChoiceSliders.Contains(slider.Label) && !SliderOverridden(slider.Label, args)
+                        && host.Config.Graphics.TryGetValue(slider.Label, out float v))
                     slider.Set(Math.Clamp(v, slider.Min, slider.Max));
         ApplyCommandLineLook();
-        if (_panel is not null && !_lowEnd) ApplySavedSwitches();
+        if (_panel is not null && !_lowEnd) ApplySavedSwitches(args);
         if (host.GameOptions.BenchmarkBaseline) _panel?.Tiers.ApplyBenchmarkBaseline();
         if (host.GameOptions.Benchmark is { } tier) ApplyBenchmarkTier(tier);
         if (_panel is not null) Console.WriteLine(_panel.Tiers.StartLine());
@@ -731,10 +756,10 @@ sealed class GameLoop(GameHost host)
     }
 
     /// <summary>
-    /// The switches as saved but those the command line sets (<see cref="RunOnlySettings.Keys"/>), then the saved preset (one the launcher chose)
-    /// unless <c>--meitou</c> / <c>--faithful</c> chose switches: it would move them.
+    /// The switches as saved but those the command line sets (<see cref="RunOnlySettings.Keys"/>), then the saved preset (one the launcher chose,
+    /// or High on a fresh/reset config) unless <c>--meitou</c> / <c>--faithful</c> chose switches: it would move them.
     /// </summary>
-    void ApplySavedSwitches()
+    void ApplySavedSwitches(string[] args)
     {
         foreach (var toggle in _panel!.Toggles)
             if (!LookPresets.HiddenSwitch(toggle.Label) && !_runOnly.Contains(SwitchKey(toggle.Label))
@@ -749,7 +774,7 @@ sealed class GameLoop(GameHost host)
                 choice.Set(Math.Clamp(c, choice.Min, choice.Max));
         }
 
-        if (!RunOnlySettings.SwitchesOnCommandLine(Environment.GetCommandLineArgs())) _panel.Tiers.ApplySavedPreset();
+        if (!RunOnlySettings.SwitchesOnCommandLine(args)) _panel.Tiers.ApplySavedPreset(label => SliderOverridden(label, args));
     }
 
     /// <summary>
@@ -876,7 +901,7 @@ sealed class GameLoop(GameHost host)
             if (_keyboards.Count > 0) _keyboards[0].ClipboardText = text;
             else if (_headless) _headlessClipboard = text;
         };
-        _lockOrbit = OperatingSystem.IsLinux();
+        _lockOrbit = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
         foreach (var kb in _keyboards) ConnectKeyboard(kb);
         foreach (var mouse in _mice) ConnectMouse(mouse);
     }
@@ -894,7 +919,9 @@ sealed class GameLoop(GameHost host)
             if (!focused)
             {
                 _highlightHeld = false;
+                host.Input.CancelSharedPress();
                 host.Session.Input.ReleaseAll();
+                ReleaseOrbitLock(_mice.FirstOrDefault());
                 _itemLabelGrab?.Update(false);
                 host.Player.GroundItemPicks.LabelPress = null;
             }
@@ -908,7 +935,7 @@ sealed class GameLoop(GameHost host)
     void OnScreenAction(MyGuiEvent e)
     {
         var rest = host.Input.TakeScreenAction(e);
-        if (rest == HostInput.ScreenActionRest.Options && _panel is not null) _panel.Visible = true;
+        if (rest == HostInput.ScreenActionRest.Options && _panel is not null) _panel.OpenFromMenu(e.Widget);
         else if (rest == HostInput.ScreenActionRest.Exit) _quit = true;
     }
 
@@ -930,12 +957,7 @@ sealed class GameLoop(GameHost host)
             || actions.Held(InputAction.MoveRight) || actions.Pressed(InputAction.ToggleFreeCamera)) host.Player.Follow = null;
         if (actions.Pressed(InputAction.ToggleSettings) && _panel is not null) _panel.Toggle();
         if (actions.Pressed(InputAction.Screenshot)) host.ScreenshotRequested = true;
-        // the foliage triangles are read from its GPU cull while shown
-        if (actions.Pressed(InputAction.ToggleStats))
-        {
-            host.DebugMenu.StatsVisible = !host.DebugMenu.StatsVisible;
-            FoliageGpuCull.CountTriangles = host.DebugMenu.StatsVisible;
-        }
+        if (actions.Pressed(InputAction.ToggleStats)) host.DebugMenu.ToggleStats();
         if (actions.Pressed(InputAction.ToggleFps)) host.DebugMenu.FpsVisible = !host.DebugMenu.FpsVisible;
         host.Input.TakeGameActions(actions);
         if (actions.Pressed(InputAction.CycleProfiler) && host.DebugMenu.Profiler is not null)
@@ -1055,8 +1077,10 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     void ConnectKeyboard(Silk.NET.Input.IKeyboard kb)
     {
+        KeyboardLabels.Connect(_window);
         kb.KeyDown += (keyboard, k, _) =>
         {
+            KeyboardLabels.Refresh();
             _heldEditKey = Repeats(k) ? (keyboard, k, Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2) : null;
             OnKeyDown(keyboard, k);
         };
@@ -1118,7 +1142,8 @@ sealed class GameLoop(GameHost host)
             return;
         }
         if (ModalKey(keyboard, k) || ChordKey(keyboard, k) || PhotoKey(keyboard, k) || InterfaceKey(keyboard, k)) return;
-        if (KeyMap.Map(k) is { } uiKey && host.Player.UiKey(uiKey, CtrlDown(keyboard), _shiftDown)) return;
+        var uiKey = k == SilkKey.KeypadEnter && host.Player.FaithfulScreens.IsOpen("message") ? EngineKey.Enter : KeyMap.Map(k);
+        if (uiKey is { } mappedUi && host.Player.UiKey(mappedUi, CtrlDown(keyboard), _shiftDown)) return;
         GameKey(keyboard, k);
     }
 
@@ -1171,11 +1196,6 @@ sealed class GameLoop(GameHost host)
         if (host.DebugMenu.InspectorMenuOpen)
         {
             if (ModalKeyOf(k) is { } inspectorKey) host.DebugMenu.InspectorMenuKey(inspectorKey);
-            return true;
-        }
-        if (host.InteriorEditorHost.InteriorEditorOpen)
-        {
-            if (ModalKeyOf(k) is { } editorKey) host.InteriorEditorHost.InteriorEditorKey(editorKey);
             return true;
         }
         return false;
@@ -1367,9 +1387,10 @@ sealed class GameLoop(GameHost host)
             DumpVram(host.DebugMenu.Profiler);
             return true;
         }
-        // the VRAM pie (F12 alone cycles the profiler)
+        // the VRAM pie (F12 alone cycles the profiler); the very first Shift+F12 explains where the level editor moved
         if (key == EngineKey.F12)
         {
+            if (host.LevelEditorHost.ShowShiftF12Hint("F10")) return true;
             if (host.DebugMenu.Profiler is not null) host.DebugMenu.Profiler.ShowVram = !host.DebugMenu.Profiler.ShowVram;
             return true;
         }
@@ -1439,12 +1460,20 @@ sealed class GameLoop(GameHost host)
         }
         if (PanelLive() && _panel?.Contains(at) == true) return;
         if (physical is { } bound && HostButton(bound)) return;
-        // The debug menu takes the left clicks on its panel while it is open; a click elsewhere is the interface's and the world's.
-        if (select && PanelLive() && _overlay is not null && host.DebugMenu.DebugMenuOpen && host.DebugMenu.DebugMenuContains(at))
+        // The debug menu takes the left clicks on its panel while it is open; a click elsewhere closes an open dropdown, else is the interface's and the world's.
+        if (select && PanelLive() && _overlay is not null && host.DebugMenu.DebugMenuOpen)
         {
-            host.DebugMenu.DebugMenuClick(at);
-            _debugMenuClick = true;
-            return;
+            if (host.DebugMenu.DebugMenuContains(at))
+            {
+                host.DebugMenu.DebugMenuClick(at);
+                _debugMenuClick = true;
+                return;
+            }
+            if (host.DebugMenu.ClosePopup())
+            {
+                _debugMenuClick = true;
+                return;
+            }
         }
         if (select && PanelLive() && !host.Config.SandboxPanelCollapsed && host.Sandbox.SandboxPicker?.MouseDown(at) == true) return;
         if (select && PanelLive() && host.Sandbox.SandboxToggleClick(at)) return;
@@ -1467,7 +1496,9 @@ sealed class GameLoop(GameHost host)
         {
             // Ctrl and Highlight (Alt) with the right button: pick up / put down and loot (docs/game/ui-input.md, Meitou's carry bindings).
             bool ctrl = Held(SilkKey.ControlLeft, SilkKey.ControlRight);
-            if (host.Player.MouseDown(host.Input.PlayerButton(button), at, _shiftDown, ctrl, host.Input.HighlightHeld())) return;
+            bool alt = host.Input.HighlightHeld();
+            if (host.Input.SharedPointerDown(button, at, _shiftDown, ctrl, alt)) return;
+            if (host.Player.MouseDown(host.Input.PlayerButton(button), at, _shiftDown, ctrl, alt)) return;
             host.Session.Input.SetMouseButton(button, true);
         }
     }
@@ -1553,11 +1584,10 @@ sealed class GameLoop(GameHost host)
         bool cinemaDrag = _cinema.MouseUp();
         bool selectUp = physical is { } lifted && host.Input.PlayerButton(lifted) == EngineButton.Left;
         bool pickerRelease = selectUp && host.Sandbox.SandboxPicker?.MouseUp(at) == true;
-        if (!host.Transitions.Covered && !cinemaDrag && !pickerRelease && !_panelDrag && !_profilerClick && !_debugMenuClick && _panel?.Modal != true
-                && physical is { } released)
-        {
+        bool suppressPlayerUp = host.Transitions.Covered || cinemaDrag || pickerRelease || _panelDrag || _profilerClick || _debugMenuClick
+            || _panel?.Modal == true;
+        if (physical is { } released && !host.Input.SharedPointerUp(released, allowClick: !suppressPlayerUp) && !suppressPlayerUp)
             host.Player.MouseUp(host.Input.PlayerButton(released), at, _shiftDown);
-        }
         _profilerClick = false;
         _debugMenuClick = false;
         _panel?.MouseUp(at, physical);
@@ -1574,7 +1604,7 @@ sealed class GameLoop(GameHost host)
         if (_orbitAnchor is not null)
         {
             // Locked: p is GLFW's virtual position, only its movement counts, and not under a loading screen or the interface (as below).
-            if (_lastMouse is { } prev && !host.Transitions.Covered && !host.Player.UiCapturesPointer && !host.Player.ModalOpen)
+            if (_lastMouse is { } prev && !_orbitLocking && !host.Transitions.Covered && !host.Player.UiCapturesPointer && !host.Player.ModalOpen)
                 host.Input.AddMouseDelta(p.X - prev.X, p.Y - prev.Y);
             _lastMouse = p;
             return;
@@ -1601,7 +1631,8 @@ sealed class GameLoop(GameHost host)
             _lastMouse = p;
             return;
         }
-        bool hold = _lastMouse is not null && host.Input.MouseLook();
+        host.Input.SharedPointerMove(Pixels(p));
+        bool hold = _windowFocused && _lastMouse is not null && host.Input.MouseLook();
         host.Player.MouseMove(Pixels(hold ? _lastMouse!.Value : p));
         if (host.Player.UiCapturesPointer || host.Player.ModalOpen)
         {
@@ -1614,6 +1645,7 @@ sealed class GameLoop(GameHost host)
             // Locked here, not with the cursor mode at the end of the frame: until then the pointer moves on, and GLFW counts that movement
             // twice (X11) or drops it (Wayland) when the lock starts. Movement is then measured from where GLFW's virtual position starts.
             _orbitAnchor = _lastMouse;
+            _orbitLocking = true;
             host.Session.Input.SetMousePosition(_lastMouse!.Value.X, _lastMouse.Value.Y);
             _cursorBeforeOrbit = _windowCursor;
             _itemLabelGrab?.Update(false);
@@ -1647,6 +1679,7 @@ sealed class GameLoop(GameHost host)
         host.PlayBench.BenchLap(PlayBench.BenchTail);
         _display.BeginLatencyFrame();   // DLSS frame generation's Reflex: before the input is read
         _window?.DoEvents();
+        _orbitLocking = false;
         if (_window?.IsClosing == true) return false;
         ApplyModeOnFocus();
         if (host.RunStopping())
@@ -1716,10 +1749,11 @@ sealed class GameLoop(GameHost host)
         _fpsWindowFrames++;
         if (_fpsWindow >= 0.1)
         {
-            _fpsText = FrameGenerationSetup.FpsCounterText(_fpsWindowFrames, _fpsWindow, _frameGen);
+            _fpsText = FrameGenerationSetup.FpsCounterText(_fpsWindowFrames, _fpsWindowPresented, _fpsWindow, _frameGen);
             _pingText = FpsCounter.PingLine(host.Session.RoundTripSeconds);
             _fpsWindow = 0;
             _fpsWindowFrames = 0;
+            _fpsWindowPresented = 0;
         }
         // While the cinema records, every frame is exactly one frame of its rate, for the simulation too (the take plays at game speed
         // however slowly the frames are drawn and saved); otherwise the real time.
@@ -1742,14 +1776,15 @@ sealed class GameLoop(GameHost host)
         long a0 = Stopwatch.GetTimestamp();
         if (_panel?.Modal == true)
         {
+            host.Input.CancelSharedPress();
             foreach (var key in Enum.GetValues<EngineKey>()) host.Session.Input.SetKey(key, false);
             foreach (var button in Enum.GetValues<EngineButton>()) host.Session.Input.SetMouseButton(button, false);
             host.Session.Input.Consume();
         }
         // Edge scrolling (the game's default): the pointer at the edge of the window pans the camera, unless something else has the pointer.
         host.Session.Camera.Settings.EdgeScroll = host.Config.EdgeScroll != false;
-        bool edgeOff = host.Transitions.Covered || host.TitleScreen.TitleVisible || _panel?.Modal == true || host.AgentChannel.InterfaceHidden
-            || _cinemaHolds || _cinema.EditorVisible;
+        bool edgeOff = !host.Session.Camera.Settings.EdgeScroll || host.Transitions.Covered || host.TitleScreen.TitleVisible
+            || _panel?.Modal == true || host.AgentChannel.InterfaceHidden || _cinemaHolds || _cinema.EditorVisible || _orbitAnchor is not null;
         host.Session.Camera.Strategy.EdgePointer = edgeOff ? null : _window is null ? null : WindowPointer.InWindow(_window);
         host.CameraSync.UpdateCameraLeash(_cinemaHolds || _tour.Active);
         if (host.LocalWorld is { } world)
@@ -1881,14 +1916,11 @@ sealed class GameLoop(GameHost host)
         FeedHeadlessMouse();
         host.DevConsoleHost.PumpPendingSay();
         StepControlPointer();
-        // Rotation over on Linux: the pointer is let go where it was locked, in the cursor mode it had before, and before its position is read
-        // (still locked, GLFW reports its virtual position, and the pointer was drawn there for a frame). The next move starts afresh.
-        if (_orbitAnchor is not null && !host.Input.MouseLook())
-        {
-            _orbitAnchor = null;
-            _lastMouse = null;
-            if (pointerMouse is not null) pointerMouse.Cursor.CursorMode = _windowCursor = _cursorBeforeOrbit;
-        }
+        // Rotation over (or focus/modal took the window): release the locked pointer back to its prior cursor mode before its position is read
+        // (while still locked, GLFW reports its virtual position). The next move starts afresh.
+        if (_orbitAnchor is not null && (!host.Input.MouseLook() || !_windowFocused || _panel?.Modal == true || host.Transitions.Covered))
+            ReleaseOrbitLock(pointerMouse);
+        host.Player.PointerPanel.Orbiting = _orbitAnchor is not null;
         var pointerAt = _headless ? host.DevConsoleHost.HeadlessMouse ?? Vector2.Zero : pointerMouse is null ? Vector2.Zero
             : Pixels(_orbitAnchor ?? pointerMouse.Position);
         host.DevConsoleHost.ConsolePointer = pointerAt;
@@ -1904,6 +1936,21 @@ sealed class GameLoop(GameHost host)
             && (!_photo.Active || !_photo.PanelShown || host.Input.OrbitHeld());
         Outline(takeFile, highlighting, pointerWorld);
         return new FramePointer(pointerMouse, pointerAt, pointerWorld, freeLook);
+    }
+
+    /// <summary>
+    /// Releases a locked orbit pointer back to its prior cursor mode and, on Windows, back onto the exact pixel where rotation started.
+    /// </summary>
+    void ReleaseOrbitLock(Silk.NET.Input.IMouse? pointerMouse)
+    {
+        if (_orbitAnchor is not { } anchor) return;
+
+        _orbitAnchor = null;
+        _lastMouse = null;
+        if (pointerMouse is null) return;
+
+        pointerMouse.Cursor.CursorMode = _windowCursor = _cursorBeforeOrbit;
+        if (OperatingSystem.IsWindows()) pointerMouse.Position = anchor;
     }
 
     /// <summary>
@@ -2057,7 +2104,7 @@ sealed class GameLoop(GameHost host)
         StageClock.UiPart(StageClock.UiPointer);
         host.Saves.ScreenshotCaptureAvailable = true;
         var finalPicture = Present(backbuffer, uiTarget, shot || take || feedbackShot);
-        host.PlayBench.PlayBenchRendered(Stopwatch.GetElapsedTime(t0).TotalMilliseconds, _display.Context.Pipelines.LatePipelines);
+        host.PlayBench.PlayBenchRendered(Stopwatch.GetElapsedTime(t0).TotalMilliseconds, _display.Context.Pipelines.LatePipelines, _lastPresented);
         TallyFrame();
         SavePictures(size, takeFile, shot, feedbackShot, finalPicture ?? backbuffer, backbuffer, topDown: finalPicture is not null);
     }
@@ -2071,15 +2118,29 @@ sealed class GameLoop(GameHost host)
     {
         HoldFrameGenerationOverBudget();
         var wanted = _hdrAtStart || _headless || _frameGenerationOverBudget ? FrameGenerationMethod.Off : host.Config.FrameGenerationMethod;
-        if (wanted == _frameGenerationAsked) return;
+        bool failed = _frameGenerationLoaded != FrameGenerationMethod.Off
+            && (_display.ActiveFrameGeneration != _frameGenerationLoaded || _frameGen is FrameGeneration { Failed: true }
+                || (_frameGenTried && _frameGen is null));
+        bool mlFailed = failed && _frameGenerationLoaded == FrameGenerationMethod.Fsr4;
+        if (wanted == _frameGenerationAsked && !failed) return;
+
+        bool changed = wanted != _frameGenerationAsked;
+        if (failed)
+        {
+            string failure = (_frameGen as FrameGeneration)?.FailureReason ?? "the context or the swapchain could not be made";
+            Console.WriteLine($"frame generation  {FrameGenerationSetup.FrameGenerationName(_frameGenerationLoaded)} stopped: {failure}");
+        }
 
         _frameGenerationAsked = wanted;
         _frameGen?.Dispose();
         (_frameGen, _frameGenTried) = (null, false);
         if (host.Gpu.Post is { } post) post.FrameGen = null;
-        _frameGenerationLoaded = _display.ApplyFrameGeneration(wanted) ? wanted : FrameGenerationMethod.Off;
+        var fallback = mlFailed ? FrameGenerationMethod.Fsr : FrameGenerationMethod.Off;
+        var attempt = changed ? wanted : fallback;
+        _display.ApplyFrameGeneration(attempt);
+        _frameGenerationLoaded = _display.ActiveFrameGeneration;
         Console.WriteLine($"frame generation  setting {FrameGenerationSetup.FrameGenerationName(wanted)}: "
-            + (_frameGenerationLoaded == wanted ? "set up" : "not available, off"));
+            + (_frameGenerationLoaded == wanted ? "set up" : $"using {FrameGenerationSetup.FrameGenerationName(_frameGenerationLoaded)}"));
     }
 
     /// <summary>
@@ -2187,7 +2248,7 @@ sealed class GameLoop(GameHost host)
     }
 
     /// <summary>
-    /// The game's interface (markers, HUD, panels), the debug overlays, the settings panel, the cinema's editor and F11's boxes and paths, in that
+    /// The game's interface (HUD, panels), the debug overlays, the settings panel, the cinema's editor and F11's boxes and paths, in that
     /// order.
     /// </summary>
     void DrawInterface(Vector2D<int> size, bool covered, bool shot, bool take, bool feedbackShot)
@@ -2199,6 +2260,13 @@ sealed class GameLoop(GameHost host)
         bool ui = !host.AgentChannel.InterfaceHidden && !_cinema.Clean && !take && (!covered || revealing || warmTitleUi);
         host.Player.UiVisible = ui && !host.GameOptions.NoPopulation;
         host.ScreenshotRequested = false;
+
+        bool worldDebug = ui && !covered && !shot && !feedbackShot;
+        bool characterBoxes = worldDebug && host.DebugOverlays.CharacterBoxes;
+        if (characterBoxes && _overlay is not null && !host.GameOptions.NoPopulation)
+            host.Characters.DrawMarkers(_overlay, size.X, size.Y);
+
+        StageClock.UiPart(StageClock.UiMarkers);
         DrawHud(size, ui, covered, take);
         // The debug overlays are left out of saved pictures: the statistics at the top left, the key list below them, the profiler.
         if (ui && _overlay is not null && !shot && !feedbackShot) DrawDebugPanels(_overlay, size, covered);
@@ -2220,23 +2288,26 @@ sealed class GameLoop(GameHost host)
         }
         // The character boxes and paths (F11's tickboxes, also F10's Overlays rows), on top of everything; both stay once ticked, with the statistics
         // hidden too.
-        if (ui && _overlay is not null && !covered && !shot && !feedbackShot)
+        if (worldDebug && _overlay is not null)
         {
-            if (host.DebugOverlays.CharacterBoxes && host.Gpu.Characters is { } boxed)
+            if (characterBoxes && host.Gpu.Characters is { } boxed)
                 host.DebugOverlays.DrawCharacterBoxes(_overlay, boxed, host.Camera, size.X, size.Y);
+
             if (host.DebugOverlays.WalkPaths) host.DebugOverlays.DrawWalkPaths(_overlay, host.Session.CurrentSnapshot, host.Camera, size.X, size.Y);
         }
         StageClock.UiPart(StageClock.UiCinema);
     }
 
     /// <summary>
-    /// The markers, the steering, the HUD (or what stays visible with the interface hidden), and the sandbox's and the battle's own panels.
+    /// The steering, the HUD (or what stays visible with the interface hidden), and the sandbox's and the battle's own panels.
     /// </summary>
     void DrawHud(Vector2D<int> size, bool ui, bool covered, bool take)
     {
-        if (ui && _overlay is not null && !host.GameOptions.NoPopulation) host.Characters.DrawMarkers(_overlay, size.X, size.Y);
-        StageClock.UiPart(StageClock.UiMarkers);
-        if (!host.GameOptions.NoPopulation && !covered && _panel?.Modal != true) host.Player.Steer();
+        if (!host.GameOptions.NoPopulation && !covered && _panel?.Modal != true)
+        {
+            host.Input.UpdateSharedPress();
+            host.Player.Steer();
+        }
         StageClock.UiPart(StageClock.UiSteer);
 
         // The world draws the marker, so it fades with the interface hidden (F7) too.
@@ -2275,7 +2346,6 @@ sealed class GameLoop(GameHost host)
         if (host.Player.WorldMap.MapPick is not null && host.Player.WorldMap.MapTabShown) host.DebugMenu.DrawMapPickHint(overlay, size.X, size.Y);
         if (host.DebugMenu.ExplodeClickOn) host.DebugMenu.DrawExplodeClickHint(overlay, size.X, size.Y);
         if (host.DebugMenu.InspectorMenuOpen) host.DebugMenu.DrawInspectorMenu(overlay, size.X, size.Y, panelsBottom);
-        if (host.InteriorEditorHost.InteriorEditorOpen) host.InteriorEditorHost.DrawInteriorEditor(overlay, size.X, size.Y, panelsBottom);
         if (host.DevConsoleHost.ConsoleOpen) host.DevConsoleHost.DrawConsole(overlay, size.X, size.Y);
         host.DebugMenu.Profiler?.Draw(overlay, size.X, size.Y);
         host.DebugMenu.Profiler?.DrawVram(overlay, size.X, size.Y);
@@ -2332,11 +2402,14 @@ sealed class GameLoop(GameHost host)
     void DrawPointer(Vector2D<int> size, FramePointer pointer)
     {
         if (_overlay is null || pointer.Mouse is not { } pointerMouse) return;
+
         bool freeLook = pointer.FreeLook;
+        bool lockedOrbit = _orbitAnchor is not null;
         bool byWindow = _frameGen is { Wanted: true } && !host.Config.HardwareMouse && !freeLook;
-        var cursorMode = _orbitAnchor is not null ? Silk.NET.Input.CursorMode.Disabled
+        var cursorMode = lockedOrbit ? Silk.NET.Input.CursorMode.Disabled
             : (host.Config.HardwareMouse || byWindow) && !freeLook ? Silk.NET.Input.CursorMode.Normal : Silk.NET.Input.CursorMode.Hidden;
         if (cursorMode != _windowCursor) pointerMouse.Cursor.CursorMode = _windowCursor = cursorMode;
+
         string pointerName = pointer.OverWorld && !_photo.Active ? host.Player.PointerPanel.PointerName : "arrow";
         bool crosshair = pointer.OverWorld && !_photo.Active && host.Player.WorldMap.PlacingPinCursor;
         bool enhanced = host.Config.HardwareMouse && host.Config.EnhancedHardwareMouse && !freeLook;
@@ -2344,15 +2417,21 @@ sealed class GameLoop(GameHost host)
             && (pointer.OverWorld ? host.Player.PointerPanel.PointsAtClickable(pointerName) : _panel?.OverClickable(pointer.At) == true);
         if (byWindow)
         {
-            _systemPointer.Show(pointerMouse.Cursor, host.Player, pointerName);
+            if (lockedOrbit) host.Player.PointerPanel.DrawPointer(pointerName, pointer.At, size.X, size.Y);
+            else _systemPointer.Show(_window, pointerMouse.Cursor, host.Player, pointerName);
             return;
         }
-        var standard = enhanced && crosshair ? Silk.NET.Input.StandardCursor.Crosshair
-            : hand ? Silk.NET.Input.StandardCursor.Hand
-            : Silk.NET.Input.StandardCursor.Default;
-        _systemPointer.Standard(pointerMouse.Cursor, standard);
+
+        if (!lockedOrbit)
+        {
+            var standard = enhanced && crosshair ? Silk.NET.Input.StandardCursor.Crosshair
+                : hand ? Silk.NET.Input.StandardCursor.Hand
+                : Silk.NET.Input.StandardCursor.Default;
+            _systemPointer.Standard(_window, pointerMouse.Cursor, standard);
+        }
+
         if (!host.Config.HardwareMouse && !freeLook) host.Player.PointerPanel.DrawPointer(pointerName, pointer.At, size.X, size.Y);
-        else if (enhanced && !crosshair) host.Player.PointerPanel.DrawPointerBeside(pointerName, LivePointer(pointer.At), size.X, size.Y);
+        else if (enhanced && !crosshair && !lockedOrbit) host.Player.PointerPanel.DrawPointerBeside(pointerName, LivePointer(pointer.At), size.X, size.Y);
     }
 
     /// <summary>
@@ -2381,6 +2460,9 @@ sealed class GameLoop(GameHost host)
         StageClock.UiPart(StageClock.UiComposite);
         if (GpuContext.DiagSubmit) _display.Context.SubmitAndWait();
         _display.Present(shownPicture);
+        _lastPresented = _headless ? 0 : _presentCounter.Sample(_display.FrameGenerationLayer, _frameGen);
+        _fpsWindowPresented += _lastPresented;
+        _statsPresented += _lastPresented;
         host.DebugMenu.Profiler?.EndFrame();
         host.PlayBench.BenchLap(7);
         return finalPicture;
@@ -2461,7 +2543,7 @@ sealed class GameLoop(GameHost host)
 
         string limit = _display.VSync ? "vsync" : _fpsLimit > 0 ? $"limit {_fpsLimit}" : "uncapped";
         string gpuMs = _gpuSamples > 0 ? $"{_gpuSum / _gpuSamples:0.0}" : "-";
-        _stats.Add($"  frame rate    {_statsFrames / _statsTimer:0} fps{FrameGenerationSetup.FrameGenerationShown(_frameGen)}, {limit}; "
+        _stats.Add($"  frame rate    {_statsFrames / _statsTimer:0} fps rendered, {_statsPresented / _statsTimer:0} fps presented, {limit}; "
             + $"graphics card {gpuMs} ms a frame");
         long ticks = host.Session.Simulation.TotalTicks - _statsTicks;
         _statsTicks = host.Session.Simulation.TotalTicks;
@@ -2477,6 +2559,7 @@ sealed class GameLoop(GameHost host)
         _terrainTris = _characterTris = _grassBlades = 0;
         _statsTimer = _gpuSum = 0;
         _statsFrames = _gpuSamples = 0;
+        _statsPresented = 0;
     }
 
     /// <summary>
@@ -2730,6 +2813,7 @@ sealed class GameLoop(GameHost host)
         catch (AggregateException)
         {
         }
+        host.TitleScreen.RememberPlace();
         SaveSettings();
         // Collect the last frames' GPU timestamps and print the --log-spikes run summary: the game's own one-shot runs
         // otherwise dispose the profiler before the frame ring has delivered them.
@@ -2752,6 +2836,7 @@ sealed class GameLoop(GameHost host)
         _headlessTarget?.Dispose();
         host.TitleScreen.DisposeTitleScene();
         host.Gpu.Dispose();
+        _systemPointer.Dispose();
         _silkInput?.Dispose();
     }
 

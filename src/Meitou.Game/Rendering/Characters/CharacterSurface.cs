@@ -18,6 +18,9 @@ static class CharacterSurface
         vec3 surfaceSun(vec3 sun, float sunScale, vec3 diffuseAlbedo, float share);
         vec3 surfaceSunTraced(vec3 sun, vec3 diffuseAlbedo);
         vec3 surfaceSpecular(vec3 l);
+        vec3 surfaceLampSpecular(vec3 l, vec3 glint);
+        float hairShare = 0.0;                    // how much of the fragment is hair, beard or fur, painted ones too, whatever parts are on
+        vec3 surfaceAlbedo = vec3(0.0);           // the fragment's albedo as it is lit (surfaceLampSpecular)
         vec3 surfaceAmbient(vec3 sky);
         float surfaceSkin();
 
@@ -31,7 +34,13 @@ static class CharacterSurface
     /// <summary>
     /// What the surface adds to the sun's and the sky's light, after <see cref="SunAnchor"/>.
     /// </summary>
-    const string SunHook = "if (surfaceOn) { vec3 surfaceSky = surfaceAmbient(envDiffuse); float skinPart = surfaceSkin(); lit += surfaceSun(sun, am.a * 2.0, albedo * fresnelDiffuse, 1.0 - tracedShare) + surfaceSky - skinPart * sun * sunGlint / ATMO_PI; ambientGlossOut += dot(surfaceSky, vec3(0.2126, 0.7152, 0.0722)); if (tracedShare > 0.0) tracedSunOut += surfaceSunTraced(tracedSun, albedo * fresnelDiffuse) - skinPart * tracedSun * sunGlint / ATMO_PI; }";
+    const string SunHook = """
+        #ifdef LIGHTING_NO_PROBES
+        if (surfaceOn) { vec3 surfaceSky = surfaceAmbient(envDiffuse); float skinPart = surfaceSkin(); lit += surfaceSun(sun, am.a * 2.0, albedo * fresnelDiffuse, 1.0) + surfaceSky - skinPart * sun * sunGlint / ATMO_PI; ambientGlossOut += dot(surfaceSky, vec3(0.2126, 0.7152, 0.0722)); }
+        #else
+        if (surfaceOn) { vec3 surfaceSky = surfaceAmbient(envDiffuse); float skinPart = surfaceSkin(); lit += surfaceSun(sun, am.a * 2.0, albedo * fresnelDiffuse, 1.0 - tracedShare) + surfaceSky - skinPart * sun * sunGlint / ATMO_PI; ambientGlossOut += dot(surfaceSky, vec3(0.2126, 0.7152, 0.0722)); if (tracedShare > 0.0) tracedSunOut += surfaceSunTraced(tracedSun, albedo * fresnelDiffuse) - skinPart * tracedSun * sunGlint / ATMO_PI; }
+        #endif
+        """;
 
     /// <summary>
     /// The line of the atmosphere text that <see cref="LampHook"/> follows: a lamp's specular.
@@ -41,7 +50,7 @@ static class CharacterSurface
     /// <summary>
     /// What the surface adds to a lamp's specular, after <see cref="LampAnchor"/>.
     /// </summary>
-    const string LampHook = "if (surfaceOn) specular += radiance * (surfaceSpecular(l) - surfaceSkin() * glint);";
+    const string LampHook = "if (surfaceOn || hairShare > 0.0) specular += radiance * surfaceLampSpecular(l, glint);";
 
     /// <summary>
     /// The atmosphere text with the two hooks only the character fragment has, so no other program's text changes.
@@ -152,12 +161,16 @@ static class CharacterSurface
         // The sun on a metal where the game's lighting does not do it (the studio): GGX tinted by the metal's colour.
         vec3 metalLight(vec3 l)
         {
+            #ifdef CHAR_WORLD_ONLY
+            return vec3(0.0);
+            #else
             if (metalShare <= 0.0 || view.fogDistance >= 0.0) return vec3(0.0);
             float nl = dot(surfaceNormal, l);
             if (nl <= 0.0) return vec3(0.0);
             vec3 h = normalize(l + surfaceView);
             float a = max(1.0 - metalGloss, 0.12);
             return metalShare * metalTint * min(nl * lobeD(clamp(dot(surfaceNormal, h), 0.0, 1.0), a * a) * 0.6, 12.0);
+            #endif
         }
 
         vec3 skinHue()
@@ -214,8 +227,12 @@ static class CharacterSurface
             vec3 extra = skinHue() * skinShare * clamp(dot(surfaceNormal, l), 0.0, 1.0) * 0.5 * (sqrt(visible) - visible);
             vec3 through = skinThrough(l);
             if (max(skinSunBand.r, max(skinSunBand.g, skinSunBand.b)) + through.r + through.g + through.b < 1e-3) return extra;
+            #ifdef LIGHTING_LEAN
+            float entry = 1.0;
+            #else
             float chord = min(skinThickness, 2.0 * max(-dot(skinGeometric, l), 0.0) / max(skinCurvature, 0.25));
             float entry = kenshiShadow(vWorld + l * (min(chord, 1.0) + 0.1), l);
+            #endif
             return extra + skinSunBand * max(entry - visible, 0.0) * (1.0 - smoothstep(-0.05, 0.2, dot(skinGeometric, l))) + through * entry;
         }
 
@@ -238,6 +255,26 @@ static class CharacterSurface
 
         // What a light adds besides the game's lobes, per unit of its light (the sun's after its shadow, a lamp's radiance).
         vec3 surfaceSpecular(vec3 l) { return hairLight(l) + sheenLight(l) + eyeLight(l) + skinLight(l) + metalLight(l); }
+        // What a lamp adds beside the game's glint. The hair's lobes, the cloth's sheen and the glint on hair are sized against the albedo as the
+        // sun's encoded sum takes it. Linear lighting's lamps light the decoded one, a tenth of it on dark hair, and beside that they laid a grey
+        // film over the hair's own colour (#3624): so what they add there is the decoded sum less the decoded diffuse, as one lamp's encoded light
+        // would show them. radiance has the response's N.L already (LampShaders.lampLight): the sum has it too, so it is taken back.
+        vec3 surfaceLampSpecular(vec3 l, vec3 glint)
+        {
+            vec3 lobes = vec3(0.0), kept = vec3(0.0);
+            if (surfaceOn) { lobes = hairLight(l) + sheenLight(l); kept = eyeLight(l) + skinLight(l) + metalLight(l) - surfaceSkin() * glint; }
+            if (lampModel.y <= 0.5) return lobes + kept;
+            vec3 taken = glint * hairShare * (1.0 - surfaceSkin());
+            lobes += taken;
+            if (max(lobes.r, max(lobes.g, lobes.b)) > 0.0)
+            {
+                float nl = max(abs(dot(surfaceNormal, l)), 1e-3);
+                vec3 diffuse = surfaceAlbedo * nl;
+                lobes = ATMO_PI * (lightDecode(diffuse + lobes / ATMO_PI) - lightDecode(diffuse));
+                if (lampModel.z > 0.0) lobes *= pow(nl, 1.0 - lampModel.z);
+            }
+            return lobes - taken + kept;
+        }
 
         // What the sky adds besides the game's ambient: its sheen along the hair, the edge of skin and cloth, its reflection on the eye.
         vec3 surfaceAmbient(vec3 sky)
@@ -249,6 +286,7 @@ static class CharacterSurface
             if (skinFuzz > 0.0) added += skinFuzz * mix(vec3(1.0), skinAlbedo, 0.35) * sky * (edge * edge * edge) * 0.9;
             // (No reflection of the sky on the eye here: the game's own, at the eye's gloss, is already its cornea's. Added again the eyes took 4.5 times the
             // reflection a traced cornea has, and stayed bright in the shade.)
+            #ifndef CHAR_WORLD_ONLY
             if (metalShare > 0.0 && view.fogDistance < 0.0)   // the studio has no reflection of its own: the sky in the mirror direction, blurred by the gloss
             {
                 vec3 r = reflect(-surfaceView, surfaceNormal);
@@ -259,6 +297,7 @@ static class CharacterSurface
                 vec3 mirror = mix(vec3(0.16, 0.12, 0.09), vec3(1.15, 1.25, 1.4), horizon * horizon);
                 added += metalShare * metalTint * mix(sky, mirror * open, metalGloss) * 1.1;
             }
+            #endif
             return added;
         }
 

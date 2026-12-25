@@ -55,6 +55,11 @@ public sealed class HouseLeases
     readonly Dictionary<string, Lease> _leases = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Scratch buffer reused by <see cref="Step(World, PopulationData)"/> so iterating while mutating allocates nothing.
+    /// </summary>
+    readonly List<KeyValuePair<string, Lease>> _stepScratch = [];
+
+    /// <summary>
     /// One lease: the house's name, the landlord and the tenant (index and id), the rent per day, the game hour the next rent is due, whether the
     /// tenant was told it is overdue, the game hour the landlord's notice runs out (below 0: none), and whether the house is a site (a level town
     /// house is not, and may be unknown while its town is not loaded).
@@ -147,7 +152,15 @@ public sealed class HouseLeases
     {
         if (_leases.Count == 0) return;
 
-        foreach (var (building, lease) in _leases.ToList()) Step(world, data, building, lease);
+        _stepScratch.Clear();
+        _stepScratch.AddRange(_leases);
+        for (int i = 0; i < _stepScratch.Count; i++)
+        {
+            var entry = _stepScratch[i];
+            Step(world, data, entry.Key, entry.Value);
+        }
+
+        _stepScratch.Clear();
     }
 
     /// <summary>
@@ -193,6 +206,13 @@ public sealed class HouseLeases
         {
             tenant.Money -= lease.Rent;
             landlord.Money += lease.Rent;
+
+            FactionMessages.RentPaid(world, tenant, landlord, lease.Rent);
+            world.Players.Upkeep.Ledger.Transfer(world, tenant.Index, landlord.Index, lease.Name, lease.Rent, PropertyTransactionKind.Rent);
+
+            if (lease.Rent > 0)
+                world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                    Trading.EconomySource.HouseLease, lease.Rent, tenant.Index, landlord.Index));
             _leases[building] = lease with { Due = lease.Due + PeriodHours, Warned = false };
             return;
         }
@@ -244,6 +264,10 @@ public sealed class HouseLeases
         long refund = Math.Min((long)(lease.Rent * unused), Math.Max(0, landlord.Money));
         landlord.Money -= refund;
         tenant.Money += refund;
+        world.Players.Upkeep.Ledger.Transfer(world, landlord.Index, tenant.Index, lease.Name, refund, PropertyTransactionKind.Refund);
+        if (refund > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                Trading.EconomySource.HouseLease, refund, landlord.Index, tenant.Index));
     }
 
     /// <summary>
@@ -272,6 +296,27 @@ public sealed class HouseLeases
     {
         if (building is null || !_leases.TryGetValue(building, out var lease) || viewer != lease.Landlord && viewer != lease.Tenant) return null;
 
+        return MakeView(world, building, lease);
+    }
+
+    /// <summary>
+    /// Collects views for every active lease where <paramref name="faction"/> is the landlord or the tenant.
+    /// </summary>
+    internal void CollectViewsOf(World world, int faction, List<HouseLeaseView> into)
+    {
+        if (faction < 0 || _leases.Count == 0) return;
+
+        foreach (var (building, lease) in _leases)
+        {
+            if (lease.Landlord == faction || lease.Tenant == faction) into.Add(MakeView(world, building, lease));
+        }
+    }
+
+    /// <summary>
+    /// Builds the wire-visible view of <paramref name="building"/>'s <paramref name="lease"/>.
+    /// </summary>
+    static HouseLeaseView MakeView(World world, string building, Lease lease)
+    {
         double endsIn = lease.EndsAt >= 0 ? Math.Max(0, lease.EndsAt - world.GameHours) : -1;
         return new HouseLeaseView(building, lease.Name, lease.Landlord, lease.Tenant, lease.Rent, lease.Due - world.GameHours, endsIn,
             world.ReclaimNoticeHours);

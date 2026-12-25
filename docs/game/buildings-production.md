@@ -330,7 +330,8 @@ shows the first failing message in this order (**Verified** unless marked):
   building it may be built in (ghost `+0x8b`): `FUN_1404dba40` clears the town, so furniture goes into a bought town house.
   Meitou (`PlacementRules.TownBlock`): the level's towns and the outposts made in play (an outpost of another faction counts
   as type 1, the template's); its containing-town lookup reads every town, the original's only those its zone grid lists in
-  the 3 x 3 zones round the ghost.
+  the 3 x 3 zones round the ghost. In multiplayer, when the ghost lies strictly inside the player's own nearer outpost's
+  radius, another player faction's wider outpost does not override it via the containing-town check (level towns still block).
 - **Building in a building** (**Verified** by decompile, `FUN_1404d69c0`): every footprint node must stand in the same
   building, and that building's owner (Building slot `+0x58`; none means the FACTION `nofac`, "No Faction") is a player
   faction (`+0x250`), or the ghost is not `creates player town` and the building is destroyed (slot `+0x330`, `+0x1a1`,
@@ -385,10 +386,12 @@ shows the first failing message in this order (**Verified** unless marked):
   in the original's saved Wind Generator II `1099-zone28.30-INGAME`). NO_TOWN contributes to no outpost radius or
   power frame.
   Meitou: `ConstructionSystem` keeps any proposed player town (allowing bases to extend without requiring a save
-  and reload of a fresh zone); only a placement with no proposed town compares all registered towns and non-nest
-  `PopulationData.Sites` by distance within their radii. Level towns keep `Town = 0`, `ForeignTown = null`,
-  `InNoTown = false`, using the existing nearest-town power fallback. Only no containing town records `Hand.NoTown`
-  with `InNoTown`; furniture inherits its placed parent's town state.
+  and reload of a fresh zone); only a placement with no proposed town compares the placing faction's own outposts
+  and non-nest `PopulationData.Sites` by distance within their radii (never joining another human faction's outpost).
+  Level towns keep `Town = 0`, `ForeignTown = null`, `InNoTown = false`, using the existing nearest-town power
+  fallback. Only no containing town records `Hand.NoTown` with `InNoTown`; furniture inherits its placed parent's
+  town state. On refit (`TownRefit`), explicit town members (sold plots included) and same-owner dangling-handle
+  sites count toward the outpost; another faction's townless site never expands it.
   Meitou saves (CAMERA `meitou seed`) from before the #1522 fix carry NO_TOWN for buildings placed beyond their outpost's radius of the time,
   so those walls and gates were in no gate set or radius and raids aimed inside them (#1589). Loading a Meitou save gives each player
   NO_TOWN building the town its placement proposes today (the existing-outpost steps above; a wall also the nearest town within 16000 when
@@ -415,7 +418,7 @@ shows the first failing message in this order (**Verified** unless marked):
 
   **Research** (**Observed**, `FUN_14029be00` / `FUN_14029b8d0`; faction accessor `FUN_140594640` verified from executable bytes): bench level and operated progress require a player-owned bench, not a resolved town. Meitou likewise permits completed player benches in NPC houses and with missing town handles. No unresolved-town flag is needed.
 
-  **Power** (**Verified**, `FUN_14092d850`): the power manager advances frames from the registered town list; `NO_TOWN` is not a frame. **Observed** (`FUN_140299370`, `FUN_140296940`): the sound-emitter power query answers powered when the machine's resolved power town is null. **Observed** (`FUN_140296940`, `FUN_1409f9180`, `FUN_140927f10`, `FUN_1402973f0`, `FUN_14092da80`, `FUN_140296e00`): the machine's power town is its building's town handle when that is a town; otherwise the NEAREST non-nest town by horizontal distance, whatever its owner and with no distance cap (so a machine of a bought NPC-town house uses that town's frame). Only with no town at all is it never registered: its stored power stays 0 and a machine that draws power has satisfaction 0 (one that draws nothing counts as 1). Meitou: a machine whose building has no town number resolves to the nearest player town or placed non-nest town of the level data (`PopulationData.Sites`, nest types excluded here; a tie goes to a player town) and shares that town's grid (`ProductionSystem.PowerTown`), a site the level editor placed as a level town's ([Town Owned](level-editor.md)) that town's; an NPC town gets a frame of its own among Meitou's grids, holding the machines that resolve to it (Meitou builds machines for player buildings only) plus the generation of the generators placed in that town's level data (`ProductionSystem.NpcGeneration`, [NPC generator state](#npc-generator-state): saved switch and construction health, unlimited NPC fuel output, wind scaled by its rotor), so a machine there with no running generator gets no power. **Observed** (`FUN_14092d850`, `vfunc 0x270` is the nest test): the original runs a frame for every non-nest town, NPC towns included, with the output of every generator registered to it (`FUN_1402973f0` registers by the building's town, whatever its owner); **Verified** (base data, scratch probe): 170 generator placements, all `power on`, all with a town handle, 123 wind generators and 47 fuel generators with an empty tank (`consumption amount-0` 0), no batteries, no rain collectors; 72 of 261 towns have a generator, 53 a wind generator. **Observed** (decompile): every object an interior or exterior layout places is a building of its own and joins its power town as any other: completion (slot 72 `FUN_140562340`) calls slot 99 (`FUN_1402973f0`, the only writer of the power-on byte +0x3b5), `Building::createPhysical` (`FUN_1405609e0`) completes a building whose target +0x188 is at most 0.01, save import completes a non-player one ([save import](#construction-tick)), and the power town climbs to the root object, so a house's furniture draws on the house's town. **Verified** (Kenshi harness, an unmodded save at day 9 19:04): Waystation's bar (an L-House) Ceiling Lamp, a layout object, reads Efficiency 68%, a share of a short frame (unregistered it would read 0%). Meitou: `TownBuilding.LayoutBuildings` lists them and `NpcDraws` counts each consumer among them (an interior's light all day, slot 164); a house's bed and seat spots (`<house>@bed<k>`, `@seat<i>`) read their record from the fixtures. A level building no town takes keeps no handle ([town membership](../formats/zones.md#town-membership)), so it draws on the nearest non-nest town's frame, a player town's included (`TownBuildings.Townless`, `ProductionSystem.TownlessGrid`; base data: 13 such placements draw power, 7 with a functionality: Spotlights and mounted turrets); each such pseudo consumer takes its place in the frame's order and, with `gets battery` (+0x3b4, which the UseableStuff constructor `FUN_1402a0900` sets to 1 and only a saved zone's or the player's building loads from its state, a missing key false), its share of the batteries when left short (**Observed** decompile; Meitou `ProductionSystem.Share`, a layout object keeping the constructor's 1); a panel reads the grant the last tick gave it, a house's bed or seat spot that of a layout object of its draw on the frame; base data: 3536 such consumers drawing 8068 in 141 towns, against 3042 for the level buildings themselves (scratch probe). **Observed** (round-4 parity, `FUN_1402a1750`, `FUN_14092cd60`): a level building registers through its saved state, so an NPC town's turrets, searchlights, spotlights, wells, mines and refineries (base data: draws 3 to 40 against a Wind Generator II's 100) are consumers of the same water-filling frame. Meitou: `ProductionSystem.NpcDraws` adds one pseudo consumer per standing level building of that town whose functionality has a negative `power output` (a light only outside daytime; houses and stalls have no functionality and are left out), so the player's machine gets what the NPC loads leave (wind 100, three turrets at 5 and a mine at 40: a machine drawing 50 gets 45); generator state follows the rules below. No town in the world gives satisfaction 0 for a power-drawing machine.
+  **Power** (**Verified**, `FUN_14092d850`): the power manager advances frames from the registered town list; `NO_TOWN` is not a frame. **Observed** (`FUN_140299370`, `FUN_140296940`): the sound-emitter power query answers powered when the machine's resolved power town is null. **Observed** (`FUN_140296940`, `FUN_1409f9180`, `FUN_140927f10`, `FUN_1402973f0`, `FUN_14092da80`, `FUN_140296e00`): the machine's power town is its building's town handle when that is a town; otherwise the NEAREST non-nest town by horizontal distance, whatever its owner and with no distance cap (so a machine of a bought NPC-town house uses that town's frame). Only with no town at all is it never registered: its stored power stays 0 and a machine that draws power has satisfaction 0 (one that draws nothing counts as 1). Meitou: a machine whose building has no town number resolves to the nearest player town or placed non-nest town of the level data (`PopulationData.Sites`, nest types excluded here; a tie goes to a player town) and shares that town's grid (`ProductionSystem.PowerTown`), a site the level editor placed as a level town's ([Town Owned](level-editor.md)) that town's; an NPC town gets a frame of its own among Meitou's grids, holding the machines that resolve to it (Meitou builds machines for player buildings, and for the generators, batteries and goods-less consumers the level editor placed as the town's, `ProductionSystem.GetsMachine`) plus the generation of the generators placed in that town's level data (`ProductionSystem.NpcGeneration`, [NPC generator state](#npc-generator-state): saved switch and construction health, unlimited NPC fuel output, wind scaled by its rotor), so a machine there with no running generator gets no power. **Observed** (`FUN_14092d850`, `vfunc 0x270` is the nest test): the original runs a frame for every non-nest town, NPC towns included, with the output of every generator registered to it (`FUN_1402973f0` registers by the building's town, whatever its owner); **Verified** (base data, scratch probe): 170 generator placements, all `power on`, all with a town handle, 123 wind generators and 47 fuel generators with an empty tank (`consumption amount-0` 0), no batteries, no rain collectors; 72 of 261 towns have a generator, 53 a wind generator. **Observed** (decompile): every object an interior or exterior layout places is a building of its own and joins its power town as any other: completion (slot 72 `FUN_140562340`) calls slot 99 (`FUN_1402973f0`, the only writer of the power-on byte +0x3b5), `Building::createPhysical` (`FUN_1405609e0`) completes a building whose target +0x188 is at most 0.01, save import completes a non-player one ([save import](#construction-tick)), and the power town climbs to the root object, so a house's furniture draws on the house's town. **Verified** (Kenshi harness, an unmodded save at day 9 19:04): Waystation's bar (an L-House) Ceiling Lamp, a layout object, reads Efficiency 68%, a share of a short frame (unregistered it would read 0%). Meitou: `TownBuilding.LayoutBuildings` lists them and `NpcDraws` counts each consumer among them (an interior's light all day, slot 164); a house's bed and seat spots (`<house>@bed<k>`, `@seat<i>`) read their record from the fixtures. A level building no town takes keeps no handle ([town membership](../formats/zones.md#town-membership)), so it draws on the nearest non-nest town's frame, a player town's included (`TownBuildings.Townless`, `ProductionSystem.TownlessGrid`; base data: 13 such placements draw power, 7 with a functionality: Spotlights and mounted turrets); each such pseudo consumer takes its place in the frame's order and, with `gets battery` (+0x3b4, which the UseableStuff constructor `FUN_1402a0900` sets to 1 and only a saved zone's or the player's building loads from its state, a missing key false), its share of the batteries when left short (**Observed** decompile; Meitou `ProductionSystem.Share`, a layout object keeping the constructor's 1); a panel reads the grant the last tick gave it, a house's bed or seat spot that of a layout object of its draw on the frame; base data: 3536 such consumers drawing 8068 in 141 towns, against 3042 for the level buildings themselves (scratch probe). **Observed** (round-4 parity, `FUN_1402a1750`, `FUN_14092cd60`): a level building registers through its saved state, so an NPC town's turrets, searchlights, spotlights, wells, mines and refineries (base data: draws 3 to 40 against a Wind Generator II's 100) are consumers of the same water-filling frame. Meitou: `ProductionSystem.NpcDraws` adds one pseudo consumer per standing level building of that town whose functionality has a negative `power output` (a light only outside daytime; houses and stalls have no functionality and are left out), so the player's machine gets what the NPC loads leave (wind 100, three turrets at 5 and a mine at 40: a machine drawing 50 gets 45); generator state follows the rules below. No town in the world gives satisfaction 0 for a power-drawing machine.
 - **Centre, radius and placement-time merge** (**Verified**, `Town::reassessTownPosition` `FUN_1405488f0`, read from the disassembly of the Steam and the GOG 1.0.68 `kenshi_*x64.exe`: the instructions are identical
   and the constants agree; the Ghidra text is wrong at the division, so build nothing from it; via `TownList::reassessTownPositions` `FUN_14054d080`; called on placement commit `FUN_1404d72a0`, dismantle `FUN_1402a2860` /
   `FUN_14054fea0` and town merge `FUN_140931840`). Only for a town of the player faction. The buildings of a town are those whose root object's town handle resolves to it, else the NEAREST non-nest town by
@@ -429,7 +432,7 @@ shows the first failing message in this order (**Verified** unless marked):
   with two or more entrances (nearest to the old centre; Meitou uses the site position), the ray down onto a wall piece that moves the centre to that wall (**Observed**, rare), and
   the zone set the finder searches. Meitou: `TownRefit` (`ConstructionSystem.ReassessTown`, `TownLookup`, `WalkableSpots.Closest`; the walkability is 2D, ring search with 8-unit spacing). Loading does not reassess at all
   (the saved centre and radius stay as saved; **Verified**: `loadGame` only normalises overlaps, `FUN_14092ae80`). **Verified** (`FUN_14054d080`, `FUN_140931840`, `FUN_140927060`, `FUN_14092b3c0`): the touched town
-  is refitted, then every other player-faction town (an empty one is removed), then the first overlapping player-faction town in list order is merged, using `distance² < (radiusA + radiusB)²`; there is no early exit
+  is refitted, then every other player-faction town (an empty one is removed; Meitou: with several human factions, only the touched town's or building's owner's), then the first overlapping player-faction town in list order is merged, using `distance² < (radiusA + radiusB)²`; there is no early exit
   when the touched town has no centre building (Meitou: the merge scan is skipped only when the touched town was removed). A building whose town is not a player
   outpost (a level town) still triggers the other-town refit. The larger-radius town survives (ties keep the reassessed town), the other town's buildings move to it, and the other town is removed. The survivor is reassessed again, allowing chained merges. Not modelled:
   the other-town refit covers only towns with a loaded zone in the original, and a batch placement scans for merges once, for the last building's town (Meitou `ConstructionSystem.PlaceAll` does the same); a placed town of the player's faction is refitted too, which Meitou leaves out ([player-faction towns](factions-squads-towns.md#player-faction-towns)).
@@ -455,7 +458,7 @@ shows the first failing message in this order (**Verified** unless marked):
   deg (`DAT_141685340`), for a ghost with at least one footprint group (ghost `+0x38` is the count of its `lektor<PreviewBuilding::Footprint>`
   at `+0x30`, constructor `FUN_1404debc0`): **Verified**, decompile; that the two vectors are the object's up and the face normal is
   **Observed** (the decompile drops their loads). A hit without an object (the terrain) fails on normal.y < 0.2. Meitou: `PlacementCheck.LeansOffObject`, on furniture only.
-  The slope block is wrapped in a call to vtable slot 3, which returns false for `PreviewBuilding`, `_Wall`, `_Resource` and `_Ceiling` (`FUN_14042de80`; only `_Snapping` overrides it with `FUN_1404fe140`, which returns 1, so a snapping ghost, every turret included, is never tilted to the ground nor failed by a slope: **Verified**, decompile), so it runs for an indoor ghost too (**Verified**, `vtables.txt`): one ray from 10 above the origin straight down against the viewed floors' collision, its hit normal (up if none) against `max slope`; the indoor ghost's forced `match slope` makes an over-steep floor (a stair) fail it (NotLevel). Meitou: `FloorSurfaces.NormalBelow` (a ray 10 above the origin straight down on the floors up to the viewed one, the nearest triangle's upward normal) in `GhostFloor.Normal`, and `PlacementCheck` fails NotLevel when its angle from vertical exceeds `max slope` (> 0).
+  The slope block is wrapped in a call to vtable slot 3, which returns false for `PreviewBuilding`, `_Wall`, `_Resource` and `_Ceiling` (`FUN_14042de80`; only `_Snapping` overrides it with `FUN_1404fe140`, which returns 1, so a snapping ghost, every turret included, is never tilted to the ground nor failed by a slope: **Verified**, decompile), so it runs for an indoor ghost too (**Verified**, `vtables.txt`): one ray from 10 above the origin straight down against the viewed floors' collision, its hit normal (up if none) against `max slope`; the indoor ghost's forced `match slope` makes an over-steep floor (a stair) fail it (NotLevel). Meitou: `FloorSurfaces.NormalBelow` (a ray 10 above the origin straight down on the floors up to the viewed one, the nearest upward-facing triangle's normal) in `GhostFloor.Normal`, and `PlacementCheck` fails NotLevel when its angle from vertical exceeds `max slope` (> 0).
 - **Vertical margins** (**Verified**, `FUN_1404d9c00`, `FUN_1404d21e0`, `FUN_1404d23c0`, `FUN_1404d9530`, `FUN_1404d2080`, `FUN_1404d1680`
   and the frame update `FUN_1404dba40`; Meitou: `PlacementCheck.Margins`, `Settle`):
   - **Groups and nodes.** One group per BUILDING_PART with `affects footprint` (`FUN_1407e5f80`); its `above ground` bool picks
@@ -621,11 +624,24 @@ and pick-up `FUN_1404d4240`, `FUN_1404d5130`, `FUN_1404e1f70`, `FUN_1404e27e0`);
   queued ghosts' footprints, each within its height span (engine stand-in for the physics shapes; indoors the level building the ghost stands in is
   not told apart, so level buildings are not tested there). A node whose record has no part with a mesh has no marker.
 
+### Snap sockets
+
+Meitou only (the original joins only `links together` walls and `snaps to` pieces): a building whose record lists snap sockets joins the edges of
+others that take them, in build mode and under the gizmo's ground handle (`SocketSnap`, [modding](../modding.md#snap-sockets)). Distances and
+tolerances are engine choices. A ghost joined this way is judged for level ground by its own lean and its margins at the joint's height, with no
+settling step.
+
+It runs once a frame while the held building has sockets, and not at all for any other. Measured on a Core i3-1115G4 in an outpost of 17 sites:
+0.035 ms a frame with nothing in reach, 0.19 ms while joined; 0.38 ms with nothing in reach among 1,989 sites.
+
 ### Town range ring
 
-Meitou only (the original draws no town range): while build mode holds a building, each player outpost's radius
-([centre and radius](#placement), "Centre, radius and placement-time merge") is drawn as a red band 10 units wide inside the
-radius, on the terrain, fainter where the scene hides it (`TownRangeRing`, rebuilt when the outposts change).
+Meitou only (the original draws no town range): when `Show town limits` is on (default, Interface settings and Meitou UI build mode),
+each player outpost in build mode and the town shown by the hovered bottom-right town panel draw their radius
+([centre and radius](#placement), "Centre, radius and placement-time merge") as a white circle on the ground with a 6-unit inward-fading
+ground strip and a 20-unit tall vertical white gradient wall fading to transparent at the top. When `Show town limits` is off, build mode
+keeps the red band (10 units wide inside the radius) while holding a building. Both are drawn fainter where the scene hides them
+(`TownRangeRing`, rebuilt when the shown towns change).
 
 ### Upgrades
 
@@ -661,8 +677,9 @@ dispatch to slots 75 / 76 through `FUN_140313d50` / `FUN_140313d90`).
   (engine reading of the re-applied state), complete and paused cleared, progress capped at 50 / 80; a downgrade whose
   delivered materials cover the lower record finishes at once. An upgrade then pulls what is still owed from its own stock
   (`PullOwn`: the machine's storage, then input and output stock). A machine gets a new one for the new record that keeps the
-  stock of the same items, storage items that fit, a farm's growth by plant index, a bench's queue and the power switches; the
-  rest drops at the building (engine; `ProductionSystem.Rebuild`). An unfinished site's machine is saved and read. A wall
+  stock of the same items, storage items that fit, a farm's crop, a bench's queue and the power switches. The rest drops at the
+  building (engine, `ProductionSystem.Rebuild`). While the crop grows, new plants start as seedlings. Once ripe, extra slots count as
+  harvested until replanting (`TransferCrop`, #3367). An unfinished site's machine is saved and read. A wall
   (`ConstructionSystem.Upgrade`, `BuildingUpgrades.UnlockedUpgradeOf`) swaps its attached pieces first, then itself; an
   `UpgradeSite` naming a piece acts on its wall (the panel's binding). The doors stay registered while it is built (`BuildSite.Upgrading`, not
   saved: a reloaded unfinished upgrade gets its doors when finished) and keep their state by door index; the building
@@ -773,8 +790,11 @@ research-unlocked base buildings leave it empty (walls and gates II-IV, indoor f
 Generator II, Oil Silo, Rain Collector, Storm_House_07); Meitou shows its own translated text for those, and a mod that sets their `Description`
 replaces it (`BuildingDescriptions`). Meitou ends the box with a blank line and the mods line when mods define or change the record
 (`BuildingDescriptions.WithMods`, the item tooltip's last row, [ui-screens.md](ui-screens.md#tooltips)). Interface > Show mod information hides that line.
-Opening the menu pauses the game (a normal pause, the speed buttons resume) and closes the inventory windows
-(**Observed**, in-game).
+Opening the menu pauses the game (a normal pause, the speed buttons resume), hides `MainBarGUI` (`FUN_1406e1f60`) and closes all open gameplay
+windows via `ForgottenGUI::closeAllWindows` (`FUN_1406e64f0`: inventory, stats, tutorials, overview and prospecting; **Verified**, 1.0.68 decompile).
+While build mode is open, window hotkeys (`I`, `C`, `M`, `T`, `Y`, `F1`) still dispatch through `MainBarGUI::pressedKey` (`FUN_1407262b0`) and
+`MainBarGUI::update` (`FUN_140728d50`), opening those windows on MyGUI layer `Window` above `BuildModeWindow` (`Middle`), and Escape
+(`FUN_14082b010`) runs close-all (`FUN_140917120`) before cancelling build mode (`FUN_1404d4320`, **Verified**).
 
 ## Classes and functions
 
@@ -884,7 +904,7 @@ sound on that clip ([audio](../audio.md#characters-footsteps-combat-voices) "Mac
 farming clip exists: cactus, cotton, potato, rice and veg farms use `stonemine` (the mining swing, with the Hoe); `farming
 wheat` and `farming hemp` have none (Meitou falls back to `stonemine`). Whether
 the original plays it while the crop grows is moot (**Observed**): row 87 needs state 73 `machineHasFreeOperatorSlot`, whose evaluator `FUN_140598de0` is **Verified** false while the machine's
-status `+0x468` is 3 (a growing farm; a bench with an empty queue too), so the planner finds no way to operate a growing farm. **Observed** (plain game, a long save's base with a growing Cotton Farm XL): a character whose jobs list that farm ahead of a mine sits around for two minutes and never works the farm. Meitou: a growing farm is work only while an input is empty (status 0, state 62), so a farmer fills it and goes on to his next job (#913).
+status `+0x468` is 3 (a growing farm; a bench with an empty queue too), so the planner finds no way to operate a growing farm. **Observed** (plain game, a long save's base with a growing Cotton Farm XL): a character whose jobs list that farm ahead of a mine sits around for two minutes and never works the farm. Meitou: a growing farm is work only while an input is empty (status 0, state 62), so a farmer fills it and goes on to his next job (#913); a bench with an empty queue, or the player's research bench with no research, ends its operator's work and keeps an operate order waiting, once the finished items are taken (`NoOperatorNeeded`, #3292).
 
 | function | examples (production mult) |
 |---|---|
@@ -910,12 +930,46 @@ Status `+0x468` of a `ProductionBuilding` (production, furnace, generator, wind,
 - **Planner states** (evaluators **Verified**, hand type 0 = building): 62 `FUN_1405974e0` = slot 149. 63 `FUN_1405a2ba0` = slot 175 (`+0x578`): production family `FUN_140296fb0` (output object `+0x448` and status 1), `StorageBuilding` false; the farm
   `FUN_1400deed0` also needs float `+0x51c` below `+0x54c`, the bench `FUN_1402b5320` a list test. 64 `FUN_1405a2e60` = 62 or 63 for a building hand (any other hand: 63 only). 65 `FUN_1405a2f00` = the 64 test over a hand list at `FUN_1407956a0(AI+0x2f8)+0x58`.
   105 slot 176 = output section empty; 106 slot 174 = an input at capacity. Rows asking 64 / 65: 91 (A !64), 90 (A !65, effect !64), 89 (B !65), all `Task_Blank` with no `AI_TASK` enum in the base data (`gamedata_base.txt`, **Observed**): no data starts that chain.
-- **Operator plan** (**Observed**, TaskData table, providers by list A): row 87 needs !63 and !62. As a job's root it is skipped while they are unmet ([perma-jobs](ai-tasks.md#perma-jobs)). Reached as a provider (Worker 189 / 190 need 123, which 87 achieves), the search expands
+- **Operator plan** (**Observed**, TaskData table, providers by list A): row 87 needs !63 and !62. For an order, a job and a provider (Worker 189 / 190 need 123, which 87 achieves) alike, the search expands
   an unmet !63 into rows 92 Collecting resource (`Task_EmptyMachine`; A: 66, !63, !169) and 113 (A: !63, 105, !66, !89), which achieve it: the worker takes the output into its own inventory (B 82 room; 114 ditching makes it) before operating.
+- **Full with no storage** (**Verified**, decompile of row 92's desire `FUN_1405a6860`, its take `FUN_14033cd10`, 82 `FUN_14059bd80` and the plan step
+  `FUN_14050d970`): in a town 92's desire is 1.0 where the ditch finder has a building for the output; where it has none it is 0 at a production
+  machine, so the plan fails (a job passes on, an order waits with 63's line "The machine is full."; out of a town it is 1.0 and the take moves
+  nothing), but 0.1 at a crafting bench (class 6), whose take then hands over 1 unit nobody wants: the operator keeps the finished item in its
+  inventory and works on until the item no longer fits. A running 87 ends once its !63 fails, and its order leaves with it.
+  Meitou: `ProductionSystem.OutputStuck`, one test for jobs and orders, and the operating ends while the output stays full (#3292). Engine reading, as
+  for an emptied input: an operator that can clear the output (Auto haul, or a bench's take) keeps its order and works on, where the original's order
+  leaves each time the machine fills.
 - **Crafting** (`FUN_1402bcac0`, **Observed**): after a finished item is stored, status 1 when the output has become full (not when it could not be stored).
 
 Meitou: `Machine.Status` (hashed, not saved, a producer starts at 2), `HasEmptyInputs`, `OutputBlocked`, `Jammed`; `ProductionSystem.ClearBlocked` (its serial step) clears 1 / 0 for a producer that takes operators, an operator's or automatic machine's step sets them. The panel reads the word chain
-(`ProductionStatus`). Planner: `Holds` evaluates 62 / 63 / 64 for a `Targets.Machine` target, which no finder gives yet; 65, 105, 106, the farm and bench variants and the 87 to 92 plan are not modelled (the job system's `NoWork` / `NoRoom` is the engine reading of the blocked start; its power test is [state 93](ai-tasks.md), `ProductionSystem.Powered`, since an unworked machine's demand is 0 and its granted share reads 1).
+(`ProductionStatus`). Planner: `Holds` evaluates 62 / 63 / 64 for a `Targets.Machine` target, which no finder gives yet; 65, 105, 106, the farm and bench variants and the 87 to 92 plan are not modelled there (`NoWork` / `OutputStuck` are the engine reading of the blocked start; its power test is [state 93](ai-tasks.md), `ProductionSystem.Powered`, since an unworked machine's demand is 0 and its granted share reads 1).
+
+### Machines with no product
+
+A functionality without `produces` still makes a machine characters work by hand when its `max operators` is not 0: a mod's fire or bench to sit at
+(function 4, clip `sitting idle` or `sitting chair`, `hunger rate` below 1), a treadmill, a guard post (function 21). No base-game building is one
+(**Verified**, probe of the merged base data).
+- **Order** (**Verified**): 87 on a click and in the menu; slot 131 (`FUN_140546d90` for the production classes, the last case of `FUN_140299230`
+  for `UseableStuff`) reads the function and `max operators` alone ([ui-input](ui-input.md#building-picking-and-selection)).
+- **States of row 87** (**Verified**): 73 `FUN_140598de0` asks for a status other than 3 and a free operator place; 63 (`FUN_140296fb0`) is false
+  without an output object (`+0x448`), so the machine is never full; 62 reads the inputs as at any machine.
+- **Classes** (**Verified**, factory `FUN_14057cc70` and the vtables' slots 114, 131 and 150): functions 1, 4, 5, 23 and 26 are production
+  buildings, the others here (15, 19 to 22, 27 to 30) `UseableStuff` or a light.
+- **Work** (**Verified**): `Task_OperateMachine`'s start (`FUN_14035b430`) sets the operator's hunger rate from the functionality, its update
+  (`FUN_14035bc90`) plays the clip and gives the XP, and neither reads what the work step (slot 150) makes. A production building's (`operate`
+  `FUN_140298700`) returns at once with neither output nor inputs; with inputs alone the clamp (`FUN_14029a510`) leaves amount 0 unless the building
+  has a `power output`, whose operator draws the inputs (`FUN_14029a370`). A `UseableStuff`'s (`FUN_140297530`) does nothing but at a training
+  dummy.
+- **Panel** (**Verified**): a function 1 or 4 building's status stays at the constructor's 2, so its word (slot 114 `FUN_140300090`) is No workers
+  or Working. A `UseableStuff` such as a guard post reads Normal (`FUN_1402fe040`).
+- Meitou: `MachineData.IsProductless` makes it `Operable`; `ProductionSystem.WorkStep` counts its operator as at work, and `NoRoom` never blocks the
+  Operating machine job. With `max operators` below 0 on both records `tryOperate` (`FUN_1400f8030`, an unsigned compare) has no limit, where Meitou
+  takes one operator, as at any machine. A generator with fuel and operators burns it in the power step whether or not anyone operates it, where the
+  original's burns in its operators' step (engine choice: one place burns every generator's fuel; no base-game generator takes operators).
+- **In a town** (`MachineData.IsProductlessInTown`): a production building takes the click whoever owns it, a `UseableStuff` or light only without
+  an inventory, since slot 131 gives another faction's with one 26 (**Verified**). Neither that 26 nor the 87 on one with an inventory in a town of
+  the player's is modelled. The machine is made when the town registers, so a job on it finds its site after a load.
 
 ### Item furnace
 
@@ -1017,15 +1071,18 @@ building, 300 on a stool or a partition, 120 on a fence).
 
 - `StockBuildings` (run by `GameDatabase.Load` after `CopperDrills`) lists the complete, usable ones in the `enable buildings` of the research that
   unlocks the player's buildings of that size or use (Small House, Medium or Large Building Shells, Makeshift, Defensive or Strong Defensive Walls,
-  the storage, furniture, beds, cooking, brewing, lighting, imprisonment and corpse disposal research, Building Materials, Advanced Stone Mining,
-  Scrap Tent; never a start research, which a start with its own research list never finishes). Left out: records with no walkable way in (Moor
+  the storage, furniture, cooking, brewing, lighting, imprisonment and corpse disposal research, Building Materials, Advanced Stone Mining,
+  Scrap Tent; never a start research, which a start with its own research list never finishes). Left out: deprecated "old" buildings (Old Storm
+  House, Old Small Shack, Old House, Old Stool, Old Bed, the four `(old)` storage boxes, and the two old shop counters), the Saloon, and the Hive
+  Commune Hut with its three doorway plugs (retired `.STOCK` copies from earlier releases stay in the database unlisted so existing saves keep them),
+  records with no walkable way in (Moor
   houses, Tallhouse, Raised House, Double House, Outpost Prison and the Outpost s- buildings), machines whose data does not do what they look like
   (indoor farms that grow wheat, ore mines with no node, electric lights that draw no power, oil machines with no function), pieces that look usable
   but have no function, signs, landmarks, pieces of other buildings, and broken records.
 - A record whose own price is in line with the player's buildings of its kind is listed itself, so upgrade chains keep working (Defensive Wall and
   Gate IV to V, Stone Mine VI to VII, Basic Wall to Concrete Wall). One whose price is a placeholder, or whose name is a file name, gets a copy
-  instead, id `<town id>.STOCK`, with every field of the record, a new price and, where it referred to another copied building, that building's copy
-  (the Hive doorway plugs' `snaps to` the hut). A house's price is set against the player's houses by walkable floor area (Small Shack 5 Building
+  instead, id `<town id>.STOCK`, with every field of the record and its instances (snap nodes, use nodes, lights), a new price and, where it
+  referred to another copied building, that building's copy (the Hive doorway plugs' `snaps to` the hut). A house's price is set against the player's houses by walkable floor area (Small Shack 5 Building
   Material, Storm House 16, Longhouse 24, L-House 35, Snailhouse 40); furniture, cages and machines copy the price of the player's piece of the same
   use. Records are never changed, so towns and their sale prices stay as the game has them.
 - A building some research already lists, from a data file or a code mod's data phase, is left to that mod: nothing more lists it, nor anything of the
@@ -1063,7 +1120,9 @@ Function 10, `CraftingBuilding` (**Observed** unless noted).
   the same items do the sections start with the first record's items at their footprints; otherwise they start empty, each as large as the largest
   footprint of all drawn items (**Observed**, harness: the cooking stove's two are 5 x 5, Water's). Meitou: `CraftBench.PresetInputs`, `InputWidth`.
 - **Output full** (`FUN_1402bcac0`; **Observed**, harness, cooking stove making Dried Gristle Flaps, stackable 1): the finished item goes into `out`
-  (stacking minimum 1, mult 1) only while it holds less than 1; one item there sets status 1, "Output full", and the cook leaves until it is taken.
+  (stacking minimum 1, mult 1) only while it holds less than 1; one item there sets status 1, "Output full", nothing more is made until it is taken,
+  and the cook leaves: the running operate ends (its !63 fails). A job, or a new order, may then take the item itself through row 92 when it has
+  room for it ([Blocked output](#blocked-output), read in the code, not watched in the original).
   Meitou (`ProductionSystem.OutputFull`): full once the output holds an item and no stack of the craft's item with room, or the craft's store.
 - **Unused sections** (**Verified**, `FUN_1402bb470`): a section past the bound craft's inputs gets no item and is disabled (`InventorySection::setEnabled`,
   which refuses items) while it is empty; the window shows it as `-` ([Selected building](ui-screens.md#selected-building)). Meitou: `InputSlot.Idle`.
@@ -1077,13 +1136,13 @@ Function 10, `CraftingBuilding` (**Observed** unless noted).
     ingredient (any item of a section with none). `isProductionFull` (`FUN_1402b5320`, state 63) is the list non-empty, unless `out` is empty and every
     listed item lies in a section with no ingredient.
   - **Take** (row 92 at the bench, `FUN_14033cd10`): the first listed record the town wants (slot 5, [NPC town machines](#npc-town-machines)) up to that count, else 1 of
-    the last the character has room for, a unit at a time into its inventory. Row 92's desire (`FUN_1405a6860`) needs room for the first listed record.
+    the last the character has room for, a unit at a time into its inventory. Row 92's desire (`FUN_1405a6860`) needs room for the first listed record, its state 82 room for the item being made (slot `0x550`); with no storage for them the operator keeps them ([Blocked output](#blocked-output)).
   - **Source** (`FUN_14059d000`): a bench is a fill source of a listed record only while `out` holds an item (slot `0x558` `FUN_1402b5140`, the
     `out` section's units), so leftovers alone are no source; storage haulers (124) and machine fills then take them there.
   - **Carried leftovers** are no output of the bench (state 89 asks for the craft's item, slot `0x550` `FUN_1402b5610`), so the operator keeps them
     until the Ditch option or a full inventory (row 114) puts them away.
   Meitou: `InputSlot.Strays` (saved in their `in<k>` section), `ProductionSystem.Bind` / `SwapCrossed`, `RidOf`, `TakeRidOf` / `TakeWanted` (with
-  AutoHaul; while a drawn section has leftovers, or with the finished items), `BenchOffers` (`NearestSource`, `Offers`, the hauler's take), and the
+  AutoHaul; while a drawn section has leftovers, or with the finished items), `TakeToPack` (a full bench no storage serves), `BenchOffers` (`NearestSource`, `Offers`, the hauler's take), and the
   player can take them from the section. A section's same-record items count as one stack.
 - **Partial levels** (**Verified**, `FUN_1402bb470`, `FUN_1402b8440`): the bench keeps a map item -> level (+0x520). A recipe switch first stores every
   section's level under its item, then each section taking an ingredient gets `map[item]` (0 when absent), so a half-used ingredient comes back when
@@ -1371,6 +1430,8 @@ and `power capacity` (battery store, "in seconds" per fcs.def), plus research ([
   part, a new line "Operating wind speed is between {1,num=fix,p=2} mph and {2,num=fix,p=2} mph." (wind min, max x 0.22369362); `Power Output`, int(output),
   output / rated as the second layer, tooltip "Power is switched off." when off, else "Power output is at maximum." unless output <= rated − 1, then "Power output
   is running at reduced efficiency due to damage." when the share is above 0 (so also in light wind) or "Currently not enough wind to generate any power".
+  Meitou names the cause instead of always blaming damage (`BuildingSelection.WindOutputTip`): with wind but a share below 1, "Power output is
+  reduced by light wind." at full condition, "Power output is reduced by damage and light wind." when also damaged; the damage line only in full wind.
   Section 6 (stats): `Wind Speed` `{1,num=fix,p=1} mph` of the region's wind at the building, tooltip "The current wind speed". Meitou
   (`PlayerInterface`): the same for the player's built wind generators, `Wind` in the green layer and `Power Output` in the yellow one ([layers](ui-screens.md#selected-building)), the rows after
   the condition row (order **Verified**, below), the state words and tooltips per [ui-screens](ui-screens.md#selected-building) (slot 114).
@@ -1477,6 +1538,7 @@ construction damage scales the result rather than imposing a broken-flag cutoff.
 the ordinary production path can consume stocked inputs, scaled by generator load, without an ownership exemption.
 This does not make fuel a prerequisite for NPC grid output: exhausting that stock still leaves the NPC-output exemption.
 Meitou's NPC grid does not simulate those generators' inventory production or drain; its output needs no fuel state.
+A generator the level editor placed as a town's ([Town Owned](level-editor.md)) has a machine, which gives its output with an empty tank alike (`ProductionSystem.Output`).
 
 **Verified** (private decompile `FUN_1409ffad0`, `FUN_14036d7e0`, `FUN_14036b140`, `FUN_140552b70`,
 `FUN_1402a1750`): the loader context byte at `+0x10` is the zone's `newGameFirstTimeLoaded` flag. It is set
@@ -1537,8 +1599,9 @@ is lost once a part moves):
   25°/s, blades 180°/s wind 4 to 25 (its share), dynamo wind 5 to 25; refinery spinners 16, drills 100, generator spinner 100, looms 90.
 
 Meitou (`RotorSpec`, `RotatingParts.Advance`): the renderer turns the parts it draws by the game frame time and the scheduled
-wind; a level building's mult comes from its data as its sound emitter's efficiency does (generator output x 0.01, batteries and machines
-needing neither operators nor power their `output rate`, other machines 0; engine choice).
+wind; a town machine's mult is its machine's, as a player building's is (`BuildingSync.PlaceOf`); any other level building's comes from its
+data as its sound emitter's efficiency does (generator output x 0.01, batteries and machines needing neither operators nor power their
+`output rate`, other machines 0; engine choice).
 
 **Storage** (**Verified**, 603 buildings): 87 have `has inventory` (a grid section `backpack_content`, [section names](../formats/save.md#folder-and-state-mapping)); default 18 x 18, `itemtype limit` 4; `stackable bonus
 mult` 1 to 100000; `limit inventory` restricts the items. Loader note (`FUN_14057cc70`:192-202, 555-567, **Verified**): when the functionality record's int `flags` has bit 4 set the loader only prints the log line 'Warning: Nest building loaded <name>' and goes on, no state changes. Grid (**Observed**, the `StorageBuilding` constructor `FUN_1402a30d0`): a function 2 building whose `limit inventory`
@@ -1579,7 +1642,9 @@ stolen goods of any type a player could put in (**Verified**, decompile; `Machin
   refineries (campfires, stills, ovens, benches); no plain mine.
 - **Layout objects in Meitou** (`ProductionSystem.PieceWork`): when a town registers, each layout object that is a farm, a producer or a battery
   bank gets a town machine `townwork:<object id>` (the object's id is the house's key, "/", its place in the layout) of the house's owner, inside the
-  house; any other workstation gets one when a resident pretends at it. A layout's generators add to `NpcOutput` (switch and progress from their own
+  house; any other workstation gets one when a resident pretends at it, a player's order names it (Use, Loot,
+  [ui-input](ui-input.md#building-picking-and-selection)) or a player character's loaded job does (`TownMachineSite`, `JobMachines`).
+  A layout's generators add to `NpcOutput` (switch and progress from their own
   saved entry, else complete and on), its battery banks join the frame of the house's town (`TownBatteryGrid`), so the town's frame runs in the
   rotation (below, [power](#power)) and they charge from its surplus and drain on its shortfall. A ruin holds no layout objects
   ([ruins](#ruined-by-residents)): a house set destroyed after its town registered loses its objects' machines, their items destroyed with them
@@ -1610,6 +1675,9 @@ stolen goods of any type a player could put in (**Verified**, decompile; `Machin
 - **Task_EmptyMachine** (`FUN_14033cd10`, **Verified**): at the building, takes one record of what it lists (flag 0, row 92: the first the
   town wants, up to that count, the take below; flag 1, row 284: the first listed, up to 10) a unit at a time while the character has room
   (backpack included); a production building at status 1 goes to 2 after a take; the task then ends, failed when nothing moved.
+  It asks no owner, marks nothing as stolen and books no crime, whatever the machine holds and whoever made it (**Verified**, decompile: the unit
+  leaves by `FUN_14074ab30` and enters by the character's slot `0x168` `FUN_1405cb400`; `isStealing`, `FUN_140711740`, is called by the
+  inventory window alone), so an operator's take at another faction's machine is free where the same take from its window is a theft.
 - **State evaluators** (**Observed**, read from the decompile, meanings of the virtual calls inferred): 66 `FUN_140597530` the character carries the machine's output item (a building with no `StorageBuilding` cast: false; 68 has the same evaluator, **Verified** `FUN_140610250`); 67 `FUN_1405a45f0` it carries an item the machine (an input) or storage accepts;
   82 `FUN_14059bd80` inventory or worn backpack has room for the target's item (a machine: its output item); 105 `FUN_1405a2c40` machine output empty; 169 `FUN_1405975d0` input invalid
   (production type 6 flag). 89 `haveSomeResourcesFromThisMachineButWantThemGoneIfPossible` (`FUN_1405a2c90`, registered in `FUN_140610250`): for a target with a StorageBuilding cast
@@ -1620,15 +1688,17 @@ stolen goods of any type a player could put in (**Verified**, decompile; `Machin
   evaluates 89 on the machine target (`ProductionSystem.CarriesOutputOf` and a storage of `TownDutySystem.OutputStore`, the ditch's search for the output's stacks), so a worker of 189,
   NPC or player-faction, plans 113 and the ditch step 93 (`AiSystem.RunsDitchStep`, the Ditch errand) before operating again. A player's operate job is not planned: its
   operator hauls through `ProductionSystem.StartHaul` (with Auto haul), which takes carried output to a storage only after it took a full output or while the output stays
-  full (engine choice, #388), so the two are kept apart; on 152 and when a manual machine or bench is already full, a worker already carrying output that a storage or machine takes delivers what it carries before taking more from the machine (engine choice, #1812). Its job counts a full output as work only when the operator carries some of the output or has room for a unit (state 82, which the take 92 needs) and a storage takes it; else the job is skipped as the original skips a full machine, and the character goes down its list (#1484; with "Workers carry what no storage takes" room for a unit is enough, [hauling](#hauling)). Fetching an empty input likewise needs room for a unit of it (or carried output a storage takes, which `StartHaul` unloads first to make room); without either, `StartHaul` skips the fetch and `Supplied` / `AutoWork` skip the job instead of looping empty-handed (`HaulSource` requires room for the offered output alike).
+  full (engine choice, #388), so the two are kept apart; on 152 and when a manual machine or bench is already full, a worker already carrying output that a storage or machine takes delivers what it carries before taking more from the machine (engine choice, #1812). Its job counts a full output as work only when the operator carries some of the output or has room for a unit (state 82, which the take 92 needs) and a storage takes it; else the job is skipped as the original skips a full machine, and the character goes down its list (#1484; room for a unit is enough at a crafting bench, whose operator keeps the finished item, [Blocked output](#blocked-output), and at any other machine with "Workers carry what no storage takes", [hauling](#hauling)). Fetching an empty input likewise needs room for a unit of it (or carried output a storage takes, which `StartHaul` unloads first to make room); without either, `StartHaul` skips the fetch and `Supplied` / `AutoWork` skip the job instead of looping empty-handed (`HaulSource` requires room for the offered output alike).
 - **Made with the zone** (**Verified**, decompile: the building factory `FUN_14057cc70` switches on the functionality's `function`, 1 and 4 constructing through the ProductionBuilding
   constructor `FUN_1402a3750`, a farm through `FUN_1400e8420`): every building of a loaded zone is made as the class of its functionality, so every NPC mine, well, refinery and farm has its
   sections and progress from the start, loaded from its saved GAMESTATE_BUILDING and INVENTORY_STATE ([production](#production) save keys; **Observed** in two saves: NPC quarry mines with
   `production amount` > 0, [resources](#resources)).
 - **Meitou** (`ProductionSystem.TownWork` / `TownMachines`, `AiSystem.WorkAtMachine`): a town building's machine is a virtual complete site `townwork:<building key>` of the town's
   faction (like a rock or a training dummy: no registry site, not drawn or built). Every standing farm and producer (`MachineData.IsProducer`: mine, well, refinery, rain collector) of a town
-  gets it when the town registers (a ruin once it stands); any other building when the first worker arrives, the player selects it while the player's faction owns it (its window opens, [ui-input](ui-input.md#building-picking-and-selection)) or the player's first order names it (a turret's, [ui-input](ui-input.md#building-picking-and-selection)):
-  a research bench counts for the player's research alone, a crafting bench has no queue, a town's generators are the power frame's ([NPC generator state](#npc-generator-state)) and its storages are container fixtures.
+  gets it when the town registers (a ruin once it stands), as does a
+  [machine with no product](#machines-with-no-product) the player can use there; any other building when the first worker
+  arrives, the player selects it while the player's faction owns it (its window opens, [ui-input](ui-input.md#building-picking-and-selection)) or the player's first order names it (a turret's, [ui-input](ui-input.md#building-picking-and-selection)):
+  a research bench counts for the player's research alone, a crafting bench has no queue of the town's, a town's generators are the power frame's ([NPC generator state](#npc-generator-state)) and its storages are container fixtures.
   Its state is the original's: the production keys of the building's GAMESTATE_BUILDING and its items in the INVENTORY_STATE the building lists ([town machines](../formats/save.md)), read when the machine is made, so an
   original save's NPC mines keep their progress and output. A worker whose plan starts with
   87 operates it every tick (skill factor, operating XP: the player's operator lines), with 92 takes from its output into its inventory (the take below). A worker of 190 (221) operates it alike, whatever it holds. At a bench the work step makes
@@ -1652,7 +1722,8 @@ not the source and not of its record, each that the StorageBuilding cast (vfunc 
 once (the inventory-room test `FUN_14074afa0` on the entry before). One more when the item is food (`item function` 3) and the character carries
 none (slot `0x2f0`, `FUN_1405972d0`: functions 3 and 15). A crafting bench source (class 6) with nothing wanted gives 1 of the last record the
 character has room for (no Meitou finder yields a bench). Meitou `FillDemand.Count` (no distance bound; town data absent: every machine) serves
-the NPC fetch at a storage, an automatic machine's hauler's fetch (`ProductionSystem.FetchTownWants`, a storage or a producer's output) and a worker's 92 at a
+the NPC fetch at a storage, a "Hauling to" job's fetch for a machine, automatic or worked by hand (`ProductionSystem.FetchTownWants`, a storage or
+a producer's output; engine choice: for one worked by hand a storage gives only the record the trip is for, #1230), and a worker's 92 at a
 producer (its own or a fetch source: `TakeOutput`, once per task, `AiSystem.CollectDone`) alike, so an NPC mine's worker takes 5 of a full output
 when a storage of the town takes ore, and none when nothing in the town wants it (the output stays full). Meitou's player 92
 (an operator's take of its machine's output or a full bench's first finished item, `StartHaul`; a "Hauling to" job's take at its source,
@@ -1662,8 +1733,8 @@ farmer 5 crops (#2085; each pass moves one unit, `FUN_14074ab30` splitting it of
 carry full loads" (Advanced settings, `World.FullHaulLoads`, on; Faithful off) takes as many as the storage has room for instead, at least 5
 (`ProductionSystem.StorageLoad`, #2099). A
 fetch that takes nothing asks a
-replan (the failed flag `+0x26d`, handler `FUN_14050d080`); a walk that ended short also ignores the source for 20 s. The player's hauling fetch (`NearestSource`) walks the empty
-inputs in list order as the finder does, takes storages before producers and skips the machine's own record; a producer counts with any of the item in its output, the one the fetcher operates too. Power share: a town machine that draws power works at a share of 1 (its draw is the frame's pseudo consumer, `NpcDraws`); only a layout's battery bank is a member of the frame. A resident staying home at a workstation of its house (221) operates that layout object's machine as a worker of 190 does (`HomePretenders`, [town goals](ai-tasks.md#town-goals)).
+replan (the failed flag `+0x26d`, handler `FUN_14050d080`); a walk that ended short also ignores the source for 20 s. The player's hauling fetch (`NearestSource`) walks the
+finder's inputs in list order for a "Hauling to" job (an operator's only the empty ones), takes storages before producers and skips the machine's own record; a producer counts with any of the item in its output, the one the fetcher operates too. Power share: a town machine that draws power works at a share of 1 (its draw is the frame's pseudo consumer, `NpcDraws`); only a layout's battery bank is a member of the frame. A resident staying home at a workstation of its house (221) operates that layout object's machine as a worker of 190 does (`HomePretenders`, [town goals](ai-tasks.md#town-goals)).
   A town machine is no player machine for the hauling jobs (`ProductionSystem.Takes`).
   Town farms (#625) and unattended producers (#763: `Well II` / `Well III`, raw `max operators` 0, which `UnattendedStep` runs with no operator) start as a farm with no saved keys
   does ([farming](#farming)), so they grow and work whether a worker came; a worker of 87 at a farm harvests and clears it as a player's operator does (`HarvestStep`), its crop goes to the output, which row 92
@@ -1677,6 +1748,15 @@ inputs in list order as the finder does, takes storages before producers and ski
   (93 "Filling machine", 124 "Hauling to") puts carried items, main grid and backpack, into a machine or a storage
   (`FUN_140344510`) (**Verified**, decompile and vtables): a target with no StorageBuilding cast (virtual `0x2f8` null: a plain building with an inventory) takes the character's items and its backpack's into that inventory (`FUN_140340da0`); a StorageBuilding (production buildings among them) takes them through `FUN_140340f10` when its type `+0x440` is 4 (ITEM), else `FUN_140343780`; the task ends the first update that moves nothing. GOAP rows: [ai-tasks](ai-tasks.md); states 62 machineHasEmptyInputs, 63 isMachineOutputFull,
   66 haveSomeResourcesFrom, 67 haveSomeResourcesFor, 82 gotInventoryRoomForResources, 169 isMachineInputInvalid.
+- **What starts a put-away trip, what it puts away** (**Verified**, decompile; #3291): row 113 at a machine asks the ditch finder `FUN_1405a59a0`
+  (its stub `FUN_1405a70a0` passes the collect flag 1) for the nearest storage that takes one of these: a carried ITEM of `item function` 0 or 15 or
+  food but the first (`FUN_140749490`), unless an input of this machine or of the machine of one of the character's jobs takes it; what the machine
+  wants rid of (slot `0x548`: the item its output holds; at a bench `FUN_1402b5450`, the first finished item and the first leftover of each section
+  holding another record than its ingredient); or the machine's item while the character carries some (Character vfunc `0x300`, slot `0x550`: at a
+  bench its bound craft's item, the next queued one from the update after an item is finished). A carried Skeleton Repair Kit (`item function` 12)
+  therefore starts no trip while the bench makes another item. Once at a storage of type ITEM, row 93 (`FUN_140340f10`) moves every carried item of
+  each record in its `limit inventory` (one entry per record, constructor `FUN_1402a30d0`) while there is room, whoever made it: a trip with a
+  finished Motor to `Storage: Robotics`, whose list has the kit, puts the kit away too.
 - **Option** (**Verified**, string): "If they have nothing else to do, characters will automatically put any excess
   materials they are carrying into storage."
 - **Jobs** (**Verified**, [perma-jobs](ai-tasks.md#perma-jobs)): Shift with an order on a machine adds job 87 "Operating machine";
@@ -1689,8 +1769,8 @@ inputs in list order as the finder does, takes storages before producers and ski
   table), which the fetch 94 gives, and Task_FillMachine puts the carried items into its inputs; it works nothing and takes no output. Meitou:
   `ProductionSystem.FilledByHauler`, the fill as an automatic machine's (`AutoWork`, `StartHaul`), and such a hauler is no operator of the
   machine (`OperatesAt`). The first job in a
-  character's list that can run wins; operating is skipped while the machine's output is full or its inputs are empty (row 87's !63 and !62 unmet at the job's root,
-  [perma-jobs](ai-tasks.md#perma-jobs)), so a character moves down its list and returns when the machine can work again.
+  character's list that can run wins; operating is passed over while the machine's output is full or its inputs are empty and no plan clears or fills them
+  ([Blocked output](#blocked-output)), so a character moves down its list and returns when the machine can work again.
   **Observed** (the original 1.0.65 through the Kenshi harness, #2428's save: an Iron Resource at 5 of 5, the outpost's Storage: Ore at 100 of 100):
   three miners with room in their inventories stood Aimless at the rock for over an hour, the job picked and dropped each frame and row 92 moving
   nothing (its take count `FUN_140356db0` sums what the town's storages take, **Verified**), so a miner does not fill its own inventory from a full
@@ -1700,6 +1780,9 @@ inputs in list order as the finder does, takes storages before producers and ski
   moving nothing.
   Meitou's "Workers carry what no storage takes" (Advanced settings, `World.CarryUnstoredOutput`, on; Faithful off, the rule above) has a player's
   operator take such an output into its inventory and work on until no unit fits (`ProductionSystem.CarriesUnstored`, `NoRoom`, `TakeFullOutput`).
+  Not at another faction's machine whose goods the Loot window would mark as stolen (`TheftMark`: one in a house somebody lives in): there the
+  operator stands idle as in the game, since his take is no crime and the switch would empty the house for free (engine choice). A town's
+  outdoor mine marks nothing, so the switch holds there.
 - **Fuel generators**: automatic with `consumes` (Small Generator, Generator II: Fuel 10, rate 100), so 152 Auto-Haul, with Shift 152 plus 124
   (Generator class slot 131, [ui-input](ui-input.md#building-picking-and-selection)). Meitou: `MachineData.IsFuelGenerator` makes them `Operable`
   and `IsHauledAutomatic`; wind generators and batteries get no verb. A generator has no output, so 152's finder finds nothing there (**Verified**,
@@ -1720,8 +1803,10 @@ inputs in list order as the finder does, takes storages before producers and ski
   fewer than its max (`+0x8` above 0; else the input section's room test); a crafting bench `FUN_140298a80` the same, only while its vfunc `0x5d8`
   holds (KenshiLib name `hasCraftingQueued`, **Observed**). So refineries, generators and benches whose input takes the item are candidates as
   storages are, and a miner's output goes to the nearest of a storage and, say, a stone processor with room. Meitou: `ProductionSystem.StorageFor`
-  (`TakesOutput`), the operator's haul and the 152 finder; a machine target gets the carried output in its inputs (#1406); this finder, the player's 242 (`TakesDitched`), the forage pick (`CarrySystem.Storable`),
-  the NPC finders (`TownDutySystem.DitchStore`, `OutputStore`) and `FillDemand` take only function 2 stores (`TownDutySystem.Takes`, `MachineData.IsStorageBuilding`).
+  (`TakesOutput`), the operator's haul, the 152 finder and the player's 242 (`DitchStore`, `TakesDitched`, `DitchesInto`) take function 2 storages
+  and machines in the fill mask whose input has room (#1406, #3160); a machine target gets the carried items in its inputs; the forage pick
+  (`CarrySystem.Storable`), the NPC finders (`TownDutySystem.DitchStore`, `OutputStore`) and `FillDemand` take only function 2 stores
+  (`TownDutySystem.Takes`, `MachineData.IsStorageBuilding`).
   **Engine**: another human faction's storage marked for [public use](../simulation.md#public-use) is a candidate of the player's finders (the
   operator's output and fetch, 242 and its kept trip, a builder making room, a 124 job's machine source) only as the active job's `PermaJob.HaulReach`
   (or, when unset or outside a list job, the faction's Haul to storage) takes it (`PlayerRoster.StoreReachOf`).
@@ -1738,6 +1823,15 @@ inputs in list order as the finder does, takes storages before producers and ski
   gear (ARMOUR, WEAPON or CROSSBOW `itemtype limit`, no list: Armour Storage, weapon racks) takes the nearest loose item of its type, whatever section the loose item keeps (a spawned one has none, **Observed**), and carried
   ones (`MachineData.HaulsAnyOfType`, engine choice); never an item another faction owns (engine choice); then the player machines' outputs ([job lists](../simulation.md#job-lists)). The item taken is kept for the trip
   (`CharacterCold.HaulItem`): while it still lies there the job is not blocked, wherever the walk to it leads (`FetchesLoose`, engine choice).
+- **124 at a machine** (**Verified**, decompile and vtables): the job pass `FUN_14050e5b0` keeps a 124 job whatever the machine holds (its
+  desire, AI slot 19 `FUN_140641550`, is always 1; it has no finder of its own and an empty list A), and the plan's 94 asks the machine's
+  slots `0x560` / `0x568`, which the farm, crafting bench, generator and rain collector classes share with `ProductionBuilding`: the inputs
+  that rate and hold none of their item or, with none such, every input below its capacity. So the hauler tops an input up as soon as one unit
+  is used, and an empty input with no source keeps him from topping up the others. **Observed** (the original 1.0.68, #3270's save: three Bread
+  Ovens, one hauler with a 124 job on each): an oven at Strawflour 4 of 5 with none of its inputs empty was filled back to 5, and he stood
+  Aimless only while every input held its 5. Meitou: `Machine.FillOrder`'s rule (`ProductionSystem.AutoWork`, `FetchInput`). The 92 before it takes
+  what the town wants, not the machine's room ([take](#npc-town-machines), `ProductionSystem.FetchTownWants`), so a trip to a well for a farm one
+  unit short takes up to what all the town's farms lack (5 when a storage takes water), and the hauler's other 124 jobs put in what is left over.
 - **Builder above or below a haul**: row 124 has no done states (list A empty) and needs `2 67 1` (**Verified**, the transcribed TaskData rows),
   so a 124 job higher in the list than a builder job can run once the builder carries a material its storage takes, and it puts the material
   back. **Observed** (Meitou, a player outpost, headless replay with the player's code mods): a builder with nine 124 jobs above its 125 fetched
@@ -1749,7 +1843,10 @@ inputs in list order as the finder does, takes storages before producers and ski
   ([no room](#material-delivery), the original's plan failing) runs anyway with its squad's Ditch items on and a storage the 242 finder finds
   within 1200 (`ProductionSystem.CanMakeRoom`, `MakeRoomRange`, the loose-item reach): it ditches as a step of that job
   (`ProductionSystem.MakeRoom`), then fetches. Off, as the original: the job is passed over until something makes room.
-- Meitou's operator hauling (Auto haul, an engine option): [simulation](../simulation.md) "Hauling".
+- Meitou's operator hauling (Auto haul, an engine option): [simulation](../simulation.md) "Hauling". As the original's operator fetches nothing, no
+  124 job of its own takes such a fetch over there; with Auto haul the same test leaves out an item the character's running operate work takes
+  while an input of that machine has room for it (`ProductionSystem.ForMachine`, engine choice, #3428): a hauling job higher in the list than
+  the machine's put each fetch straight back into the storage, and the machine never got any.
 
 ## House sales
 
@@ -1769,6 +1866,12 @@ interior meshes but no functionality record, their level states lack `sell home`
 standing under `Civilian solo holy -small`. **Observed** (data, base game and its mods): 26 SQUAD_TEMPLATEs set `building ruined`, among
 them `_ruined empty building (DEFAULT)` (`44421-rebirth.mod`), the `default resident` of Old Village (Deadcat, `50243-rebirth.mod`), whose level states are
 intact and name no template. Its houses are ruins in the original (issue #145).
+
+**A level file's own `destroyed`.** **Verified** (decompile, the building state reader `FUN_140552b70`): a level file's `destroyed` is taken only for a
+building of the player's faction; any other building starts standing, and only its residents ruin it. A save's `destroyed` is taken as it is.
+**Observed** (one save of the original): the two Warehouse Roofs of zone 35.27 (`2-` and `4-rebirth-INGAME`), destroyed in the level file and
+nobody's home, are saved standing; the other level ruins saved as ruins are all homes of a ruined template. Meitou: `ResidentRuins.ReadAsNotThePlayers`,
+before the towns are housed.
 
 **A ruin holds no furniture.** **Verified** (decompile): set destroyed (`FUN_140557280`) destroys the interior's internal buildings and furniture (`FUN_14054f4d0`,
 `FUN_140548580`), after the squad setup has loaded the template's interior; the layout names stay, and housing names a ruin's layouts as any home's
@@ -1809,8 +1912,8 @@ unless the player's repair saved it (`meitou town construction`; engine choice: 
 `owner faction ID` and no Meitou keys: the original's repair (**Observed**, an original save: The Hub's Old Storm House `20.32:34-Newwworld-INGAME` and the Waystation's Watchtower
 `38.29:7-rebirth-INGAME`, level ruins saved `destroyed` false under the player faction with 18 and 11 player buildings inside; the original loads the saved `destroyed`,
 `FUN_140552b70`; `FixtureRegistry.RepairedByPlayer`, **Verified** headless: both load standing, the Hub's as the player's complete construction site). A saved `destroyed` true
-does not ruin a home the residents stand up while the save has the same `residents template` in it and no `meitou town construction` (engine choice: saves made before
-the homes were stood up wrote the level file's ruin; `FixtureRegistry.SavedLevelRuin`). A home housing ruins now stands when the save has it intact under another `residents template` that is not `building ruined` (engine choice, `FixtureRegistry.SavedStanding`: the save was housed differently, e.g. before a mod added residents; **Verified** headless on issue #673's save, where `Bounty hunting for minor factions.mod` adds a Hub resident and the squatters' ruined template lands on the bar's Storm House `20.32:4933-Newwworld-INGAME`). A town's baked distant mesh is a fixed file of the install, drawn as it is (as
+does not ruin a building the residents leave standing while the save has the same `residents template` in it (or none, as the building) and no `meitou town construction`
+(engine choice: saves made before such buildings stood wrote the level file's ruin; `FixtureRegistry.SavedLevelRuin`), and the next save has it standing. A home housing ruins now stands when the save has it intact under another `residents template` that is not `building ruined` (engine choice, `FixtureRegistry.SavedStanding`: the save was housed differently, e.g. before a mod added residents; **Verified** headless on issue #673's save, where `Bounty hunting for minor factions.mod` adds a Hub resident and the squatters' ruined template lands on the bar's Storm House `20.32:4933-Newwworld-INGAME`). A town's baked distant mesh is a fixed file of the install, drawn as it is (as
 in the original). Meitou: `ResidentRuins.CanBeDestroyed` tests `is wall gate` for the class.
 
 Meitou (engine API, not in the original): code mods can damage a town building that can be ruined, wearing a condition 0 to 1 down to a ruin, ruin
@@ -1819,7 +1922,7 @@ lower that condition; the selected building's Condition bar shows it.
 
 A [town override](factions-squads-towns.md#town-overrides) reads its zone back from the level file and houses the replacement's residents, so Meitou
 (`FixtureRegistry.ApplyTownRuins`) sets each of the town's buildings in its own zone that is not the player's: a home of a ruined template that can be destroyed is a
-ruin, any other home stands, and a building with nobody is as its level file has it (a resident ruin of the old town stands again). Its other zones keep their state,
+ruin, any other home stands, and a building with nobody stands (a ruin of the old town too). Its other zones keep their state,
 but housing covers them too: a home of a ruined template there becomes a ruin, any other home stands, a level ruin among them as well. **Observed** (an original save
 after Stack's takeover): in Stack's other zones 19.28, 20.28 and 20.29 every home holds its takeover template (`squad template`) and that template's
 layout names, `20.29:1019-Newwworld-INGAME`, a ruin in the level file, stands as a Battery Station with 7 objects, and the homes of `_ruined empty building` there

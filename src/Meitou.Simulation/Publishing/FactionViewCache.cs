@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Meitou.Data.Gameplay;
 using Meitou.Simulation.Factions;
 using Meitou.Simulation.Player;
@@ -46,9 +47,24 @@ internal sealed class FactionViewCache(World world)
     int _warVersion = -1;
 
     /// <summary>
-    /// Per-faction capped head and led-squad counts reused across publishes.
+    /// Per-faction capped head and led-squads-in-use counts reused across publishes.
     /// </summary>
     readonly Dictionary<int, (int Heads, int Squads)> _counts = [];
+
+    /// <summary>
+    /// Per-faction human member counts reused across publishes (<see cref="PlayerRoster.CountHumanMembers"/>).
+    /// </summary>
+    readonly Dictionary<PlayerFaction, int> _members = [];
+
+    /// <summary>
+    /// The ticks a server keeps <see cref="_counts"/> and <see cref="_members"/> for: the head counts of a list, taken from every clan's squads.
+    /// </summary>
+    const int ServerCountTicks = 6;
+
+    /// <summary>
+    /// The tick <see cref="_counts"/> and <see cref="_members"/> were last taken at; -1 before.
+    /// </summary>
+    long _countedAt = -1;
 
     /// <summary>
     /// How often the human factions, treaties, coalitions, or wars changed (<see cref="WorldSnapshot.FactionsRevision"/>).
@@ -62,7 +78,13 @@ internal sealed class FactionViewCache(World world)
     {
         var relations = population?.Relations;
         var roster = world.Players;
-        CountHeadsAndSquads(roster);
+        if (!KeepsCounts())
+        {
+            _countedAt = world.Tick;
+            CountHeadsAndSquads(roster);
+            roster.CountHumanMembers(_members);
+        }
+
         bool coalSame = _coalitionVersion == roster.Coalitions.Version;
         bool warSame = _warVersion == roster.Wars.Version;
         if (HumansMatch(roster, relations) && TreatiesMatch(relations) && coalSame && warSame) return _humans;
@@ -86,7 +108,14 @@ internal sealed class FactionViewCache(World world)
     }
 
     /// <summary>
-    /// Fills <see cref="_counts"/> with each human faction's capped living heads and led squad count in one pass over player squads.
+    /// Whether the counts of an earlier publish still serve this one: on a server for <see cref="ServerCountTicks"/>, but not when a tick is
+    /// published again (<see cref="World.RepeatedPublish"/>).
+    /// </summary>
+    bool KeepsCounts() =>
+        world.Settings.Server is not null && !world.RepeatedPublish && _countedAt >= 0 && world.Tick - _countedAt < ServerCountTicks;
+
+    /// <summary>
+    /// Fills <see cref="_counts"/> with each human faction's capped living heads and count of led squads in use in one pass over player squads.
     /// </summary>
     void CountHeadsAndSquads(PlayerRoster roster)
     {
@@ -97,7 +126,7 @@ internal sealed class FactionViewCache(World world)
             if (squad.Dead || squad.PlatoonId >= 0 || roster.Of(squad.Faction) is not { Exists: true, Dissolved: false }) continue;
 
             _counts.TryGetValue(squad.Faction, out var entry);
-            if (!squad.Independent) entry.Squads++;
+            if (!squad.Independent && squad.InUse) entry.Squads++;
             if (!squad.Uncounted)
             {
                 foreach (var id in squad.Members)
@@ -146,10 +175,11 @@ internal sealed class FactionViewCache(World world)
             PlayerName = seat.PlayerName,
             Role = seat.Faction.Roles.RoleOf(seat.MemberKey),
             HideName = seat.HideName,
+            VoiceMuted = seat.VoiceMuted,
         };
 
     /// <summary>
-    /// Whether <see cref="_seats"/> still says who the seats are.
+    /// Whether <see cref="_seats"/> still says who the seats are, compared inline without allocating <see cref="SeatListing"/> instances.
     /// </summary>
     bool SeatsMatch(IReadOnlyList<PlayerSeat> seats)
     {
@@ -157,7 +187,14 @@ internal sealed class FactionViewCache(World world)
 
         for (int i = 0; i < seats.Count; i++)
         {
-            if (_seats[i] != SeatOf(seats[i])) return false;
+            var cur = _seats[i];
+            var seat = seats[i];
+            if (cur.Seat != seat.Id || cur.Faction != seat.Faction.Index || cur.Away != seat.Away
+                || cur.HideName != seat.HideName || cur.VoiceMuted != seat.VoiceMuted || cur.PlayerName != seat.PlayerName
+                || cur.Role != seat.Faction.Roles.RoleOf(seat.MemberKey))
+            {
+                return false;
+            }
         }
 
         return true;
@@ -200,14 +237,14 @@ internal sealed class FactionViewCache(World world)
         _counts.TryGetValue(faction.Index, out var entry);
         return new(faction.Index, relations?.FactionOf(faction.Index)?.Id ?? "", faction.FactionName, roster.IsOtherHuman(faction.Index))
         {
-            HumanMembers = roster.HumanMembersOf(faction),
+            HumanMembers = _members.GetValueOrDefault(faction),
             CappedHeads = entry.Heads,
             SquadCount = entry.Squads,
         };
     }
 
     /// <summary>
-    /// Whether <see cref="_humans"/> still says who the roster's factions are, the dissolved clans left out.
+    /// Whether <see cref="_humans"/> still says who the roster's factions are, compared inline without allocating <see cref="HumanFactionView"/>s.
     /// </summary>
     bool HumansMatch(PlayerRoster roster, FactionRelations? relations)
     {
@@ -215,16 +252,25 @@ internal sealed class FactionViewCache(World world)
         foreach (var faction in roster.Factions)
         {
             if (faction.Dissolved) continue;
-            if (listed >= _humans.Count || _humans[listed] != HumanOf(roster, faction, relations)) return false;
+            if (listed >= _humans.Count) return false;
 
-            listed++;
+            var cur = _humans[listed++];
+            _counts.TryGetValue(faction.Index, out var entry);
+            string id = relations?.FactionOf(faction.Index)?.Id ?? "";
+            if (cur.Index != faction.Index || cur.Id != id || cur.Name != faction.FactionName
+                || cur.Clan != roster.IsOtherHuman(faction.Index)
+                || cur.HumanMembers != _members.GetValueOrDefault(faction)
+                || cur.CappedHeads != entry.Heads || cur.SquadCount != entry.Squads)
+            {
+                return false;
+            }
         }
 
         return listed == _humans.Count;
     }
 
     /// <summary>
-    /// Whether <see cref="_treaties"/> still says what the relations' treaties are.
+    /// Whether <see cref="_treaties"/> still says what the relations' treaties are, compared inline without allocating <see cref="TreatyView"/>s.
     /// </summary>
     bool TreatiesMatch(FactionRelations? relations)
     {
@@ -234,7 +280,8 @@ internal sealed class FactionViewCache(World world)
         int i = 0;
         foreach (var (pair, treaty) in relations.Treaties)
         {
-            if (_treaties[i++] != new TreatyView(pair.Item1, pair.Item2, treaty)) return false;
+            var cur = _treaties[i++];
+            if (cur.First != pair.Item1 || cur.Second != pair.Item2 || cur.Treaty != treaty) return false;
         }
 
         return true;
@@ -314,9 +361,9 @@ internal sealed class FactionViewCache(World world)
     }
 
     /// <summary>
-    /// The rows made so far, by human faction index.
+    /// The rows made so far, by human faction index (thread-safe across distinct factions during parallel send capture).
     /// </summary>
-    readonly Dictionary<int, Row> _rows = [];
+    readonly ConcurrentDictionary<int, Row> _rows = [];
 
     /// <summary>
     /// The standings of <paramref name="faction"/> to every faction of the table now and how often they changed; the row last published while the
@@ -342,7 +389,7 @@ internal sealed class FactionViewCache(World world)
     /// </summary>
     Row RowOf(int from, FactionRelations relations)
     {
-        if (!_rows.TryGetValue(from, out var row)) _rows[from] = row = new Row();
+        var row = _rows.GetOrAdd(from, static _ => new Row());
 
         row.Refresh(from, relations);
 
@@ -356,17 +403,16 @@ internal sealed class FactionViewCache(World world)
     /// <summary>
     /// Each human faction's published known factions, by its index: the met set and the count of dissolved clans they were made from.
     /// </summary>
-    readonly Dictionary<int, (IReadOnlySet<int> Met, int Dissolved, IReadOnlySet<int> Known)> _known = [];
+    readonly ConcurrentDictionary<int, (IReadOnlySet<int> Met, int Dissolved, IReadOnlySet<int> Known)> _known = [];
 
     /// <summary>
     /// The factions <paramref name="faction"/> has met (<see cref="PlayerFaction.KnownFactions"/>) but the dissolved clans
     /// (<see cref="Factions.ClanDissolution"/>), which leave the faction tab's list: a restart's new clan takes its old one's name. The same set while
     /// neither changes (a clan never comes back from dissolving, so their count tells).
     /// </summary>
-    public IReadOnlySet<int> KnownOf(PlayerFaction faction)
+    public IReadOnlySet<int> KnownOf(PlayerFaction faction, int dissolved)
     {
         var met = faction.KnownFactions;
-        int dissolved = DissolvedCount();
         if (_known.TryGetValue(faction.Index, out var made) && ReferenceEquals(made.Met, met) && made.Dissolved == dissolved)
             return made.Known;
 
@@ -374,20 +420,6 @@ internal sealed class FactionViewCache(World world)
         IReadOnlySet<int> known = dissolved == 0 ? met : new HashSet<int>(met.Where(f => players.Of(f) is not { Dissolved: true }));
         _known[faction.Index] = (met, dissolved, known);
         return known;
-    }
-
-    /// <summary>
-    /// How many of the roster's factions are dissolved clans.
-    /// </summary>
-    int DissolvedCount()
-    {
-        int count = 0;
-        foreach (var faction in world.Players.Factions)
-        {
-            if (faction.Dissolved) count++;
-        }
-
-        return count;
     }
 
     #endregion

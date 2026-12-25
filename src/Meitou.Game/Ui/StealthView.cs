@@ -122,6 +122,16 @@ sealed class StealthView(PlayerInterface player)
     const string DisconnectedColour = "0.6 0.6 0.6";
 
     /// <summary>
+    /// Overhead muted voice icon colour when the local player muted that speaker.
+    /// </summary>
+    static readonly Vector4 LocalMutedColour = new(0.95f, 0.34f, 0.34f, 1f);
+
+    /// <summary>
+    /// Overhead muted voice icon colour when a player muted themselves or disabled voice chat.
+    /// </summary>
+    static readonly Vector4 SelfMutedColour = new(0.82f, 0.84f, 0.86f, 1f);
+
+    /// <summary>
     /// A line under a name tag as a share of the tag's height (<see cref="TagHeight"/>): the smaller font needs less, so the lines sit close.
     /// </summary>
     const float SubtitleShare = 0.62f;
@@ -232,7 +242,9 @@ sealed class StealthView(PlayerInterface player)
             return defaultVisible;
         }
 
-        var ctx = new UiNameTagContext(c, defaultVisible, own, player.ShowNames, defaultVisible, null, null, null, null);
+        // The sources start from the name the tag would show, so one that adds to it keeps what the mods' text sources made of it.
+        string shown = player.ShownName(c, ShownPlace.Label);
+        var ctx = new UiNameTagContext(c, defaultVisible, own, player.ShowNames, defaultVisible, shown, null, null, null);
         over = player.ModNameTag(in ctx);
         return over?.Visible ?? defaultVisible;
     }
@@ -293,6 +305,37 @@ sealed class StealthView(PlayerInterface player)
             AddSubtitle(controls, lines[i], $"{n}-{i}", head.X, y + height + i * SubtitleHeight);
 
         if (own && c.Stealth is { } state) AddSneakIconsAt(controls, c, state, n, x, x + width - layoutWidth * LightIconShare, y);
+
+        if (player.Voice.IsCharacterVoiceMuted(c, own, out bool locallyMuted))
+            AddMutedIcon(controls, caption, n, x, y, width, height, icons, layoutWidth, locallyMuted);
+    }
+
+    /// <summary>
+    /// Draws a muted speaker icon immediately to the right of another player's overhead name.
+    /// </summary>
+    void AddMutedIcon(List<UiControl> controls, string caption, int n, float x, float y, float width, float height, float icons,
+        float layoutWidth, bool locallyMuted)
+    {
+        float iconSize = MathF.Round(height * 0.68f);
+        float iconGap = MathF.Max(3f, MathF.Round(height * 0.14f));
+        float textLeft = x + layoutWidth * StealthIconShare;
+        float textBoxWidth = width - icons;
+        float captionWidth = MathF.Min(textBoxWidth, TextWidth(NameTagFont, caption) ?? textBoxWidth);
+        float textRight = textLeft + (textBoxWidth + captionWidth) * 0.5f;
+        float iconX = textRight + iconGap;
+        float iconY = y + (height - iconSize) * 0.5f;
+        var tint = locallyMuted ? LocalMutedColour : SelfMutedColour;
+        var props = new Dictionary<string, string>
+        {
+            [UiPainter.SpeakerLevel] = "0",
+            [UiPainter.SpeakerMuted] = "true",
+        };
+
+        // 1px dark shadow keeps the vector icon readable against bright terrain, matching the name text shadow.
+        controls.Add(new($"nametag-muted-shadow-{n}", UiPainter.SpeakerIconType, new UiRect(iconX + 1f, iconY + 1f, iconSize, iconSize),
+            "", "", "", true, props, new Vector4(0f, 0f, 0f, 0.65f), Pickable: false));
+        controls.Add(new($"nametag-muted-{n}", UiPainter.SpeakerIconType, new UiRect(iconX, iconY, iconSize, iconSize),
+            "", "", "", true, props, tint, Pickable: false));
     }
 
     /// <summary>
@@ -590,9 +633,11 @@ sealed class StealthView(PlayerInterface player)
         {
             var c = all[i];
             if (c.Bar is not { } bar || c.CarriedBy != CharacterId.None) continue;
-            if (!player.IsViewers(c) && !IsDrawn(c.Id)) continue;
+            bool own = player.IsViewers(c);
+            if (!own && !IsDrawn(c.Id)) continue;
 
             var feet = player.Where(c);
+            if (own && ShutAway(c, feet)) continue;
             if (Vector3.DistanceSquared(player.Eye, feet) >= NameTagRangeSquared) continue;
             if (player.Project(feet) is not { } ground) continue;
 
@@ -601,6 +646,14 @@ sealed class StealthView(PlayerInterface player)
             AddTaskBar(controls, TaskBarLayout, root, root.Position with { X = x, Y = y }, bar, $"taskbar-{n++}-");
         }
     }
+
+    /// <summary>
+    /// Whether one of the viewer's own characters at <paramref name="feet"/> is hidden in a building a mod keeps it from opening
+    /// (<see cref="UiRegistration.AddInteriorOpenerFilter"/>): its bar would stand over the closed roof, and a selection box over the roof does not
+    /// take it.
+    /// </summary>
+    internal bool ShutAway(CharacterSnapshot c, Vector3 feet) =>
+        player.HasModInteriorOpeners && HiddenInWorld?.Invoke(c.Id) == true && InClosedBuilding?.Invoke(feet) == true;
 
     /// <summary>
     /// Whether another character's bar may show: it is not hidden indoors or above the viewed floor, and is drawn (within the NPC view range).

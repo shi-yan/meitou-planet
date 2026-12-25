@@ -57,6 +57,7 @@ public sealed partial class PopulationSystem
             RemoveMember(world, id);
         }
 
+        WithheldResidents.Store(squad, stored);
         stored.SquadId = squad.Id;
         stored.Anchor = at;
         stored.StoredTick = world.Tick;
@@ -224,12 +225,17 @@ public sealed partial class PopulationSystem
         // A stand-in that travelled since takes its members along, each on walkable ground (else at the stand-in).
         var delta = position - stored.Anchor;
         bool moved = delta.LengthSquared() > 1;
-        bool hasLeader = stored.Members.Any(m => m.Leader);
+        bool hasLeader = stored.Members.Any(m => m.Leader && m.WithheldBy is null);
 
         // Without one the first member that is not an animal leads (SquadRegistry.Successor).
-        var successor = hasLeader ? null : stored.Members.FirstOrDefault(m => !SquadRegistry.IsAnimal(m.Cold)) ?? stored.Members.FirstOrDefault();
+        var present = stored.Members.Where(m => m.WithheldBy is null).ToList();
+        var successor = hasLeader ? null : present.FirstOrDefault(m => !SquadRegistry.IsAnimal(m.Cold)) ?? present.FirstOrDefault();
+        Vector3 Moved(StoredMember m) => moved ? WalkableSpots.Moved(world.Walkability, m.Position, delta, position) : m.Position;
         foreach (var m in stored.Members)
-            SpawnKeptMember(world, squad, stored, m, successor, delta, moved, position);
+        {
+            if (m.WithheldBy is { } mod) squad.Withheld.Add(new WithheldMember(mod, m with { Position = Moved(m) }, null));
+            else SpawnKeptMember(world, squad, stored, m, successor, delta, moved, position);
+        }
 
         squad.SpawnSize = Math.Max(size, squad.Members.Count);
         foreach (var m in stored.Dead) SpawnCorpse(world, squad, m, delta, moved, position);
@@ -256,8 +262,9 @@ public sealed partial class PopulationSystem
         if (from < 0) return;
 
         var table = world.Characters;
-        for (int s = 0; s < table.HighWater; s++)
-            if (table.Cold(s) is { } c && c.SlaveMaster == from) c.SlaveMaster = to;
+        var slaves = table.SlavesOf(from);
+        for (int k = slaves.Count - 1; k >= 0; k--)
+            if (table.Cold(slaves[k]) is { } c && c.SlaveMaster == from) c.SlaveMaster = to;
 
         foreach (var stored in StoredSquads(world)) RepointStored(stored, from, to);
 
@@ -272,11 +279,25 @@ public sealed partial class PopulationSystem
     /// </summary>
     internal IEnumerable<StoredSquad> StoredSquads(World world)
     {
-        foreach (var p in world.Platoons.All)
-            if (p.Stored is { } stored) yield return stored;
+        foreach (var stored in PlatoonsStored(world)) yield return stored;
 
         foreach (var site in _keptWild.Values)
             foreach (var k in site) yield return k.Stored;
+    }
+
+    /// <summary>
+    /// <see cref="StoredSquads"/> of <paramref name="world"/>, whether or not it has the population (without it, only platoons store squads).
+    /// </summary>
+    internal static IEnumerable<StoredSquad> EveryStored(World world) =>
+        world.SystemOf<PopulationSystem>()?.StoredSquads(world) ?? PlatoonsStored(world);
+
+    /// <summary>
+    /// Each platoon's stored squad (<see cref="StoredSquads"/> without the kept wild sites').
+    /// </summary>
+    static IEnumerable<StoredSquad> PlatoonsStored(World world)
+    {
+        foreach (var p in world.Platoons.All)
+            if (p.Stored is { } stored) yield return stored;
     }
 
     /// <summary>

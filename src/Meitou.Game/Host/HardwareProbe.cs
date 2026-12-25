@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Meitou.Game.Rendering.Gpu.Core;
 using Meitou.Game.Settings;
+using Meitou.Threading;
 #if MEITOU_METAL
 using SharpMetal.Metal;
 using SharpMetal.ObjectiveCCore;
@@ -17,24 +18,26 @@ static class HardwareProbe
 {
     /// <summary>
     /// What was found and the preset for it; <see cref="Summary"/> is the line the launcher shows. <see cref="Software"/>: the device is a software
-    /// renderer (the CPU draws, docs/renderer-native.md "Which GPU").
+    /// renderer (the CPU draws, docs/renderer-native.md "Which GPU"). <see cref="DlssFrameGeneration"/>: <see cref="RunsDlssFrameGeneration"/>.
     /// </summary>
     public sealed record Report(string Preset, string Summary, string Gpu, bool Integrated, long VideoMemoryMb,
-        long MemoryMb, int Cores, string? Problem, bool Software = false);
+        long MemoryMb, int Cores, string? Problem, bool Software = false, bool DlssFrameGeneration = false);
 
     /// <summary>
     /// The preset for the hardware. A judgement, not measured, but for the classes the tiers are meant for (<see cref="QualityTiers.LowPreset"/>):
-    /// Apple silicon by its GPU (<see cref="AppleTier"/>); an integrated GPU, under 3 GB of video memory, under 8 GB of memory or under 4 cores is
-    /// Low; a GeForce by its model (<see cref="GeForceTier"/>); any other card by its video memory (under 6 GB Medium, under 12 GB High, under
+    /// Apple silicon by its GPU (<see cref="AppleTier"/>); an Intel integrated GPU, a card under 3 GB of video memory, under 8 GB of memory or under 4
+    /// cores is Potato, any other integrated GPU Low; a GeForce by its model (<see cref="GeForceTier"/>); any other card by its video memory (under 6 GB Medium, under 12 GB High, under
     /// 24 GB Ultra, else Extreme); under 12 GB of memory or 6 cores is Medium at most.
     /// </summary>
     public static string Recommend(bool integrated, bool apple, long videoMemoryMb, long memoryMb, int cores, string gpu = "")
     {
-        var names = QualityTiers.PresetChoices;   // Low, Medium, High, Ultra, Extreme
+        var names = QualityTiers.PresetChoices;   // Potato, Low, Medium, High, Ultra, Extreme
         if (apple) return names[AppleTier(gpu, memoryMb)];
-        if (integrated || videoMemoryMb < 3 * 1024 || memoryMb < 8 * 1024 || cores < 4) return names[QualityTiers.LowPreset];
+        if (memoryMb < 8 * 1024 || cores < 4) return names[QualityTiers.PotatoPreset];
+        if (integrated) return names[gpu.Contains("Intel", StringComparison.OrdinalIgnoreCase) ? QualityTiers.PotatoPreset : QualityTiers.LowPreset];
+        if (videoMemoryMb < 3 * 1024) return names[QualityTiers.PotatoPreset];
 
-        int tier = GeForceTier(gpu) ?? (videoMemoryMb < 6 * 1024 ? QualityTiers.MediumPreset
+        int tier = GeForceTier(gpu) ?? RadeonTier(gpu) ?? (videoMemoryMb < 6 * 1024 ? QualityTiers.MediumPreset
             : videoMemoryMb < 12 * 1024 ? QualityTiers.HighPreset
             : videoMemoryMb < 24 * 1024 ? QualityTiers.UltraPreset
             : QualityTiers.ExtremePreset);
@@ -43,12 +46,12 @@ static class HardwareProbe
     }
 
     /// <summary>
-    /// An Apple-silicon Mac's tier: its GPU's (<see cref="AppleGpuTiers"/>), under 12 GB of memory Medium at most, under 8 GB Low; a GPU name
+    /// An Apple-silicon Mac's tier: its GPU's (<see cref="AppleGpuTiers"/>), under 12 GB of memory Medium at most, under 8 GB Potato; a GPU name
     /// Metal did not give (or not an Apple chip's) goes by the memory alone: Medium from 16 GB, else Low.
     /// </summary>
     static int AppleTier(string gpu, long memoryMb)
     {
-        if (memoryMb < 8 * 1024) return QualityTiers.LowPreset;
+        if (memoryMb < 8 * 1024) return QualityTiers.PotatoPreset;
         if (AppleGpuTiers.Score(gpu) is not { } score)
             return memoryMb >= 16 * 1024 ? QualityTiers.MediumPreset : QualityTiers.LowPreset;
 
@@ -62,8 +65,7 @@ static class HardwareProbe
     /// </summary>
     internal static int? GeForceTier(string gpu)
     {
-        var m = System.Text.RegularExpressions.Regex.Match(gpu, @"(RTX|GTX)\s*(\d\d)(\d)0\s*(Ti)?\s*(SUPER)?",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var m = GeForceModel(gpu);
         if (!m.Success) return null;
 
         int series = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -102,6 +104,64 @@ static class HardwareProbe
     }
 
     /// <summary>
+    /// The model in a GeForce's name: RTX or GTX, the series (two digits), the class (one digit), Ti and SUPER.
+    /// </summary>
+    static System.Text.RegularExpressions.Match GeForceModel(string gpu) =>
+        System.Text.RegularExpressions.Regex.Match(gpu, @"(RTX|GTX)\s*(\d\d)(\d)0\s*(Ti)?\s*(SUPER)?",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Whether <paramref name="gpu"/> can run DLSS frame generation (docs/render-post.md "DLSS frame generation"): a GeForce RTX 40 or later on
+    /// Windows itself, not Wine. By the name alone: with hardware GPU scheduling off Streamline refuses it, and the game runs without.
+    /// </summary>
+    internal static bool RunsDlssFrameGeneration(string gpu)
+    {
+        if (!OperatingSystem.IsWindows() || SafePoint.Wine) return false;
+        if (!gpu.Contains("GeForce RTX", StringComparison.OrdinalIgnoreCase)) return false;
+
+        var m = GeForceModel(gpu);
+        return m.Success && int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) >= 40;
+    }
+
+    /// <summary>
+    /// A Radeon's tier by its model ("AMD Radeon RX 460 Graphics"), matching the classes the tiers are meant for; null for any other name (the
+    /// video memory decides).
+    /// </summary>
+    internal static int? RadeonTier(string gpu)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(gpu, @"RX\s*(\d{3,4})([MS])?\s*(XT|XTX|GRE)?",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+
+        int model = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        bool mobile = m.Groups[2].Success || gpu.Contains("Laptop", StringComparison.OrdinalIgnoreCase);
+        string suffix = m.Groups[3].Value;
+        bool xt = suffix.Equals("XT", StringComparison.OrdinalIgnoreCase) || suffix.Equals("XTX", StringComparison.OrdinalIgnoreCase);
+        bool gre = suffix.Equals("GRE", StringComparison.OrdinalIgnoreCase);
+        const int low = QualityTiers.LowPreset;
+        const int medium = QualityTiers.MediumPreset;
+        const int high = QualityTiers.HighPreset;
+        const int ultra = QualityTiers.UltraPreset;
+        int? tier = model switch
+        {
+            < 600 => low,                                     // Polaris RX 460-590
+            >= 5300 and <= 5500 => low,                       // RDNA 1 entry
+            >= 5600 and <= 5700 => medium,                    // RDNA 1 mid
+            >= 6400 and <= 6500 => low,                       // RDNA 2 entry
+            6600 or 6650 => medium,
+            6700 or 6750 => xt ? high : medium,
+            >= 6800 and <= 6950 => high,
+            7600 => medium,
+            7700 or 7800 => high,
+            7900 => gre ? high : ultra,
+            9060 => medium,
+            9070 => xt ? ultra : high,
+            _ => null,
+        };
+        return tier is { } t && mobile ? Math.Max(t - 1, low) : tier;
+    }
+
+    /// <summary>
     /// Looks at the GPU the game would pick, the memory and the cores, and recommends a preset (<see cref="Recommend"/>).
     /// </summary>
     public static Report Probe()
@@ -131,15 +191,15 @@ static class HardwareProbe
 
         if (gpu.Length == 0 && appleSilicon) gpu = MetalGpuName();
         bool apple = appleSilicon || gpu.StartsWith("Apple", StringComparison.Ordinal);
-        // A software renderer's "video memory" is the system's: Low, whatever it reports.
-        string preset = software ? QualityTiers.PresetChoices[QualityTiers.LowPreset] : Recommend(integrated, apple, videoMemoryMb, memoryMb, cores, gpu);
+        // A software renderer's "video memory" is the system's: Potato, whatever it reports.
+        string preset = software ? QualityTiers.PresetChoices[QualityTiers.PotatoPreset] : Recommend(integrated, apple, videoMemoryMb, memoryMb, cores, gpu);
         // An integrated GPU's device-local heap is a share of the system's memory, not memory of its own.
         string what = gpu.Length == 0 ? NoDevice(problem)
             : software ? $"{gpu} (software renderer: the CPU draws, not the graphics card; install or update its driver)"
             : integrated ? $"{gpu} (integrated)"
             : $"{gpu} ({videoMemoryMb / 1024.0:0.#} GB video memory)";
         string summary = $"{what}, {memoryMb / 1024.0:0.#} GB memory, {cores} threads: {preset}";
-        return new(preset, summary, gpu, integrated, videoMemoryMb, memoryMb, cores, problem, software);
+        return new(preset, summary, gpu, integrated, videoMemoryMb, memoryMb, cores, problem, software, RunsDlssFrameGeneration(gpu));
     }
 
     /// <summary>

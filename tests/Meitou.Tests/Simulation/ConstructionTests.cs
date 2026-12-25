@@ -202,9 +202,12 @@ public class ConstructionTests
         Assert.False(world.Buildings.OnWorkerFace(world, worker.Slot, mars.Id));
 
         var decoder = new StreamDecoder();
-        decoder.Global(ReplicationSend.Encode(world, null).GlobalKeyframe());
-        var member = WorldMembers.All.Single(m => m.Name == nameof(WorldSnapshot.Buildings));
-        var sites = Assert.IsAssignableFrom<IReadOnlyList<BuildingSnapshot>>(decoder.Values[member.Index]);
+        var send = ReplicationSend.Encode(world, null);
+        decoder.Global(send.GlobalKeyframe());
+        int key = ZoneKeys.BuildingStream(ZoneKeys.SurfaceKey(new SurfacePosition(mars.Face, mars.Position.X, mars.Position.Z).Zone));
+        decoder.Zone(key, send.ZoneKeyframe(key), true);
+        var member = SpatialMembers.All.Single(m => m.Member.Name == nameof(WorldSnapshot.Buildings));
+        var sites = decoder.Items[key].Held[member.Ordinal]!.Cast<BuildingSnapshot>();
         Assert.Contains(sites, s => s.Id == mars.Id && s.Face == PlanetFace.PositiveX);
 
         var state = Rec("test", FcsRecordType.GamestateBuilding, "test");

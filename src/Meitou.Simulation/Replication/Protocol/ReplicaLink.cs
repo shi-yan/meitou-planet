@@ -195,6 +195,16 @@ public sealed class ReplicaLink : IDisposable
     public event Action<ChatRefusal>? ChatRefused;
 
     /// <summary>
+    /// Raised on the pumping thread when the server sends the updated custom chat channel roster.
+    /// </summary>
+    public event Action<ChatChannelRoster>? ChatChannelsReceived;
+
+    /// <summary>
+    /// Raised on the pumping thread when the server sends a custom chat channel notice.
+    /// </summary>
+    public event Action<ChatChannelNotice>? ChatChannelNoticeReceived;
+
+    /// <summary>
     /// Raised on the pumping thread for each proximity voice frame relayed by the server (docs/replication.md "Proximity voice chat").
     /// </summary>
     public event Action<VoicePacket>? VoiceReceived;
@@ -224,6 +234,27 @@ public sealed class ReplicaLink : IDisposable
     /// <see cref="Motd"/>'s value.
     /// </summary>
     string? _motd;
+
+    /// <summary>
+    /// The server's join rules (<see cref="ServerMessage.ServerRules"/>) when configured; null otherwise.
+    /// </summary>
+    public ServerRulesPayload? ServerRules => Volatile.Read(ref _serverRules);
+
+    /// <summary>
+    /// <see cref="ServerRules"/>'s value.
+    /// </summary>
+    ServerRulesPayload? _serverRules;
+
+    /// <summary>
+    /// The settings the server's world plays by, as last sent (<see cref="ServerMessage.WorldSettings"/>); null before the first. Each message is a new
+    /// string, so a reader tells a new one by reference.
+    /// </summary>
+    public string? WorldSettings => Volatile.Read(ref _worldSettings);
+
+    /// <summary>
+    /// <see cref="WorldSettings"/>'s value.
+    /// </summary>
+    string? _worldSettings;
 
     /// <summary>
     /// Frames applied.
@@ -266,6 +297,21 @@ public sealed class ReplicaLink : IDisposable
     /// Whether the server closed the link on purpose (<see cref="IConnection.ClosedByPeer"/>).
     /// </summary>
     public bool ClosedByPeer => _connection.ClosedByPeer;
+
+    /// <summary>
+    /// Connection supplying local diagnostics, including peer loss counters where available.
+    /// </summary>
+    internal IConnection Transport => _connection;
+
+    /// <summary>
+    /// Stopwatch time the current frame entered the inbound queue.
+    /// </summary>
+    internal long FrameQueuedAt { get; private set; }
+
+    /// <summary>
+    /// Stopwatch time decoding began, including frames that fail to apply.
+    /// </summary>
+    internal long FrameStartedAt { get; private set; }
 
     /// <summary>
     /// Message bytes received.
@@ -325,6 +371,8 @@ public sealed class ReplicaLink : IDisposable
                     State = LinkState.Rejected;
                     return false;
                 case ServerMessage.Frame:
+                    FrameQueuedAt = message.QueuedAt;
+                    FrameStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     return ApplyFrame(message.Memory[1..]);
                 case ServerMessage.Reply:
                     Reply();
@@ -353,6 +401,12 @@ public sealed class ReplicaLink : IDisposable
                 case ServerMessage.ChatRefused:
                     ChatRefused?.Invoke((ChatRefusal)_reader.ReadByte());
                     return false;
+                case ServerMessage.ChatChannels:
+                    ChatChannelsReceived?.Invoke(HubProtocol.ReadChatChannels(_reader));
+                    return false;
+                case ServerMessage.ChatChannelNotice:
+                    ChatChannelNoticeReceived?.Invoke(HubProtocol.ReadChatChannelNotice(_reader));
+                    return false;
                 case ServerMessage.Motd:
                     Volatile.Write(ref _motd, _reader.ReadString());
                     return false;
@@ -361,6 +415,12 @@ public sealed class ReplicaLink : IDisposable
                     return false;
                 case ServerMessage.Warning:
                     WarningReceived?.Invoke(HubProtocol.ReadWarning(_reader));
+                    return false;
+                case ServerMessage.WorldSettings:
+                    Volatile.Write(ref _worldSettings, _reader.ReadString());
+                    return false;
+                case ServerMessage.ServerRules:
+                    Volatile.Write(ref _serverRules, HubProtocol.ReadServerRules(_reader));
                     return false;
                 default:
                     return false;
@@ -403,7 +463,6 @@ public sealed class ReplicaLink : IDisposable
         bool restart = frame.Length > 2 && (frame.Span[2] & (byte)FrameFlags.Reset) != 0;
         if (_awaitingReset && !restart) return false;
 
-        long start = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             Assembler.Apply(frame.Span);
@@ -414,7 +473,7 @@ public sealed class ReplicaLink : IDisposable
             return false;
         }
 
-        ApplyMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        ApplyMs += System.Diagnostics.Stopwatch.GetElapsedTime(FrameStartedAt).TotalMilliseconds;
         (_failedFrames, _awaitingReset) = (0, false);
         FramesApplied++;
         TellApplied(Assembler);
@@ -519,12 +578,35 @@ public sealed class ReplicaLink : IDisposable
     /// Sends a chat message on <paramref name="channel"/>: the server finds who says it and who hears it (<see cref="ChatReceived"/>, or
     /// <see cref="ChatRefused"/>).
     /// </summary>
-    public bool SendChat(ChatChannel channel, string text)
+    public bool SendChat(ChatChannel channel, string text) => SendChat(channel, text, 0);
+
+    /// <summary>
+    /// Sends a chat message on <see cref="ChatChannel.Custom"/> channel <paramref name="channelId"/>.
+    /// </summary>
+    public bool SendCustomChat(ushort channelId, string text) => SendChat(ChatChannel.Custom, text, channelId);
+
+    /// <summary>
+    /// Sends a chat message on <paramref name="channel"/> with an optional <paramref name="customChannelId"/>.
+    /// </summary>
+    bool SendChat(ChatChannel channel, string text, ushort customChannelId)
     {
         lock (_sendGate)
         {
             _writer.Reset();
-            HubProtocol.WriteChat(_writer, channel, text);
+            HubProtocol.WriteChat(_writer, channel, text, customChannelId);
+            return _connection.TrySend(_writer.Written);
+        }
+    }
+
+    /// <summary>
+    /// Sends a custom chat channel action (<see cref="ClientMessage.ChatChannelAction"/>).
+    /// </summary>
+    public bool SendChatChannelAction(ChatChannelActionKind kind, string channel, string arg = "", byte flags = 0)
+    {
+        lock (_sendGate)
+        {
+            _writer.Reset();
+            HubProtocol.WriteChatChannelAction(_writer, kind, channel, arg, flags);
             return _connection.TrySend(_writer.Written);
         }
     }
@@ -617,6 +699,19 @@ public sealed class ReplicaLink : IDisposable
         {
             _writer.Reset();
             HubProtocol.WriteWarningSeen(_writer, id);
+            return _connection.TrySend(_writer.Written);
+        }
+    }
+
+    /// <summary>
+    /// Tells the server the player accepted the server's join rules matching <paramref name="hash"/> (<see cref="ServerRules"/>).
+    /// </summary>
+    public bool SendRulesAccepted(string hash)
+    {
+        lock (_sendGate)
+        {
+            _writer.Reset();
+            HubProtocol.WriteRulesAccepted(_writer, hash);
             return _connection.TrySend(_writer.Written);
         }
     }

@@ -10,7 +10,7 @@ namespace Meitou.Game.Ui.Hud;
 /// <summary>
 /// Runtime host for all C# and KenshiLua native Meitou UI extensions: custom HUD docks, inspector drawers/sections,
 /// utility pills, command extensions, portrait overlays, squad tab badges, standalone floating Meitou panels, and themes.
-/// Every callback is isolated via <see cref="CodeModFaults"/> so a throwing mod disables only its own seam.
+/// Every callback is isolated, so a throwing mod turns off only its own piece, with one log line (<see cref="ModHookLog"/>).
 /// </summary>
 internal sealed class ModHudHost
 {
@@ -19,7 +19,7 @@ internal sealed class ModHudHost
     /// <summary>
     /// A mod-registered floating HUD dock.
     /// </summary>
-    internal sealed class ModDock(string modId, string fullId, MeitouDockOptions options, Action<MeitouHudContext, IMeitouCanvas> draw)
+    internal sealed class ModDock(string modId, string fullId, MeitouDockOptions options, Action<MeitouHudContext, IMeitouCanvas, UiRect> draw)
     {
         /// <summary>Owning mod ID.</summary>
         public string ModId { get; } = modId;
@@ -31,10 +31,25 @@ internal sealed class ModHudHost
         public MeitouDockOptions Options { get; } = options;
 
         /// <summary>Draw callback.</summary>
-        public Action<MeitouHudContext, IMeitouCanvas> Draw { get; } = draw;
+        public Action<MeitouHudContext, IMeitouCanvas, UiRect> Draw { get; } = draw;
+
+        /// <summary>
+        /// Whether the player resizes this dock in HUD Edit Mode; not one that measures itself.
+        /// </summary>
+        public bool Resizable => Options.Resizable && Options.Measure is null;
 
         /// <summary>True once this seam threw and was disabled.</summary>
-        public bool Faulted { get; set; }
+        public bool Faulted { get; private set; }
+
+        /// <summary>
+        /// Turns this dock off after its callback <paramref name="stage"/> threw <paramref name="e"/>, as <see cref="ModHookEntry{T}.Fault"/> does a
+        /// hook.
+        /// </summary>
+        public void Fault(string stage, Exception e)
+        {
+            Faulted = true;
+            ModHookLog.TurnedOff(ModId, $"{nameof(MeitouUiApi.AddHudDock)}:{FullId}'s {stage}", e);
+        }
 
         /// <summary>Last resolved screen bounds for HUD Edit Mode.</summary>
         public UiRect LastBounds { get; set; }
@@ -61,7 +76,23 @@ internal sealed class ModHudHost
         public Action<MeitouHudContext, IMeitouCanvas, UiRect> Draw { get; } = draw;
 
         /// <summary>Whether the panel is currently open.</summary>
-        public bool Open { get; set; }
+        public bool Open { get; private set; }
+
+        /// <summary>
+        /// Raised when <see cref="Open"/> changes.
+        /// </summary>
+        public Action? OpenChanged { get; init; }
+
+        /// <summary>
+        /// Opens or closes this panel.
+        /// </summary>
+        public void SetOpen(bool open)
+        {
+            if (Open == open) return;
+
+            Open = open;
+            OpenChanged?.Invoke();
+        }
 
         /// <summary>User drag offset from screen center.</summary>
         public Vector2 DragOffset { get; set; }
@@ -87,7 +118,8 @@ internal sealed class ModHudHost
         public bool Faulted { get; set; }
     }
 
-    sealed class ButtonEntry(string modId, string id, string label, Func<MeitouHudContext, bool> isOn, Action<MeitouHudContext> onClick, string? tooltip)
+    sealed class ButtonEntry(DockColumn column, int sequence, string modId, string id, string label, Func<MeitouHudContext, bool> isOn,
+        Action<MeitouHudContext> onClick, string? tooltip)
     {
         public string ModId { get; } = modId;
         public string Id { get; } = id;
@@ -95,6 +127,7 @@ internal sealed class ModHudHost
         public Func<MeitouHudContext, bool> IsOn { get; } = isOn;
         public Action<MeitouHudContext> OnClick { get; } = onClick;
         public string? Tooltip { get; } = tooltip;
+        public ulong WidgetId { get; } = KitMotion.Id(0x7700u, $"{modId}:{id}:{(int)column}:{sequence}");
         public bool Faulted { get; set; }
     }
 
@@ -138,28 +171,48 @@ internal sealed class ModHudHost
     public UiThemeCatalog Themes { get; }
 
     /// <summary>
+    /// The image files the mods draw.
+    /// </summary>
+    readonly ModImages _images;
+
+    /// <summary>
     /// All registered mod HUD docks.
     /// </summary>
     public IReadOnlyList<ModDock> Docks => _docks;
 
     /// <summary>
-    /// Whether any open floating mod panel requests simulation pause.
+    /// Whether any open floating mod panel requests simulation pause (<see cref="PlayerInterface.UpdateMenuPause"/>).
     /// </summary>
     public bool HoldsPause => _panels.Any(p => p.Open && p.Options.HoldPause && !p.Faulted);
 
     /// <summary>
-    /// Creates a <see cref="ModHudHost"/> linked to <paramref name="themes"/>.
+    /// Raised when a mod panel opens or closes.
     /// </summary>
-    public ModHudHost(UiThemeCatalog themes) => Themes = themes;
+    public event Action? PanelsChanged;
+
+    /// <summary>
+    /// Creates a <see cref="ModHudHost"/> linked to <paramref name="themes"/> and <paramref name="images"/>.
+    /// </summary>
+    public ModHudHost(UiThemeCatalog themes, ModImages images) => (Themes, _images) = (themes, images);
 
     #endregion
 
     #region Registration
 
+    /// <summary>
+    /// The id mod <paramref name="modId"/>'s dock <paramref name="id"/> is registered and placed under.
+    /// </summary>
+    public static string DockId(string modId, string id) => $"{modId}:{id}";
+
+    /// <summary>
+    /// Records the folder mod <paramref name="modId"/>'s images are named under.
+    /// </summary>
+    public void SetImageFolder(string modId, string folder) => _images.SetFolder(modId, folder);
+
     /// <summary>Registers a custom HUD dock.</summary>
-    public void RegisterDock(string modId, string id, MeitouDockOptions options, Action<MeitouHudContext, IMeitouCanvas> draw)
+    public void RegisterDock(string modId, string id, MeitouDockOptions options, Action<MeitouHudContext, IMeitouCanvas, UiRect> draw)
     {
-        var dock = new ModDock(modId, $"{modId}:{id}", options, draw);
+        var dock = new ModDock(modId, DockId(modId, id), options, draw);
         if (options.EditOptions is { Count: > 0 } initial)
         {
             for (int i = 0; i < initial.Count; i++) dock.EditOptions.Add(WrapFaultIsolatedOption(modId, dock.FullId, initial[i]));
@@ -178,7 +231,7 @@ internal sealed class ModHudHost
     /// </summary>
     public void RegisterDockOption(string modId, string dockId, MeitouDockOption option)
     {
-        string targetId = IsBuiltInDock(dockId) || dockId.Contains(':') ? dockId : $"{modId}:{dockId}";
+        string targetId = IsBuiltInDock(dockId) || dockId.Contains(':') ? dockId : DockId(modId, dockId);
         var wrapped = WrapFaultIsolatedOption(modId, targetId, option);
 
         for (int i = 0; i < _docks.Count; i++)
@@ -217,7 +270,8 @@ internal sealed class ModHudHost
         || dockId.Equals(HudLayoutConfig.RightCommandId, StringComparison.OrdinalIgnoreCase)
         || dockId.Equals(HudLayoutConfig.OutpostId, StringComparison.OrdinalIgnoreCase)
         || dockId.Equals(HudLayoutConfig.BannersId, StringComparison.OrdinalIgnoreCase)
-        || dockId.Equals(HudLayoutConfig.PausedBannerId, StringComparison.OrdinalIgnoreCase);
+        || dockId.Equals(HudLayoutConfig.PausedBannerId, StringComparison.OrdinalIgnoreCase)
+        || dockId.Equals(HudLayoutConfig.ChatId, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Wraps a mod-supplied <see cref="MeitouDockOption"/> so throwing callbacks disable only that option.
@@ -225,6 +279,12 @@ internal sealed class ModHudHost
     static MeitouDockOption WrapFaultIsolatedOption(string modId, string _, MeitouDockOption option)
     {
         bool faulted = false;
+        void Fault(Exception e)
+        {
+            faulted = true;
+            ModHookLog.TurnedOff(modId, $"{nameof(MeitouUiApi.AddHudDockOption)}:{option.Id}", e);
+        }
+
         return new MeitouDockOption(
             $"{modId}:{option.Id}",
             option.Tooltip,
@@ -232,26 +292,26 @@ internal sealed class ModHudHost
             {
                 if (faulted) return option.Id;
                 try { return option.GetDisplay(); }
-                catch (Exception e) { faulted = true; CodeModFaults.Tell(modId, e); return option.Id; }
+                catch (Exception e) { Fault(e); return option.Id; }
             },
             () =>
             {
                 if (faulted) return;
                 try { option.OnClick(); }
-                catch (Exception e) { faulted = true; CodeModFaults.Tell(modId, e); }
+                catch (Exception e) { Fault(e); }
             },
             option.IsActive is null ? null : () =>
             {
                 if (faulted) return false;
                 try { return option.IsActive(); }
-                catch (Exception e) { faulted = true; CodeModFaults.Tell(modId, e); return false; }
+                catch (Exception e) { Fault(e); return false; }
             },
             () =>
             {
                 if (faulted) return false;
                 if (option.IsVisible is null) return true;
                 try { return option.IsVisible(); }
-                catch (Exception e) { faulted = true; CodeModFaults.Tell(modId, e); return false; }
+                catch (Exception e) { Fault(e); return false; }
             });
     }
 
@@ -275,15 +335,15 @@ internal sealed class ModHudHost
 
     /// <summary>Registers a navigation button.</summary>
     public void RegisterNavButton(string modId, string id, string label, Func<MeitouHudContext, bool> isActive, Action<MeitouHudContext> onClick, string? tooltip) =>
-        _navButtons.Add(new(modId, id, label, isActive, onClick, tooltip));
+        _navButtons.Add(new(DockColumn.Nav, _navButtons.Count, modId, id, label, isActive, onClick, tooltip));
 
     /// <summary>Registers a stance toggle.</summary>
     public void RegisterStanceToggle(string modId, string id, string label, Func<MeitouHudContext, bool> isOn, Action<MeitouHudContext> onToggle, string? tooltip) =>
-        _stanceToggles.Add(new(modId, id, label, isOn, onToggle, tooltip));
+        _stanceToggles.Add(new(DockColumn.Stances, _stanceToggles.Count, modId, id, label, isOn, onToggle, tooltip));
 
     /// <summary>Registers a field action button.</summary>
     public void RegisterFieldAction(string modId, string id, string label, Func<MeitouHudContext, bool> isActive, Action<MeitouHudContext> onClick, string? tooltip) =>
-        _fieldActions.Add(new(modId, id, label, isActive, onClick, tooltip));
+        _fieldActions.Add(new(DockColumn.Actions, _fieldActions.Count, modId, id, label, isActive, onClick, tooltip));
 
     /// <summary>
     /// Registers a toolbar button for an Overview window tab.
@@ -314,12 +374,14 @@ internal sealed class ModHudHost
     public void RegisterSquadTabBadge(string modId, Action<MeitouHudContext, SquadView, IMeitouCanvas, UiRect> draw) =>
         _squadTabBadges.Add(new(modId, 0, draw));
 
-    /// <summary>Registers a standalone floating Meitou panel.</summary>
+    /// <summary>
+    /// Registers a standalone floating Meitou panel, under the screen id <see cref="ModInterface.OpenWindow"/> opens it by.
+    /// </summary>
     public void RegisterPanel(string modId, string id, MeitouPanelOptions options, Action<MeitouHudContext, IMeitouCanvas, UiRect> draw)
     {
-        var panel = new ModPanel(modId, id, options, draw);
+        var panel = new ModPanel(modId, id, options, draw) { OpenChanged = () => PanelsChanged?.Invoke() };
         _panels.Add(panel);
-        _panelsById[id] = panel;
+        _panelsById[ModObjects.WindowScreen(modId, id)] = panel;
     }
 
     /// <summary>Registers a theme into <see cref="Themes"/>.</summary>
@@ -333,7 +395,7 @@ internal sealed class ModHudHost
     public bool OpenPanel(string id)
     {
         if (!_panelsById.TryGetValue(id, out var panel) || panel.Faulted) return false;
-        panel.Open = true;
+        panel.SetOpen(true);
         return true;
     }
 
@@ -341,7 +403,7 @@ internal sealed class ModHudHost
     public bool ClosePanel(string id)
     {
         if (!_panelsById.TryGetValue(id, out var panel)) return false;
-        panel.Open = false;
+        panel.SetOpen(false);
         return true;
     }
 
@@ -356,7 +418,7 @@ internal sealed class ModHudHost
             var p = _panels[i];
             if (p.Open && p.Options.Closable)
             {
-                p.Open = false;
+                p.SetOpen(false);
                 return true;
             }
         }
@@ -366,19 +428,33 @@ internal sealed class ModHudHost
 
     #endregion
 
-    #region Drawing
+    #region Docks
 
     /// <summary>
-    /// Draws all registered mod HUD docks using their persisted <see cref="HudLayoutConfig"/> placements.
+    /// Whether dock <paramref name="id"/> (<see cref="DockId"/>) is part of the HUD: registered, not switched off by a fault, and not hidden in
+    /// <paramref name="layout"/>.
+    /// </summary>
+    public bool IsDockShown(string id, HudLayoutConfig layout)
+    {
+        if (!_docks.Exists(d => !d.Faulted && d.FullId.Equals(id, StringComparison.OrdinalIgnoreCase))) return false;
+
+        return !layout.Docks.TryGetValue(id, out var placement) || placement.Visible;
+    }
+
+    /// <summary>
+    /// Draws all registered mod HUD docks using their persisted <see cref="HudLayoutConfig"/> placements. In HUD Edit Mode
+    /// (<paramref name="editing"/>) one with nothing to show is a placeholder, so it can be placed too.
     /// </summary>
     public void DrawDocks(KitCanvas canvas, ModKitCanvasAdapter adapter, MeitouHudContext ctx, HudLayoutConfig layout,
-        float viewportW, float viewportH, float baseScale)
+        float viewportW, float viewportH, float baseScale, bool editing = false)
     {
+        float prevScale = canvas.Scale;
         for (int i = 0; i < _docks.Count; i++)
         {
             var dock = _docks[i];
             if (dock.Faulted) continue;
 
+            dock.LastBounds = default;
             var fallback = new HudDockPlacement
             {
                 Anchor = dock.Options.Anchor,
@@ -386,44 +462,138 @@ internal sealed class ModHudHost
                 OffsetY = dock.Options.OffsetY,
             };
             var placement = layout.GetOrCreate(dock.FullId, fallback);
-            if (!placement.Visible)
-            {
-                dock.LastBounds = default;
-                continue;
-            }
+            if (!placement.Visible) continue;
 
-            float prevScale = canvas.Scale;
+            var size = DockSize(dock, placement, ctx);
+            if (dock.Faulted || size is null && !editing) continue;
+
             canvas.Scale = baseScale * placement.Scale;
-            float dockW = dock.Options.Resizable && placement.Width is { } cw ? cw : dock.Options.Width;
-            float dockH = dock.Options.Resizable && placement.Height is { } ch ? ch : dock.Options.Height;
-            var rect = placement.ResolveRect(viewportW, viewportH, dockW, dockH, baseScale);
-            dock.LastBounds = rect;
-            canvas.Input.RegisterHitArea(rect);
+            var (width, height) = size ?? PlaceholderSize(dock);
+            if (dock.Faulted) continue;
 
-            adapter.Scope = (uint)StringComparer.Ordinal.GetHashCode(dock.FullId);
-            try
-            {
-                canvas.Plate(rect);
-                canvas.Renderer.PushClip(rect);
-                dock.Draw(ctx, adapter);
-                canvas.Renderer.PopClip();
-            }
-            catch (Exception e)
-            {
-                canvas.Renderer.PopClip();
-                dock.Faulted = true;
-                CodeModFaults.Tell(dock.ModId, e);
-            }
+            dock.LastBounds = placement.ResolveRect(viewportW, viewportH, width, height, baseScale);
+            if (size is null) DrawPlaceholder(canvas, dock);
+            else DrawDock(canvas, adapter, ctx, dock);
+        }
 
-            canvas.Scale = prevScale;
+        canvas.Scale = prevScale;
+    }
+
+    /// <summary>
+    /// The logical size of <paramref name="dock"/> this frame: what it measures (null: nothing to show, also when its callback throws, which turns
+    /// it off), else the player's resize or its options'.
+    /// </summary>
+    static (float Width, float Height)? DockSize(ModDock dock, HudDockPlacement placement, MeitouHudContext ctx)
+    {
+        var options = dock.Options;
+        if (options.Measure is null)
+            return dock.Resizable ? (placement.Width ?? options.Width, placement.Height ?? options.Height) : (options.Width, options.Height);
+
+        try
+        {
+            return options.Measure(ctx) is { } size && size.X > 0f && size.Y > 0f && float.IsFinite(size.X + size.Y) ? (size.X, size.Y) : null;
+        }
+        catch (Exception e)
+        {
+            dock.Fault("size", e);
+            return null;
         }
     }
+
+    /// <summary>
+    /// The logical size of <paramref name="dock"/>'s placeholder in HUD Edit Mode; a callback that throws turns the dock off.
+    /// </summary>
+    static (float Width, float Height) PlaceholderSize(ModDock dock)
+    {
+        try
+        {
+            if (dock.Options.Placeholder?.Invoke() is { } size) return (size.X, size.Y);
+        }
+        catch (Exception e)
+        {
+            dock.Fault("placeholder", e);
+        }
+
+        return (dock.Options.Width, dock.Options.Height);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="dock"/> is drawn bare now (<see cref="MeitouDockOptions.Bare"/>); a callback that throws turns the dock off.
+    /// </summary>
+    static bool IsBare(ModDock dock)
+    {
+        try
+        {
+            return dock.Options.Bare?.Invoke() ?? false;
+        }
+        catch (Exception e)
+        {
+            dock.Fault("bare", e);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Draws <paramref name="dock"/> at its <see cref="ModDock.LastBounds"/>: on a plate that takes the pointer, or
+    /// (<see cref="MeitouDockOptions.Bare"/>) on nothing, only its widgets taking it.
+    /// </summary>
+    static void DrawDock(KitCanvas canvas, ModKitCanvasAdapter adapter, MeitouHudContext ctx, ModDock dock)
+    {
+        var rect = dock.LastBounds;
+        bool bare = IsBare(dock);
+        if (dock.Faulted) return;
+
+        if (!bare) canvas.Input.RegisterHitArea(rect);
+
+        adapter.Enter(dock.ModId, (uint)StringComparer.Ordinal.GetHashCode(dock.FullId));
+        adapter.RegistersHitAreas = bare;
+        try
+        {
+            if (!bare) canvas.Plate(rect);
+            canvas.Renderer.PushClip(rect);
+            dock.Draw(ctx, adapter, rect);
+        }
+        catch (Exception e)
+        {
+            dock.Fault("draw", e);
+        }
+
+        canvas.Renderer.PopClip();
+        adapter.RegistersHitAreas = false;
+    }
+
+    /// <summary>
+    /// Draws the stand-in of <paramref name="dock"/> in HUD Edit Mode while it has nothing to show: a plate with its title.
+    /// </summary>
+    static void DrawPlaceholder(KitCanvas canvas, ModDock dock)
+    {
+        var rect = dock.LastBounds;
+        float size = 12f * canvas.Scale;
+        canvas.Plate(rect);
+        canvas.DrawCenteredText(canvas.Renderer.FitText(dock.Options.Title, rect.Width - size, size), rect, size, canvas.Tokens.Main);
+    }
+
+    #endregion
+
+    #region Drawing
 
     /// <summary>Whether any mod inspector section is registered.</summary>
     public bool HasInspectorSections => _inspectorSections.Count > 0;
 
     /// <summary>Whether any mod utility pill is registered.</summary>
     public bool HasUtilityPills => _utilityPills.Count > 0;
+
+    /// <summary>
+    /// How many buttons the mods add to a column of the Command Dock (one that threw is no longer there): the dock makes room for that many.
+    /// </summary>
+    public int CountOf(DockColumn column)
+    {
+        int n = 0;
+        foreach (var entry in ButtonsOf(column))
+            if (!entry.Faulted) n++;
+
+        return n;
+    }
 
     /// <summary>Whether any mod portrait overlay is registered.</summary>
     public bool HasPortraitOverlays => _portraitOverlays.Count > 0;
@@ -435,6 +605,72 @@ internal sealed class ModHudHost
     /// Whether any mod Overview tab toolbar button is registered.
     /// </summary>
     public bool HasOverviewTabButtons => _overviewTabButtons.Count > 0;
+
+    /// <summary>
+    /// The mods' buttons of a column of the Command Dock.
+    /// </summary>
+    List<ButtonEntry> ButtonsOf(DockColumn column) => column switch
+    {
+        DockColumn.Nav => _navButtons,
+        DockColumn.Stances => _stanceToggles,
+        _ => _fieldActions,
+    };
+
+    /// <summary>
+    /// The registration call a column's buttons come from, for the log.
+    /// </summary>
+    static string CallOf(DockColumn column) => column switch
+    {
+        DockColumn.Nav => nameof(MeitouUiApi.AddNavButton),
+        DockColumn.Stances => nameof(MeitouUiApi.AddStanceToggle),
+        _ => nameof(MeitouUiApi.AddFieldAction),
+    };
+
+    /// <summary>
+    /// Draws the mods' buttons of <paramref name="column"/>, <paramref name="across"/> side by side from <paramref name="first"/> on and then the
+    /// next row, <paramref name="gap"/> between them, in the look of the column's own (toggles among the stances). One whose callback throws is
+    /// turned off with a line in the log.
+    /// </summary>
+    public void DrawButtons(KitCanvas canvas, MeitouHudContext ctx, DockColumn column, UiRect first, int across, float gap)
+    {
+        var buttons = ButtonsOf(column);
+        int slot = 0;
+        for (int i = 0; i < buttons.Count; i++) // a callback may add another
+        {
+            var entry = buttons[i];
+            if (entry.Faulted) continue;
+
+            var r = first with { X = first.X + slot % across * (first.Width + gap), Y = first.Y + slot / across * (first.Height + gap) };
+            slot++;
+            try
+            {
+                if (DrawButton(canvas, column, entry, entry.IsOn(ctx), r)) entry.OnClick(ctx);
+            }
+            catch (Exception e)
+            {
+                entry.Faulted = true;
+                ModHookLog.TurnedOff(entry.ModId, $"{CallOf(column)}:{entry.Id}", e);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Draws one of the mods' buttons in <paramref name="r"/>, its label shortened to fit; whether it was clicked.
+    /// </summary>
+    static bool DrawButton(KitCanvas canvas, DockColumn column, ButtonEntry entry, bool on, UiRect r)
+    {
+        float s = canvas.Scale;
+        if (column == DockColumn.Stances)
+        {
+            string toggle = canvas.Renderer.FitText(entry.Label, MathF.Max(0f, r.Width - KitCanvas.StanceLabelInset * s),
+                KitCanvas.StanceFontSize * s, 0.6f * s, uppercase: true);
+            return canvas.StanceToggle(entry.WidgetId, r, toggle, on, tooltip: entry.Tooltip);
+        }
+
+        float fontSize = column == DockColumn.Nav ? 12f : 11f; // the column's own
+        string label = canvas.Renderer.FitText(entry.Label, MathF.Max(0f, r.Width - 8f * s), fontSize * s, 0.6f * s, uppercase: true);
+        return canvas.ForgedButton(entry.WidgetId, r, label, selected: on, fontSize: fontSize, tooltip: entry.Tooltip);
+    }
 
     /// <summary>
     /// Draws any visible, non-faulted mod toolbar buttons registered for <paramref name="activeTab"/> across <paramref name="barR"/>,
@@ -506,7 +742,7 @@ internal sealed class ModHudHost
             catch (Exception e)
             {
                 entry.Faulted = true;
-                CodeModFaults.Tell(entry.ModId, e);
+                ModHookLog.TurnedOff(entry.ModId, $"{nameof(MeitouUiApi.AddOverviewTabButton)}:{entry.Label}", e);
                 return false;
             }
             if (!show) return false;
@@ -521,7 +757,7 @@ internal sealed class ModHudHost
             catch (Exception e)
             {
                 entry.Faulted = true;
-                CodeModFaults.Tell(entry.ModId, e);
+                ModHookLog.TurnedOff(entry.ModId, $"{nameof(MeitouUiApi.AddOverviewTabButton)}:{entry.Label}", e);
                 return false;
             }
         }
@@ -541,7 +777,7 @@ internal sealed class ModHudHost
         catch (Exception e)
         {
             entry.Faulted = true;
-            CodeModFaults.Tell(entry.ModId, e);
+            ModHookLog.TurnedOff(entry.ModId, $"{nameof(MeitouUiApi.AddOverviewTabButton)}:{entry.Label}", e);
         }
     }
 
@@ -553,9 +789,9 @@ internal sealed class ModHudHost
         {
             var entry = _inspectorSections[i];
             if (entry.Faulted || entry.Callback.Target != target) continue;
-            adapter.Scope = (uint)(0x7100 + i);
+            adapter.Enter(entry.ModId, (uint)(0x7100 + i));
             try { entry.Callback.Draw(ctx, adapter, rect); }
-            catch (Exception e) { entry.Faulted = true; CodeModFaults.Tell(entry.ModId, e); }
+            catch (Exception e) { entry.Faulted = true; ModHookLog.TurnedOff(entry.ModId, nameof(MeitouUiApi.AddInspectorSection), e); }
         }
     }
 
@@ -573,7 +809,7 @@ internal sealed class ModHudHost
             var entry = _utilityPills[i];
             if (entry.Faulted) continue;
             var r = new UiRect(x, stripRect.Y, pillW, stripRect.Height);
-            adapter.Scope = (uint)(0x7200 + i);
+            adapter.Enter(entry.ModId, (uint)(0x7200 + i));
             try
             {
                 entry.Callback(ctx, adapter, r);
@@ -581,7 +817,7 @@ internal sealed class ModHudHost
             catch (Exception e)
             {
                 entry.Faulted = true;
-                CodeModFaults.Tell(entry.ModId, e);
+                ModHookLog.TurnedOff(entry.ModId, nameof(MeitouUiApi.AddUtilityPill), e);
             }
 
             x += pillW + 6f * adapter.Scale;
@@ -597,9 +833,9 @@ internal sealed class ModHudHost
         {
             var entry = _portraitOverlays[i];
             if (entry.Faulted) continue;
-            adapter.Scope = (uint)(0x7300 + i);
+            adapter.Enter(entry.ModId, (uint)(0x7300 + i));
             try { entry.Callback(ctx, member, adapter, frameRect); }
-            catch (Exception e) { entry.Faulted = true; CodeModFaults.Tell(entry.ModId, e); }
+            catch (Exception e) { entry.Faulted = true; ModHookLog.TurnedOff(entry.ModId, nameof(MeitouUiApi.AddPortraitOverlay), e); }
         }
     }
 
@@ -610,9 +846,9 @@ internal sealed class ModHudHost
         {
             var entry = _squadTabBadges[i];
             if (entry.Faulted) continue;
-            adapter.Scope = (uint)(0x7400 + i);
+            adapter.Enter(entry.ModId, (uint)(0x7400 + i));
             try { entry.Callback(ctx, squad, adapter, tabRect); }
-            catch (Exception e) { entry.Faulted = true; CodeModFaults.Tell(entry.ModId, e); }
+            catch (Exception e) { entry.Faulted = true; ModHookLog.TurnedOff(entry.ModId, nameof(MeitouUiApi.AddSquadTabBadge), e); }
         }
     }
 
@@ -650,7 +886,7 @@ internal sealed class ModHudHost
                 var closeR = new UiRect(headR.X + headR.Width - closeSz - 6f * baseScale, headR.Y + (headH - closeSz) * 0.5f, closeSz, closeSz);
                 if (canvas.ForgedButton(KitMotion.Id(0x7500u, i), closeR, "x", fontSize: 11f, uppercase: false))
                 {
-                    panel.Open = false;
+                    panel.SetOpen(false);
                     continue;
                 }
             }
@@ -676,7 +912,7 @@ internal sealed class ModHudHost
             }
 
             canvas.Plate(bodyR);
-            adapter.Scope = (uint)StringComparer.Ordinal.GetHashCode(panel.Id);
+            adapter.Enter(panel.ModId, (uint)StringComparer.Ordinal.GetHashCode(panel.Id));
             try
             {
                 canvas.Renderer.PushClip(bodyR);
@@ -687,8 +923,8 @@ internal sealed class ModHudHost
             {
                 canvas.Renderer.PopClip();
                 panel.Faulted = true;
-                panel.Open = false;
-                CodeModFaults.Tell(panel.ModId, e);
+                panel.SetOpen(false);
+                ModHookLog.TurnedOff(panel.ModId, $"{nameof(MeitouUiApi.AddPanel)}:{panel.Id}", e);
             }
         }
 

@@ -141,6 +141,21 @@ public sealed class WorldEmitters(WwisePlayer player)
     }
 
     /// <summary>
+    /// Removes the emitters of the furniture a town house's layouts place (their keys are <paramref name="house"/>, "/" and the object's), and with
+    /// <paramref name="own"/> the building's too.
+    /// </summary>
+    public void RemoveHouse(string house, bool own)
+    {
+        foreach (string key in _emitters.Keys.Where(key => own && key == house || IsFurnitureOf(key, house)).ToArray()) Remove(key);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="key"/> is that of an object the layouts of <paramref name="house"/> place.
+    /// </summary>
+    public static bool IsFurnitureOf(string key, string house) =>
+        key.Length > house.Length && key[house.Length] == '/' && key.StartsWith(house, StringComparison.Ordinal);
+
+    /// <summary>
     /// Whether an emitter with this key exists.
     /// </summary>
     public bool Contains(string key) => _emitters.ContainsKey(key);
@@ -244,12 +259,13 @@ public sealed class WorldEmitters(WwisePlayer player)
     }
 
     /// <summary>
-    /// The one rule for which emitters take <see cref="MachineGain"/>: those that need power, which only a building's machine has (the effects',
-    /// map features' and foliage's are forced off). Their object is the emitter's own, so nothing else sets its gain.
+    /// The one rule for which emitters take <see cref="MachineGain"/>: those that need power or scale with machine efficiency (such as ovens),
+    /// which only a building's machine has (the effects', map features' and foliage's have both forced off). Their object is the emitter's own, so
+    /// nothing else sets its gain.
     /// </summary>
     void ApplyMachineGain(Emitter e)
     {
-        if (e.Sound.NeedsPower) player.SetObjectGain(e.Object, _machineGain);
+        if (e.Sound.NeedsPower || e.Sound.EfficiencyMultiplier > 0) player.SetObjectGain(e.Object, _machineGain);
     }
 
     /// <summary>

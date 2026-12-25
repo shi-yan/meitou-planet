@@ -6,7 +6,7 @@ namespace Meitou.Simulation.Replication;
 public enum SegmentKind : byte
 {
     /// <summary>
-    /// A zone's public characters (<see cref="ReplicationSend.ZoneKeyframe"/>, <see cref="ReplicationSend.ZoneDelta"/>); the key is a zone key.
+    /// A zone's characters and spatial members, or a separate player building stream (<see cref="ZoneKeys.BuildingStream"/>).
     /// </summary>
     Zone = 1,
 
@@ -34,6 +34,11 @@ public enum SegmentKind : byte
     /// The events of a send a client's streams wanted (<see cref="WorldEventSend.Segment"/>); the bytes <see cref="WorldEventDecoder"/> reads.
     /// </summary>
     Events = 6,
+
+    /// <summary>
+    /// The building streams in range, including empty zones so a replica can distinguish an unload from a demolition.
+    /// </summary>
+    BuildingView = 7,
 }
 
 /// <summary>
@@ -60,7 +65,7 @@ public static class ReplicationFrame
     /// <summary>
     /// The format's version.
     /// </summary>
-    public const byte Version = 3;
+    public const byte Version = 4;
 
     /// <summary>
     /// The bit of a segment's kind byte that says it is a keyframe.

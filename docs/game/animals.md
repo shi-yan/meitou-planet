@@ -35,13 +35,21 @@ Pose/LOD distances can scale by animal size in engine, not original scheduler pr
   bounty fields, `unique`, `faction importance`, `sounds`; references `race` (every record, value 100), `weapon`,
   `weapon level`, `stats` (only the Leviathan), `faction` (only the Landbat), `animations`, `strafe anim`,
   `turning anim`, `death items`, `backpack`, `AI Goals`, `bird attractor`.
-- **Observed** (merged data of the owner's 662 mods, `meitou-tools characters`): 4 of 200 animal records with a race list give every entry chance 0 (mods'
-  single-race animals: Great Beak Thing, Whistler, Pack Bull, Oddly Friendly Great Beak Thing; one has no chance above 0 and one RACE entry). Meitou took the first entry with a
-  chance above 0, found none and built no look: the animal was invisible (a blue square far off). Now `CharacterAppearance.AnimalRaceId`: first entry with a chance above 0, else the
-  first entry. **Verified** (decompile, `Faction::chooseARace` `FUN_1407ff1a0`, whose `param_2 + 0x50 == 0x4c` test is the ANIMAL_CHARACTER type 76): the weighted map is built by
-  `FUN_1409b9400`, which adds only entries with a value above 0; with the map empty and the list non-empty, `FUN_1400b64b0(record, "race", 0, ...)` returns the list's entry 0
-  (no draw), and only if that does not resolve does it fall back to the faction's races. No race at all: Greenlander by id (the person rule). A character with no look draws as a faction-coloured square (`CharacterFeed.DrawMarkers`),
-  so a failed look is logged once (`warning   no appearance for ...`); an animal without a race now takes the Greenlander RACE instead of a square.
+- **Verified** (decompile, `Faction::chooseARace` `FUN_1407ff1a0`, called by `FUN_140581770` for both CHARACTER and ANIMAL_CHARACTER): the
+  `param_2 + 0x50 == 0x4c` test (ANIMAL_CHARACTER type 76) skips the squad template's `race override`. Otherwise an animal picks its race the same
+  way as a person: `FUN_1409b9400` builds a weighted map of `race` entries with `val0` above 0 and draws proportionally; if the map is empty and the
+  list is non-empty, `FUN_1400b64b0(record, "race", 0, ...)` returns entry 0 (no draw), and only if that does not resolve does it fall back to the
+  faction's `races`, else Greenlander (`17-gamedata.quack`). **Observed** (merged data of 662 mods, `meitou-tools characters`): 4 of 200 animal
+  records with a race list give every entry chance 0 (mods' single-race animals such as Great Beak Thing). Meitou:
+  `CharacterGenerator.ChooseAnimalRace` rolls an animal's race per spawn seed (ignoring squad-template `race override`), `CharacterAppearance.AnimalRaceId`
+  gives the default race when no seed is present, `GeneratedAppearances` shares one look per animal record, rolled race and worn bag, and
+  `SaveCapture` / `SavedCharacters` save and restore the chosen race. A failed look is logged once (`warning   no appearance for ...`).
+- A mod that holds a full copy of another mod's race with `body texture male` empty takes the texture away when it loads later: an empty value
+  overwrites as any other does. The original's `AppearanceManager::setupData` (`FUN_14007d480`) then sets no texture on the clone of the
+  `Creature` material, whose diffuse unit names none itself, so the shader reads an empty slot (read, not run). Meitou draws such a body plain white
+  and logs the race once with the mods that define or change it (`warning   race '...' has no body texture (from, in load order: ...)`).
+- **Observed** with `meitou-tools record Garru` and the Vulkan sleigh. Animal `42201-rebirth.mod` uses race
+  `3998-gamedata.base` and `data/animal/meshes/pack_beast.mesh`. The rig plays `idle1` and `run` directly.
 - The `race` is an ordinary RACE record (Beak Thing, Bonedog, Garru, Bull, Goat, Leviathan, Spider, Crab...), with
   the anatomy, blood, speeds and footprint of [character-stats.md "Races"](character-stats.md#races); the
   animals' forelegs are ARM parts ([character-stats.md](character-stats.md)).
@@ -74,7 +82,7 @@ Pose/LOD distances can scale by animal size in engine, not original scheduler pr
 | Character slot | Human | Animal | Used by |
 | --- | --- | --- | --- |
 | 0x238 (`vfunc_71`) | 1 | `HP mult` (`+0x6dc`; read by `14062f000`, 1 when 0 or below) | part body scale (+0x5c), blood capacity |
-| 0x250 (`vfunc_74`) | the humanoid stats object | null | blood capacity uses s = 1; the hit path cannot sever limbs |
+| 0x250 (`vfunc_74`) | the humanoid stats object | null | blood capacity uses s = 1; the hit path cannot sever limbs (`FUN_14064edc0` also returns at once when `vfunc 0x248` `asAnimal` is non-null, so eating, racks and worsening ticks never sever animal limbs either; **Verified**) |
 | 0x390 (`vfunc_114`) | 1 | lerp(`+0x700`, `scale min`, `scale max`) | part HP multiplier (+0x58, rewritten each tick), blood capacity, hunger rate |
 | 0x398 (`vfunc_115`) | 1 | `+0x700`, the age ([Ageing](#ageing)) | the stats multiplier `+0x34`, the save's `age`, the run value's (0.5 + 0.5 x age) (`FUN_140883db0`, **Verified** by decompile: a pup at 0.2 runs at 0.6 of an adult's value; Meitou `Speed.RunValue`) |
 
@@ -193,8 +201,7 @@ decompile), so a grown animal's run slows and starts at a higher speed with its 
 - The load (`FUN_14062a130`, `FUN_14074a3d0`, **Verified** by decompile): when the new animal wears a bag, each entry of its squad template's `vendors` list, or with none there of its own
   `inventory` list (VENDOR_LISTs too; no base animal has one), puts the list's `items count` items (40 when below 1) into the bag: picks as an item slot's
   ([`FUN_1409540d0`](factions-squads-towns.md#loose-items-in-buildings), for the animal's faction), at most twice as many tries, a pick that does not fit is destroyed. No chance, weight or
-  `is trader` test. So the pack animals of any squad with `vendors` carry goods: all a Traders Guild `Caravan` sells ([who trades](economy.md#who-trades)). Meitou: `PackLoad`, not for a
-  homeless trader squad, whose squad stock stands in for its bags. The animal's `inventory` list gives nothing else: the setup makes no items of its
+  `is trader` test. So the pack animals of any squad with `vendors` carry goods: all a Traders Guild `Caravan` sells ([who trades](economy.md#who-trades)). Meitou: `PackLoad` loads every new pack animal's bag (for a homeless trader squad, `TradeSystem.RefillSquadBags` later clears and replaces the squad's bags with the shop fill, as `FUN_14095ab10` does). The animal's `inventory` list gives nothing else: the setup makes no items of its
   entries, with or without a bag (**Verified** by decompile of `FUN_14062a130`: after the grids and the `backpack` list it reads `inventory` only for
   this load, then adds the death items), and the item factory makes no item of a VENDOR_LIST (`FUN_140580750` returns at once for type 49). Meitou
   the same, for every animal, a start squad's and a town's included (`ItemFactory.Build`, `ItemFactory.Info`, `PackLoad`; #2806).
@@ -210,11 +217,13 @@ decompile), so a grown animal's run slows and starts at a higher speed with its 
   and stock right-clicked while a trade shows the dog's window is refused the same way and stays in stock, nothing paid (**Observed**, original). Meitou: `InventoryCommands.MainClosed`, drawn disabled; drops, right-click moves and pick-ups skip it (but for
   food it fetches to eat: [Eating](character-stats.md#eating)), and gives, trade buys and a held item's return past its old cell put grid items into the
   worn bag only (`Inventory.Add` with the main grid shut; the return into the bag is **Observed** in the original,
-  [holding an item](ui-screens.md#6-inventory-trade-dialogue-build)); what is in it can still be taken out.
+  [holding an item](ui-screens.md#6-inventory-trade-dialogue-build)), as do a take from a machine and a take-all (#3633). What is in it can still be taken out: while
+  it holds anything but death items the window shows the grid, disabled, without them (an engine choice; the original's window leaves it out
+  whatever it holds).
 - The worn bag is drawn on the animal: Garru Backpack's `pack_beast_luggage.mesh` and rebirth.mod's Bull Backpack `bull_bags.mesh` are skinned to skeletons
   whose bone handles and names match `pack_beast.skeleton` and `bull.skeleton` (**Verified**, 44 and 37 bones compared), so they share the body's skeleton
   as a person's clothing does; the material is the CONTAINER's `material` (gar backpack). Meitou: `CharacterAppearance.BuildAnimal` with the bag in
-  `backpack_attach`, one shared look per species and bag (`GeneratedAppearances.CreateAnimal`), swapped when the bag changes.
+  `backpack_attach`, one shared look per animal record, race and bag (`GeneratedAppearances.CreateAnimal`), swapped when the bag changes.
 - Nothing else ties the bag to the squad: it is an ordinary inventory (feeding from squad mates reads it, [simulation](../simulation.md#items-and-eating)).
 
 Meitou: `ItemFactory.AddAnimalBackpacks`.

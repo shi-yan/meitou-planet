@@ -18,4 +18,4 @@ printf '%s\n' '{"graphicsPreset":"Extreme"}' > "$profile/meitou.user.json"
 MEITOU_PLANET_FILM=1 MEITOU_PLANET_PROFILE="$profile" ./planet.sh --zeppelin --wildlife --headless --no-audio \
     --cache-root "$cache" --upscaler taa --render-scale native \
     --reflection-samples 8 --water-waves 256 --particle-divisor 1 --anisotropy 16 \
-    --control-dir "$control" --exec 'pause;gfx "Reflection samples" 3;select --squad'
+    --control-port "${MEITOU_CONTROL_PORT:-0}" --exec 'pause;gfx "Reflection samples" 3;select --squad' | tee "$control/game.log"

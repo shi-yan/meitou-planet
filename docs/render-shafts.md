@@ -22,7 +22,7 @@ scene-layer integration needs depth-aware fallback at discontinuities.
 **Quality** (`Light shafts quality`, High by default): Ultra uses 192 cells across, 80 depth slices and 3 shadow samples per cell
 (about 2.7 times High's samples in the injection); High 160 x 64 x 2; Medium 128 x 48 x 2; Low 96 x 32 x 1. The apply pass stays
 at the render size; the setting changes the froxel grid and sample count, not the effect's
-strength. The Low quality preset turns the shafts off (the `Light shafts` switch) rather than
+strength. The Potato and Low quality presets turn the shafts off (the `Light shafts` switch) rather than
 relying on the low tier. `--ab shafts-half` is a separate experiment for the merged apply pass,
 not a quality tier.
 
@@ -31,6 +31,8 @@ geometry and colour/additive/alpha. A volume's sun share is the length-weighted 
 (near to `near + 0.7/density`) crosses: up to the slice count of reads per volume pixel. A few fixed depths instead stamp
 one copy of a shadow's outline per depth across the volume (**Observed** 2026-11-05: "slices" in a dust storm sphere; robot pit
 block, offscreen: four depths differ from a 32-depth reference by up to 21/255, the slice walk by up to 4/255).
+Past the water plane a volume's path counts as lit (`fogShadowEnd`): the volume runs on to the ground under it, or to the far
+clip through ground cut away under a building, where the grid holds only the terrain's own dark.
 Cloud cover reduces appropriate sun contribution. With `gihybrid`'s
 `clouds` part each sample also takes the cloud shadow (`InjectClouded`, one map read). Air layer is an engine near-ground term,
 separate from original distance haze, with day/key-light-dependent strength.

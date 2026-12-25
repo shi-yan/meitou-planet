@@ -99,6 +99,11 @@ public sealed record GroundItem(int Id, ItemInstance Item, Vector3 Position, Qua
     /// <see cref="GroundItems.Limit"/>; saved as the original's <c>persist</c> handle naming the nest or town.
     /// </summary>
     public int? Camp { get; init; }
+
+    /// <summary>
+    /// Multiplayer expiry for a known discard or severed limb. Never inferred from the draw pose or absence of ownership.
+    /// </summary>
+    internal long ExpiryUtc { get; init; }
 }
 
 /// <summary>
@@ -134,32 +139,122 @@ public sealed class GroundItems
     /// </summary>
     int _nextId = 1;
     /// <summary>
+    /// Count of entries in <see cref="_items"/> currently matching <see cref="Capped"/>, kept in step on every add, claim and removal so
+    /// <see cref="Drop"/> avoids scanning the whole list when below <see cref="Limit"/>.
+    /// </summary>
+    int _cappedCount;
+    /// <summary>
     /// The last record set (<see cref="Holds"/>); null until first asked.
     /// </summary>
-    RecordSet? _records;
+    volatile RecordSet? _records;
     /// <summary>
     /// The <see cref="Revision"/> bumps that only moved items (<see cref="Move(int, Vector3, Quaternion)"/>): they leave the set of items lying on
     /// the ground unchanged.
     /// </summary>
     long _moves;
     /// <summary>
-    /// Lazy id-to-index lookup built only when <see cref="Move(int, Vector3, Quaternion)"/> is used; null until first move so worlds that never move
-    /// items pay nothing. Rebuilt only when <see cref="ContentsRevision"/> changes.
-    /// </summary>
-    Dictionary<int, int>? _indexById;
-    /// <summary>
-    /// The <see cref="ContentsRevision"/> at which <see cref="_indexById"/> was built.
-    /// </summary>
-    long _indexRevision = -1;
-    /// <summary>
     /// The owning world (null for a standalone instance in tests), for serial-phase checks and move observers.
     /// </summary>
     World? _world;
 
     /// <summary>
+    /// Per-zone mutation counters so replication skips re-boxing and re-encoding unchanged ground-item zones.
+    /// </summary>
+    readonly Dictionary<int, long> _zoneRevisions = [];
+
+    /// <summary>
+    /// Frozen snapshot of <see cref="_zoneRevisions"/> as of <see cref="_publishedZonesAt"/>.
+    /// </summary>
+    Dictionary<int, long>? _publishedZoneRevisions;
+
+    /// <summary>
+    /// Chunk size (power of two) for <see cref="Published"/> snapshots so each chunk stays well under the 85 KB LOH threshold and updates copy only
+    /// touched chunks.
+    /// </summary>
+    const int PublishChunkShift = 8, PublishChunkSize = 1 << PublishChunkShift;
+
+    /// <summary>
+    /// The <see cref="Revision"/> <see cref="_publishedZoneRevisions"/> was copied at.
+    /// </summary>
+    long _publishedZonesAt = -1;
+
+    /// <summary>
+    /// Published 256-item chunks reused by reference across publishes when untouched.
+    /// </summary>
+    GroundItemSnapshot[][] _publishedChunks = [];
+
+    /// <summary>
+    /// Lowest item index shifted by a removal since the last <see cref="Published"/> build (<see cref="int.MaxValue"/> when no shift occurred).
+    /// </summary>
+    int _dirtyShiftFrom = int.MaxValue;
+
+    /// <summary>
+    /// Chunk indices modified in place or appended since the last <see cref="Published"/> build.
+    /// </summary>
+    readonly HashSet<int> _dirtyChunks = [];
+
+    /// <summary>
+    /// Marks the single chunk holding item index <paramref name="index"/> dirty for incremental snapshot rebuild.
+    /// </summary>
+    void MarkChunkDirty(int index) => _dirtyChunks.Add(index >> PublishChunkShift);
+
+    /// <summary>
+    /// Marks every chunk at and after <paramref name="index"/> dirty after a list removal shifts tail indices.
+    /// </summary>
+    void MarkShiftDirty(int index)
+    {
+        if (index < _dirtyShiftFrom) _dirtyShiftFrom = index;
+    }
+
+    /// <summary>
+    /// Marks the zone containing <paramref name="position"/> dirty for incremental spatial replication.
+    /// </summary>
+    void TouchZone(Vector3 position)
+    {
+        int key = Replication.ZoneKeys.KeyAt(position.X, position.Z);
+        _zoneRevisions[key] = _zoneRevisions.GetValueOrDefault(key) + 1;
+    }
+
+    /// <summary>
+    /// Frozen per-zone revisions for replication capture; rebuilt only when <see cref="Revision"/> moved.
+    /// </summary>
+    internal IReadOnlyDictionary<int, long> PublishedZoneRevisions()
+    {
+        if (_publishedZonesAt != Revision || _publishedZoneRevisions is null)
+        {
+            _publishedZoneRevisions = new Dictionary<int, long>(_zoneRevisions);
+            _publishedZonesAt = Revision;
+        }
+
+        return _publishedZoneRevisions;
+    }
+
+    /// <summary>
     /// Connects this collection to its owning <paramref name="world"/> for serial-phase checks and move observers.
     /// </summary>
     internal void Bind(World world) => _world = world;
+
+    /// <summary>
+    /// Time discarded weapons, armour, crossbows and prosthetics separately from severed limbs. Keep bags and their contents.
+    /// </summary>
+    long DropDeadline(ItemInstance item, bool discarded)
+    {
+        if (_world?.Settings.Server is null || item.Contents is not null) return 0;
+
+        if (item.ItemFunction == FeedSystem.LimbFunction) return DateTimeOffset.UtcNow.ToUnixTimeSeconds() + TimeSpan.SecondsPerHour;
+        if (!discarded) return 0;
+
+        return item.Type is Data.Fcs.FcsRecordType.Weapon or Data.Fcs.FcsRecordType.Armour
+            or Data.Fcs.FcsRecordType.Crossbow or Data.Fcs.FcsRecordType.LimbReplacement
+            ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() + TimeSpan.SecondsPerDay
+            : 0;
+    }
+
+    /// <summary>
+    /// A slot or camp claiming a saved item takes precedence over its old deadline.
+    /// </summary>
+    internal void Expire(long now) =>
+        RemoveAll(g => g.ExpiryUtc > 0 && g.ExpiryUtc <= now && g.Slot is null && g.Camp is null && g.Item.Contents is null);
 
     /// <summary>
     /// How many items lie on the ground.
@@ -184,12 +279,47 @@ public sealed class GroundItems
     /// item lies owned by the faction it was stolen from: the original keeps the item's <c>ownedby</c> on the ground (<b>Observed</b>,
     /// docs/game/ui-input.md "Ground item labels").
     /// </summary>
-    public void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall = null)
+    public void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall = null) =>
+        Drop(item, position, yaw, fall, discarded: false);
+
+    /// <summary>
+    /// Only explicit discards time out equipment. A limb can fall without a stump animation.
+    /// </summary>
+    internal void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall, bool discarded)
     {
         var rotation = SimRotation.AroundAxis(Vector3.UnitY, yaw);
-        _items.Add(new GroundItem(_nextId++, item, position, rotation) { Dropped = true, Fall = fall, OwnedBy = item.Mark.Faction });
-        for (int extra = _items.Count(Capped) - _limit; extra > 0; extra--) Evict(_items.FindIndex(Capped));
+        var entry = new GroundItem(_nextId++, item, position, rotation)
+        {
+            Dropped = true,
+            Fall = fall,
+            OwnedBy = item.Mark.Faction,
+            ExpiryUtc = DropDeadline(item, discarded),
+        };
+        _items.Add(entry);
+        MarkChunkDirty(_items.Count - 1);
+        if (Capped(entry)) _cappedCount++;
+        TouchZone(position);
+
+        while (_cappedCount > _limit)
+        {
+            int victim = FindFirstCapped();
+            if (victim < 0) break;
+
+            Evict(victim);
+        }
+
         Revision++;
+    }
+
+    /// <summary>
+    /// Index of the oldest entry in <see cref="_items"/> matching <see cref="Capped"/> (-1 when none).
+    /// </summary>
+    int FindFirstCapped()
+    {
+        for (int i = 0; i < _items.Count; i++)
+            if (Capped(_items[i])) return i;
+
+        return -1;
     }
 
     /// <summary>
@@ -198,8 +328,12 @@ public sealed class GroundItems
     /// </summary>
     void Evict(int index)
     {
-        if (_world is { } world) Trading.ItemsGone.Note(world, _items[index].Item);
+        var victim = _items[index];
+        if (Capped(victim)) _cappedCount--;
+        TouchZone(victim.Position);
+        if (_world is { } world) Trading.ItemsGone.Note(world, victim.Item);
         _items.RemoveAt(index);
+        MarkShiftDirty(index);
     }
 
     /// <summary>
@@ -214,8 +348,18 @@ public sealed class GroundItems
     /// </summary>
     public int Place(ItemInstance item, Vector3 position, float yaw, string? slot, int owner, int? camp = null)
     {
-        _items.Add(new GroundItem(_nextId, item, position, SimRotation.AroundAxis(Vector3.UnitY, yaw)) { Dropped = true, Slot = slot,
-                OwnedBy = owner, Camp = camp });
+        var entry = new GroundItem(_nextId, item, position, SimRotation.AroundAxis(Vector3.UnitY, yaw))
+        {
+            Dropped = true,
+            Slot = slot,
+            OwnedBy = owner,
+            Camp = camp,
+        };
+        _items.Add(entry);
+        MarkChunkDirty(_items.Count - 1);
+        if (Capped(entry)) _cappedCount++;
+        TouchZone(position);
+
         Revision++;
         return _nextId++;
     }
@@ -225,10 +369,15 @@ public sealed class GroundItems
     /// </summary>
     public void Claim(int id, string slot, int owner)
     {
-        int k = _items.FindIndex(i => i.Id == id);
+        int k = IndexOf(id);
         if (k < 0) return;
+
         var g = _items[k];
-        _items[k] = g with { Slot = slot, OwnedBy = owner, Dropped = g.Dropped || YawOnly(g.Rotation) };
+        if (Capped(g)) _cappedCount--;
+
+        _items[k] = g with { ExpiryUtc = 0, Slot = slot, OwnedBy = owner, Dropped = g.Dropped || YawOnly(g.Rotation) };
+        MarkChunkDirty(k);
+        TouchZone(g.Position);
         Revision++;
     }
 
@@ -237,10 +386,15 @@ public sealed class GroundItems
     /// </summary>
     public void ClaimCamp(int id, int camp)
     {
-        int k = _items.FindIndex(i => i.Id == id);
+        int k = IndexOf(id);
         if (k < 0) return;
 
-        _items[k] = _items[k] with { Camp = camp };
+        var g = _items[k];
+        if (Capped(g)) _cappedCount--;
+
+        _items[k] = g with { ExpiryUtc = 0, Camp = camp };
+        MarkChunkDirty(k);
+        TouchZone(g.Position);
         Revision++;
     }
 
@@ -251,7 +405,17 @@ public sealed class GroundItems
     /// </summary>
     public void Load(ItemInstance item, Vector3 position, Quaternion rotation, int ownedBy = -1)
     {
-        _items.Add(new GroundItem(_nextId++, item, position, rotation) { OwnedBy = ownedBy, Dropped = NeverPlaced(item.Type, rotation) });
+        var entry = new GroundItem(_nextId++, item, position, rotation)
+        {
+            OwnedBy = ownedBy,
+            Dropped = NeverPlaced(item.Type, rotation),
+            ExpiryUtc = Saving.GroundItemSave.Deadline(item.Saved),
+        };
+        _items.Add(entry);
+        MarkChunkDirty(_items.Count - 1);
+        if (Capped(entry)) _cappedCount++;
+        TouchZone(position);
+
         Revision++;
     }
 
@@ -270,15 +434,35 @@ public sealed class GroundItems
     /// <summary>
     /// The item of <paramref name="id"/>; null when it is gone.
     /// </summary>
-    public GroundItem? Find(int id) => _items.Find(i => i.Id == id);
+    public GroundItem? Find(int id) => IndexOf(id) is >= 0 and int k ? _items[k] : null;
+
+    /// <summary>
+    /// Index of <paramref name="id"/> in <see cref="_items"/> (-1 when gone): ids are handed out in rising order and new items go at the end, so the
+    /// list is always sorted by id.
+    /// </summary>
+    int IndexOf(int id)
+    {
+        int low = 0, high = _items.Count - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) >>> 1;
+            int found = _items[middle].Id;
+            if (found == id) return middle;
+
+            if (found < id) low = middle + 1;
+            else high = middle - 1;
+        }
+
+        return -1;
+    }
 
     /// <summary>
     /// Moves a lying item in place to <paramref name="position"/>, turned <paramref name="rotation"/>, keeping its id and without dropping it again
     /// (docs/modding.md "Ground items"); the host draws it there from the next snapshot. False when it is gone; a no-op (returning true without
     /// bumping <see cref="Revision"/>) when its position and rotation are already equal. Serial phases only; throws in a parallel phase or for a
     /// non-finite position or zero/non-finite rotation. Replaces the entry in <see cref="All"/>, so use an indexed loop or collect moves for
-    /// <see cref="Move(ReadOnlySpan{GroundItemMove})"/> instead of calling this inside a <c>foreach</c> over <see cref="All"/>. Cost: O(1) lookup (a
-    /// lazy index is built once per contents change), and a tick with a move publishes the item list again.
+    /// <see cref="Move(ReadOnlySpan{GroundItemMove})"/> instead of calling this inside a <c>foreach</c> over <see cref="All"/>. Cost: O(log n)
+    /// lookup, and a tick with a move publishes the item list again.
     /// </summary>
     public bool Move(int id, Vector3 position, Quaternion rotation)
     {
@@ -291,6 +475,10 @@ public sealed class GroundItems
         if (was.Position == position && was.Rotation == unit) return true;
 
         _items[k] = was with { Position = position, Rotation = unit };
+        MarkChunkDirty(k);
+        TouchZone(was.Position);
+        if (Replication.ZoneKeys.KeyAt(was.Position.X, was.Position.Z) != Replication.ZoneKeys.KeyAt(position.X, position.Z))
+            TouchZone(position);
         Revision++;
         _moves++;
         if (_world is { GroundItemMoveObservers.Active: true } w)
@@ -324,6 +512,10 @@ public sealed class GroundItems
             if (was.Position == m.Position && was.Rotation == unit) continue;
 
             _items[k] = was with { Position = m.Position, Rotation = unit };
+            MarkChunkDirty(k);
+            TouchZone(was.Position);
+            if (Replication.ZoneKeys.KeyAt(was.Position.X, was.Position.Z) != Replication.ZoneKeys.KeyAt(m.Position.X, m.Position.Z))
+                TouchZone(m.Position);
             moved++;
             events?.Add(new GroundItemMoved(m.Id, was.Item.Record, was.Position, was.Rotation, m.Position, unit));
         }
@@ -364,32 +556,19 @@ public sealed class GroundItems
     }
 
     /// <summary>
-    /// Index of <paramref name="id"/> in <see cref="_items"/> (-1 when gone), using the lazy id index rebuilt only on <see cref="ContentsRevision"/>
-    /// changes.
-    /// </summary>
-    int IndexOf(int id)
-    {
-        long contents = ContentsRevision;
-        if (_indexById is null || _indexRevision != contents)
-        {
-            _indexById ??= new Dictionary<int, int>(_items.Count);
-            _indexById.Clear();
-            for (int i = 0; i < _items.Count; i++) _indexById[_items[i].Id] = i;
-            _indexRevision = contents;
-        }
-
-        return _indexById.TryGetValue(id, out int index) ? index : -1;
-    }
-
-    /// <summary>
     /// Takes an item off the ground (null when it is gone).
     /// </summary>
     public GroundItem? Take(int id)
     {
-        int k = _items.FindIndex(i => i.Id == id);
+        int k = IndexOf(id);
         if (k < 0) return null;
+
         var taken = _items[k];
+        if (Capped(taken)) _cappedCount--;
+        TouchZone(taken.Position);
+
         _items.RemoveAt(k);
+        MarkShiftDirty(k);
         Revision++;
         return taken;
     }
@@ -400,13 +579,16 @@ public sealed class GroundItems
     /// </summary>
     internal int RemoveAll(Predicate<GroundItem> match)
     {
-        int kept = 0;
+        int kept = 0, firstRemoved = int.MaxValue;
         var world = _world;
         for (int i = 0; i < _items.Count; i++)
         {
             var g = _items[i];
             if (match(g))
             {
+                if (firstRemoved == int.MaxValue) firstRemoved = i;
+                if (Capped(g)) _cappedCount--;
+                TouchZone(g.Position);
                 if (world is not null) Trading.ItemsGone.Note(world, g.Item);
                 continue;
             }
@@ -419,6 +601,7 @@ public sealed class GroundItems
         if (gone > 0)
         {
             _items.RemoveRange(kept, gone);
+            MarkShiftDirty(firstRemoved);
             Revision++;
         }
 
@@ -430,8 +613,88 @@ public sealed class GroundItems
     /// </summary>
     internal IReadOnlyList<GroundItemSnapshot> Published()
     {
-        if (_publishedAt != Revision) (_published, _publishedAt) = ([.. _items.Select(Publish)], Revision);
+        if (_publishedAt != Revision) (_published, _publishedAt) = (PublishAll(), Revision);
         return _published;
+    }
+
+    /// <summary>
+    /// Builds an immutable chunked snapshot list reusing untouched 256-item chunks by reference so drops, moves and claims never allocate a
+    /// multi-megabyte LOH array.
+    /// </summary>
+    IReadOnlyList<GroundItemSnapshot> PublishAll()
+    {
+        int count = _items.Count;
+        if (count == 0)
+        {
+            _publishedChunks = [];
+            _dirtyShiftFrom = int.MaxValue;
+            _dirtyChunks.Clear();
+            return [];
+        }
+
+        int chunkCount = (count + PublishChunkSize - 1) >> PublishChunkShift;
+        var nextChunks = new GroundItemSnapshot[chunkCount][];
+        int prevChunks = _publishedChunks.Length;
+        for (int c = 0; c < chunkCount; c++)
+        {
+            int start = c << PublishChunkShift;
+            int len = Math.Min(PublishChunkSize, count - start);
+            // A removal shifts every item from its index on, so the chunk holding it changes too.
+            if (c < prevChunks && start + len <= _dirtyShiftFrom && !_dirtyChunks.Contains(c) && _publishedChunks[c].Length == len)
+            {
+                nextChunks[c] = _publishedChunks[c];
+                continue;
+            }
+
+            var chunk = new GroundItemSnapshot[len];
+            for (int j = 0; j < len; j++) chunk[j] = Publish(_items[start + j]);
+            nextChunks[c] = chunk;
+        }
+
+        _publishedChunks = nextChunks;
+        _dirtyShiftFrom = int.MaxValue;
+        _dirtyChunks.Clear();
+        return new ChunkedSnapshots(nextChunks, count);
+    }
+
+    /// <summary>
+    /// Immutable chunked <see cref="IReadOnlyList{T}"/> over 256-item <see cref="GroundItemSnapshot"/> slabs.
+    /// </summary>
+    sealed class ChunkedSnapshots(GroundItemSnapshot[][] chunks, int count) : IReadOnlyList<GroundItemSnapshot>
+    {
+        /// <summary>
+        /// Total item count across all chunks.
+        /// </summary>
+        public int Count => count;
+
+        /// <summary>
+        /// Item at <paramref name="index"/>.
+        /// </summary>
+        public GroundItemSnapshot this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)count) throw new ArgumentOutOfRangeException(nameof(index));
+                return chunks[index >> PublishChunkShift][index & (PublishChunkSize - 1)];
+            }
+        }
+
+        /// <summary>
+        /// Enumerates every item in index order.
+        /// </summary>
+        public IEnumerator<GroundItemSnapshot> GetEnumerator()
+        {
+            for (int c = 0; c < chunks.Length; c++)
+            {
+                var chunk = chunks[c];
+                for (int j = 0; j < chunk.Length; j++) yield return chunk[j];
+            }
+        }
+
+        /// <summary>
+        /// Non-generic enumerator.
+        /// </summary>
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>
@@ -446,33 +709,36 @@ public sealed class GroundItems
         };
 
     /// <summary>
-    /// Whether an item of <paramref name="record"/> lies on the ground: a quick test before a finder's scan. The record set is made again only when
-    /// <see cref="Revision"/> changed (an item's record never changes); a set once made is only read, so the parallel think may ask too.
+    /// Whether an item of <paramref name="record"/> lies on the ground.
     /// </summary>
-    public bool Holds(string record)
+    public bool Holds(string record) => RecordsLying().First.ContainsKey(record);
+
+    /// <summary>
+    /// Item indices by record, oldest first. Moves replace the item at its index, so only a contents change needs a rebuild. Parallel readers
+    /// can each build the same immutable index.
+    /// </summary>
+    internal RecordSet RecordsLying()
     {
         var set = _records;
         long contents = ContentsRevision;
-        if (set is null || set.Revision != contents) _records = set = new RecordSet(contents, RecordsLying());
+        if (set is not null && set.Revision == contents) return set;
 
-        return set.Records.Contains(record);
+        var first = new Dictionary<string, int>(StringComparer.Ordinal);
+        var next = new int[_items.Count];
+        for (int i = _items.Count - 1; i >= 0; i--)
+        {
+            string record = _items[i].Item.Record;
+            next[i] = first.GetValueOrDefault(record, -1);
+            first[record] = i;
+        }
+
+        return _records = new RecordSet(contents, first, next);
     }
 
     /// <summary>
-    /// The records of the items on the ground.
+    /// First index per record and the next index of the same record for each item (-1 ends the chain).
     /// </summary>
-    HashSet<string> RecordsLying()
-    {
-        var records = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var i in _items) records.Add(i.Item.Record);
-
-        return records;
-    }
-
-    /// <summary>
-    /// The records lying on the ground (<see cref="Holds"/>) as of <paramref name="Revision"/>.
-    /// </summary>
-    sealed record RecordSet(long Revision, HashSet<string> Records);
+    internal sealed record RecordSet(long Revision, Dictionary<string, int> First, int[] Next);
 
     /// <summary>
     /// The last published list.

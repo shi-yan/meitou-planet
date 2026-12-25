@@ -94,6 +94,11 @@ sealed class SettingsCanvas(SettingsMenu menu)
     internal UiRect ChoiceAnchor;
 
     /// <summary>
+    /// Maximum visible options and their logical row height in an open drop-down.
+    /// </summary>
+    internal const int ChoiceVisibleRows = 6, ChoiceRowHeight = 24;
+
+    /// <summary>
     /// The list whose fade-in is running.
     /// </summary>
     internal SettingsMenu.Choice? AnimatedChoice;
@@ -306,9 +311,9 @@ sealed class SettingsCanvas(SettingsMenu menu)
     }
 
     /// <summary>
-    /// A flat horizontal underline tab (used for Graphics sub-tabs to avoid rows of heavy boxed buttons).
+    /// A flat horizontal underline tab (used for Graphics sub-tabs to avoid rows of heavy boxed buttons), with an optional brass dot when modified.
     /// </summary>
-    internal void UnderlineTab(string label, UiRect at, Action action, bool selected)
+    internal void UnderlineTab(string label, UiRect at, Action action, bool selected, bool marked = false)
     {
         bool hovered = at.Contains(menu.Pointer.X, menu.Pointer.Y);
         float hover = menu.Motion.Hover("tab:" + label, hovered);
@@ -316,6 +321,15 @@ sealed class SettingsCanvas(SettingsMenu menu)
 
         var ink = selected ? LightInk : Vector4.Lerp(MutedInk, MainInk, hover);
         Text(label, at, 13, ink, "Center");
+
+        if (marked)
+        {
+            float textW = TextWidth(Loc.Tr(label), 13) * menu.Scale;
+            float dot = MathF.Max(4, MathF.Round(4.5f * menu.Scale));
+            float dotX = MathF.Min(at.X + at.Width - dot - 3 * menu.Scale, at.X + (at.Width + textW) / 2 + 4 * menu.Scale);
+            float dotY = at.Y + (at.Height - dot) / 2;
+            Rect(new(dotX, dotY, dot, dot), Brass);
+        }
 
         if (selected)
         {
@@ -456,6 +470,35 @@ sealed class SettingsCanvas(SettingsMenu menu)
         Button(label, at, open, clip: clip, textInset: 20, disabled: disabled);
         Arrow(at.X + at.Width - 14 * menu.Scale, at.Y + at.Height / 2, true, !disabled && at.Contains(menu.Pointer.X, menu.Pointer.Y), clip,
             size: 0.78f);
+    }
+
+    /// <summary>
+    /// A page-local filter field showing its prompt, or its text and native selection when being edited.
+    /// </summary>
+    internal void FilterBox(string id, string prompt, UiRect box, TextField field, bool focused, Action press)
+    {
+        bool lit = focused || box.Contains(menu.Pointer.X, menu.Pointer.Y);
+        Rect(box, new(0.06f, 0.05f, 0.04f, 0.95f));
+        Rect(box with { Y = box.Y + box.Height - menu.Scale, Height = menu.Scale }, Brass with { W = lit ? 0.9f : 0.45f });
+        menu.Hits.Add(new(box, press, Label: prompt));
+
+        var textAt = box with { X = box.X + 7 * menu.Scale, Width = box.Width - 14 * menu.Scale };
+        if (!focused && field.Text.Length == 0)
+        {
+            Text(prompt, textAt, 13.5f, MutedInk);
+            return;
+        }
+
+        menu.Controls.Add(new(id, "EditBox", textAt, field.Text, "", "", true,
+            new Dictionary<string, string>
+            {
+                ["Focused"] = focused ? "true" : "false",
+                ["TextAlign"] = "Left VCenter",
+                ["FontPixels"] = FontPixels(13.5f).ToString(CultureInfo.InvariantCulture),
+                ["CaretIndex"] = field.Caret.ToString(CultureInfo.InvariantCulture),
+                ["SelectionStart"] = field.SelectionStart.ToString(CultureInfo.InvariantCulture),
+                ["SelectionLength"] = field.SelectionLength.ToString(CultureInfo.InvariantCulture),
+            }, Vector4.Zero, LightInk, Pickable: false));
     }
 
     /// <summary>
@@ -715,11 +758,8 @@ sealed class SettingsCanvas(SettingsMenu menu)
         else if (entry.Binding is { } binding)
         {
             string label = menu.Bindings.Format(binding);
-            Button(label.Length > 0 ? label : "Unbound", C(innerRight - ControlColumnWidth, buttonY, ControlColumnWidth, 22), () =>
-            {
-                menu.Rebinding = binding;
-                menu.Notice = "";
-            }, clip: menu.Viewport);
+            Button(label.Length > 0 ? label : "Unbound", C(innerRight - ControlColumnWidth, buttonY, ControlColumnWidth, 22),
+                () => menu.BeginBinding(binding), clip: menu.Viewport);
         }
         else if (entry.Run is { } run)
         {
@@ -902,7 +942,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
         if (!faithfulLook && slider.Meitou is { } meitou) RemasterMark(slider, meitou, track, Brass);
         if (hasQuickSwitch)
         {
-            DrawQuickSwitch(slider, slider.Faithful!.Value, slider.Meitou!.Value, trackX, trackW, y);
+            DrawQuickSwitch(slider, slider.Faithful!.Value, slider.Meitou!.Value, trackX, trackW, y, entry.Locked);
         }
 
         SliderControls.Knob(menu.Controls, track, slider.Fraction, entry.Locked, hovered, Meitou, menu.Scale, menu.Viewport);
@@ -951,13 +991,13 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// <summary>
     /// The switch between the game's value and Meitou's for a slider, the one it is at marked.
     /// </summary>
-    void DrawQuickSwitch(Rendering.Frame.Slider slider, float f, float m, float trackX, float trackW, float y)
+    void DrawQuickSwitch(Rendering.Frame.Slider slider, float f, float m, float trackX, float trackW, float y, bool locked)
     {
         // The quick switch: jump to the game's value or Meitou's; the one the slider is at is marked.
         float now = slider.Get(), near = 0.002f * (slider.Max - slider.Min);
         int at = MathF.Abs(now - m) <= near ? 1 : MathF.Abs(now - f) <= near ? 0 : -1;
         float quickW = Math.Min(SegmentedWidth(["Faithful", "Meitou"], 136, 176), trackW);
-        Segmented(C(trackX, y + 2, quickW, 16), at, i => slider.Set(i == 1 ? m : f));
+        Segmented(C(trackX, y + 2, quickW, 16), at, i => slider.Set(i == 1 ? m : f), ["Faithful", "Meitou"], locked);
     }
 
     /// <summary>
@@ -1054,16 +1094,16 @@ sealed class SettingsCanvas(SettingsMenu menu)
         int first = menu.Controls.Count;
         menu.Hits.Clear();
         var options = choice.Options();
-        int count = Math.Min(6, options.Count);
+        int count = Math.Min(ChoiceVisibleRows, options.Count);
         menu.ChoiceScroll = Math.Clamp(menu.ChoiceScroll, 0, Math.Max(0, options.Count - count));
-        float h = (count * 24 + 10) * menu.Scale;
-        float y = Math.Min(ChoiceAnchor.Y + ChoiceAnchor.Height + 4 * menu.Scale, menu.Bounds.Y + menu.Bounds.Height - 20 * menu.Scale - h);
-        var at = new UiRect(ChoiceAnchor.X, y, ChoiceAnchor.Width, h);
+        var at = ChoiceBounds(options.Count);
+        bool scrollable = options.Count > count;
         Surface(at, "window");
         for (int i = 0; i < count; i++)
         {
             int index = menu.ChoiceScroll + i;
-            var optionAt = new UiRect(at.X + 5 * menu.Scale, at.Y + (5 + i * 24) * menu.Scale, at.Width - 10 * menu.Scale, 20 * menu.Scale);
+            var optionAt = new UiRect(at.X + 5 * menu.Scale, at.Y + (5 + i * ChoiceRowHeight) * menu.Scale,
+                at.Width - (scrollable ? 25 : 10) * menu.Scale, 20 * menu.Scale);
 
             // An option that cannot be chosen is greyed text with no click target.
             if (!choice.Allows(index))
@@ -1081,7 +1121,31 @@ sealed class SettingsCanvas(SettingsMenu menu)
                 }, index == menu.ChoiceSelection);
         }
 
+        if (scrollable)
+        {
+            float row = ChoiceRowHeight * menu.Scale;
+            menu.DrawScrollbar(ChoiceScrollTrack(options.Count), (options.Count - count) * row, menu.ChoiceScroll * row, choice: true);
+        }
         menu.Motion.Opacity(first, MenuMotion.Ease(_choiceProgress));
+    }
+
+    /// <summary>
+    /// Bounds of a drop-down below its anchor, kept within the settings window.
+    /// </summary>
+    UiRect ChoiceBounds(int optionCount)
+    {
+        float h = (Math.Min(ChoiceVisibleRows, optionCount) * ChoiceRowHeight + 10) * menu.Scale;
+        float y = Math.Min(ChoiceAnchor.Y + ChoiceAnchor.Height + 4 * menu.Scale, menu.Bounds.Y + menu.Bounds.Height - 20 * menu.Scale - h);
+        return new(ChoiceAnchor.X, y, ChoiceAnchor.Width, h);
+    }
+
+    /// <summary>
+    /// The drop-down scrollbar's resting track, inside its right edge and aligned with its options.
+    /// </summary>
+    internal UiRect ChoiceScrollTrack(int optionCount)
+    {
+        var at = ChoiceBounds(optionCount);
+        return new(at.X + at.Width - 12 * menu.Scale, at.Y + 5 * menu.Scale, 4 * menu.Scale, at.Height - 10 * menu.Scale);
     }
 
     /// <summary>
@@ -1096,7 +1160,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
         var at = R(mx, my, mw, mh);
         Surface(at, "window");
         Text(title, R(mx + 20, my + 12, mw - 40, 26), 18, LightInk);
-        menu.Controls.Add(new("settings-message", "TextBox", R(mx + 20, my + 46, mw - 40, 84), body, "", "", true,
+        menu.Controls.Add(new("settings-message", "TextBox", R(mx + 20, my + 46, mw - 40, 84), Loc.Tr(body), "", "", true,
             new Dictionary<string, string>
             {
                 ["WordWrap"] = "true",

@@ -6,8 +6,9 @@ namespace Meitou.Simulation.Construction;
 
 /// <summary>
 /// A player town's reassessment after a placement or a dismantle (<c>FUN_14054d080</c>, <c>FUN_1405488f0</c> <c>Town::reassessTownPosition</c>,
-/// docs/game/buildings-production.md "Outposts"): the touched town is refitted, every other player-faction town is refitted, then the first
-/// overlapping town is merged into the larger.
+/// docs/game/buildings-production.md "Outposts"): the touched town is refitted, every other town of its human faction is refitted, then the first
+/// overlapping town is merged into the larger. The other human factions' towns stay out of it (the original has one player faction): their
+/// buildings did not change, and refitting every clan's held a server up at each building placed.
 /// </summary>
 static class TownRefit
 {
@@ -30,14 +31,18 @@ static class TownRefit
     /// Reassesses <paramref name="touched"/> (null: the town the building belongs to is not a player outpost, so only the others are refitted). A
     /// placed town's twin (<see cref="PlayerTown.Twin"/>) is left as it is: it keeps the placed town's centre and radius, which the player's buildings do
     /// not move, is not removed for having none of them (the level's buildings are the level town's) and takes no part in a merge (Meitou: the twin
-    /// and its placed town stay one town).
+    /// and its placed town stay one town). <paramref name="owner"/>: the faction whose other outposts are refitted (one no human plays: every human
+    /// faction's).
     /// </summary>
-    public static void Reassess(World world, PlayerTown? touched, ConstructionSystem? kinds)
+    public static void Reassess(World world, PlayerTown? touched, int owner, ConstructionSystem? kinds)
     {
         if (touched is { Twin: true }) touched = null;
 
-        bool removed = touched is not null && Refit(world, touched, kinds);
-        foreach (var other in Refittable(world).Where(t => t != touched).ToList()) Refit(world, other, kinds);
+        var members = new TownMembers(world);
+        bool removed = touched is not null && Refit(world, touched, members.Of(touched), kinds);
+        bool all = !world.Players.IsPlayed(owner);
+        foreach (var other in Refittable(world).Where(t => t != touched && (all || t.Owner == owner)).ToList())
+            Refit(world, other, members.Of(other), kinds);
 
         if (touched is not null && !removed) Merge(world, touched, kinds);
     }
@@ -46,19 +51,39 @@ static class TownRefit
     /// The human factions' outposts a reassessment refits and merges: all but the twins.
     /// </summary>
     static IEnumerable<PlayerTown> Refittable(World world) =>
-        world.Buildings.Towns.Where(t => world.Players.IsPlayed(t.Owner) && !t.Twin);
+        world.Buildings.Towns.Where(t => world.Players.IsPlayed(t.Owner) && !t.Twin && !world.Buildings.IsTownHibernated(t.Number));
 
     /// <summary>
-    /// Moves the town's centre to its buildings and sizes its radius to them: the centre is the mean of the houses and wall gates (weight 4) and the
+    /// Shrinks any refittable outpost whose saved <see cref="PlayerTown.Override"/> exceeds the radius of its current members (without moving its
+    /// centre, so no navmesh is needed at load time): repairs clan saves whose outposts were inflated by dropped <c>NO_TOWN</c> handles or foreign
+    /// outdoor camps (#3234).
+    /// </summary>
+    public static void ClampInflatedOutposts(World world, ConstructionSystem? kinds)
+    {
+        var grouped = new TownMembers(world);
+        foreach (var town in Refittable(world))
+        {
+            if (town.Override <= 0) continue;
+
+            var members = grouped.Of(town);
+            var (_, weight) = Weigh(members, kinds);
+            if (weight == 0) continue;
+
+            float expected = Math.Clamp(RadiusOf(town, members, kinds), ConstructionSystem.TownRadiusMin, ConstructionSystem.TownRadiusMax);
+            if (town.Override > expected) town.Override = expected;
+        }
+    }
+
+    /// <summary>
+    /// Moves the town's centre to its buildings (<paramref name="members"/>, <see cref="TownMembers.Of"/>) and sizes its radius to them: the centre is the mean of the houses and wall gates (weight 4) and the
     /// top-level refinery-function buildings (weight 1), put on the navmesh by the two-step 3D snap (<see cref="RefitSnap"/>, box <see cref="SnapReach"/>) at the terrain height (slot 32
     /// <c>FUN_140933b90</c>; the town keeps its old position when there is none); the radius is <see cref="ConstructionSystem.TownRadiusMargin"/> beyond the farthest building that is not a wall
     /// piece, at least <see cref="ConstructionSystem.TownRadiusStart"/>, within [<see cref="ConstructionSystem.TownRadiusMin"/>,
     /// <see cref="ConstructionSystem.TownRadiusMax"/>]. A town with no such building keeps its centre and radius, and is removed when it has no
     /// building at all. Returns true when the town was removed.
     /// </summary>
-    static bool Refit(World world, PlayerTown town, ConstructionSystem? kinds)
+    static bool Refit(World world, PlayerTown town, List<BuildSite> members, ConstructionSystem? kinds)
     {
-        var members = world.Buildings.All.Where(s => TownLookup.KeyOf(world, s) == town.Number).ToList();
         var (sum, weight) = Weigh(members, kinds);
         if (weight == 0)
         {
@@ -73,7 +98,7 @@ static class TownRefit
             var centre = sum / weight;
             town.Position = centre with { Y = (float)planet.Terrain.Ground(new(town.Face, centre.X, centre.Z)) };
         }
-        else if (Snap(world.Walkability, sum / weight) is { } spot)
+        else if (town.LastSnap.Snap(world.Walkability, sum / weight) is { } spot)
             town.Position = new Vector3(spot.X, world.Walkability.GroundHeight(spot.X, spot.Y), spot.Y);
 
         town.Override = Math.Clamp(RadiusOf(town, members, kinds), ConstructionSystem.TownRadiusMin, ConstructionSystem.TownRadiusMax);
@@ -141,6 +166,6 @@ static class TownRefit
         var removed = survivor == town ? other : town;
         world.Buildings.MoveTownBuildings(removed, survivor);
         world.Buildings.RemoveTown(removed);
-        Reassess(world, survivor, kinds);
+        Reassess(world, survivor, survivor.Owner, kinds);
     }
 }

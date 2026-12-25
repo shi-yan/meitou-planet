@@ -142,8 +142,14 @@ sealed partial class PlayerInterface
     /// The interface is drawn and takes input (F7 and the cinema's clean picture hide it).
     /// </summary>
     public bool UiVisible { get; set; } = true;
-    /// <summary>The title screen is Meitou's (its menu over the staged world) rather than the original's picture; a switch of its own, not <see cref="UiMode"/>.</summary>
-    public bool MeitouMainMenu { get; set; } = true;
+    /// <summary>
+    /// The seasonal scene temporarily overrides the regular main menu style, independently of <see cref="UiMode"/>.
+    /// </summary>
+    public bool MeitouMainMenu
+    {
+        get => field || Title.TitleSpots.ChristmasMenu(Session.ChristmasMask?.Invoke() ?? 0);
+        set;
+    } = true;
 
     /// <summary>
     /// The share of the screen under fully opaque controls in the last drawn UI frame (<see cref="UiPainter.OpaqueCoverage"/>); 0 without a painter.
@@ -255,17 +261,20 @@ sealed partial class PlayerInterface
             CaretAtBox = (p, within, preferFocused) =>
                 (NativeMeitouHud ? HudComposer!.EditCaretAt(p, within, preferFocused) : null) ?? UiPainter?.EditCaretAt(p, within, preferFocused),
         };
+        var advancedLayout = MyGuiReader.ReadLayout(resolve("Kenshi_AdvancedOptionsWindow.layout")
+            ?? throw new FileNotFoundException("Kenshi_AdvancedOptionsWindow.layout"));
         foreach (var (id, file, modal) in FaithfulScreenFiles)
         {
             var layout = MyGuiReader.ReadLayout(resolve(file + ".layout") ?? throw new FileNotFoundException(file));
-            if (id is "new-game" or "import")
-                layout = AdvancedOptions.WithAdvancedPanel(layout,
-                    MyGuiReader.ReadLayout(resolve("Kenshi_AdvancedOptionsWindow.layout")
-                    ?? throw new FileNotFoundException("Kenshi_AdvancedOptionsWindow.layout")));
+            if (id is "new-game" or "import") layout = AdvancedOptions.WithAdvancedPanel(layout, advancedLayout);
             if (id == "load") layout = FrontendScreens.WithSaveFilter(layout);
             if (id == "title") layout = Multiplayer.MultiplayerLayouts.WithTitleButton(layout);
             if (id == "menu") layout = Multiplayer.MultiplayerLayouts.WithMenuButton(layout);
-            if (id == "editor") (CharacterEditor.EditorLayout, CharacterEditor.EditorRowsShape) = (layout, "");
+            if (id == "editor")
+            {
+                layout = Editor.CharacterEditorPanel.WithShapesButton(layout);
+                (CharacterEditor.EditorLayout, CharacterEditor.EditorRowsShape) = (layout, "");
+            }
             if (id == "inventory") TradeWindows.CharacterInventoryLayout = layout;
             if (id == "bag") InventoryWindows.BagLayout = layout;
             if (id == "leveleditor") layout = LevelEditorPanel.LevelEditorBar(layout);
@@ -280,11 +289,13 @@ sealed partial class PlayerInterface
         FaithfulScreens.PassThrough = id => id is "new-game" or "load" or "import" && FaithfulScreens.IsOpen("title");
         FaithfulScreens.RegisterPanel(TownPanel.TownScreen, TownPanel.TownPanelLayout(mainPanel));
         FaithfulScreens.Register(FeedbackPanel.FeedbackScreen, FeedbackPanel.FeedbackLayout(), modal: true);
-        FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.DialogScreen, Multiplayer.MultiplayerLayouts.Dialog(), modal: true);
+        FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.DialogScreen,
+            AdvancedOptions.WithAdvancedPanel(Multiplayer.MultiplayerLayouts.Dialog(), advancedLayout), modal: true);
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.HostScreen, Multiplayer.MultiplayerLayouts.HostMenu(), modal: true);
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.PlayersScreen, Multiplayer.MultiplayerLayouts.Players(), modal: true);
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.MotdScreen, Multiplayer.MultiplayerLayouts.Motd(), modal: true);
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.WarningScreen, Multiplayer.MultiplayerLayouts.Warning(), modal: true);
+        FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.RulesScreen, Multiplayer.MultiplayerLayouts.ServerRules(), modal: true);
         FaithfulScreens.Register(ExchangeWindow.ScreenId, ExchangeWindow.Layout(), modal: false);
         FaithfulScreens.Register(Building.ShopSignPicker.ScreenId, Multiplayer.MultiplayerLayouts.ShopSignPicker(), modal: false);
         FeedbackPanel.ButtonLayout = MyGuiTemplates.Expand(FeedbackPanel.FeedbackButtonLayout(), UiResources);
@@ -403,6 +414,7 @@ sealed partial class PlayerInterface
         UiTextures = new UiTextureStore(overlay, UiResources, resolve);
         HudComposer?.Dispose();
         HudComposer = new(overlay.Gpu, UiResources, resolve, UiAtlas());
+        HudComposer.ModHost.PanelsChanged += UpdateMenuPause;
         _connectModHud?.Invoke(HudComposer.ModHost);
         CharacterEditor.FindAsset = resolve;
 
@@ -421,6 +433,7 @@ sealed partial class PlayerInterface
             Mode = UiMode,
             FontSizeSetting = _fontSize,
             InterfaceScale = _interfaceScale,
+            MapRoads = WorldMap.DrawFaithfulRoads,
         };
 
         // The screens' pictures are read ahead (the overview's map is 43 MB), so that opening a screen only uploads them.
@@ -612,11 +625,13 @@ sealed partial class PlayerInterface
         _uiHost.CharacterPanelLines(CharacterContext(character));
 
     /// <summary>
-    /// The value the interface extensions add to the character panel's status line for <paramref name="character"/>, or null
-    /// (<see cref="UiHost.CharacterStatusValue"/>).
+    /// The values the interface extensions add to the character panel's status line for <paramref name="character"/>
+    /// (<see cref="UiHost.CharacterStatusValues"/>): none unless the game shows a status without a value of its own.
     /// </summary>
-    internal string? ModCharacterStatus(CharacterSnapshot character) =>
-        _uiHost.HasCharacterStatusValues ? _uiHost.CharacterStatusValue(CharacterContext(character)) : null;
+    internal IReadOnlyList<UiCharacterStatus> ModStatusValues(CharacterSnapshot character) =>
+        _uiHost.HasCharacterStatusValues && TooltipRuntime.StatusLine(character) is { Value.Length: 0 }
+            ? _uiHost.CharacterStatusValues(CharacterContext(character))
+            : [];
 
     /// <summary>
     /// The status the interface extensions give <paramref name="character"/> when the game shows none for it (no status, slave state, kidnapping or
@@ -831,6 +846,16 @@ sealed partial class PlayerInterface
     /// Whether any interface extension changes overhead character name tags.
     /// </summary>
     internal bool HasModNameTags => _uiHost.HasNameTagOverrides;
+
+    /// <summary>
+    /// Whether any interface extension filters which characters open interiors.
+    /// </summary>
+    internal bool HasModInteriorOpeners => _uiHost.HasInteriorOpenerFilters;
+
+    /// <summary>
+    /// Whether a character opens the building it stands in after the interface extensions' filters (<see cref="UiHost.OpensInterior"/>).
+    /// </summary>
+    internal bool ModOpensInterior(in UiInteriorOpenerContext context) => _uiHost.OpensInterior(in context);
 
     /// <summary>
     /// Hands a world map input to the interface extensions (<see cref="UiHost.MapInput"/>); false without such an extension.
@@ -1219,12 +1244,13 @@ sealed partial class PlayerInterface
 
     /// <summary>
     /// True while a native Meitou frontend modal dialog (<c>menu</c>, <c>new-game</c>, <c>load</c>, <c>import</c>, <c>save</c>, <c>dialogue</c>,
-    /// <c>message</c>, the Multiplayer window or the host menu) is open.
+    /// <c>message</c>, the Multiplayer window, the host menu, the players list, MOTD, or a warning prompt) is open.
     /// </summary>
     internal bool NativeFrontendDialogActive => NativeMeitouHud
         && (FaithfulScreens.IsOpen("menu") || FaithfulScreens.IsOpen("new-game") || FaithfulScreens.IsOpen("load")
             || FaithfulScreens.IsOpen("import") || FaithfulScreens.IsOpen("save") || FaithfulScreens.IsOpen("dialogue")
-            || FaithfulScreens.IsOpen("message") || MultiplayerDialog.IsOpen || HostMenu.IsOpen || Players.IsOpen || Motd.IsOpen);
+            || FaithfulScreens.IsOpen("message") || MultiplayerDialog.IsOpen || HostMenu.IsOpen || Players.IsOpen || Motd.IsOpen
+            || Warning.IsOpen || RulesPrompt.IsOpen);
 
     /// <summary>
     /// What a base was arranged from: when it changes, the base is arranged again.
@@ -1362,7 +1388,9 @@ sealed partial class PlayerInterface
             ? static id => id is "stats" or "build" or "overview" or "prospect" or ExchangeWindow.ScreenId or "menu" or "new-game" or "load" or "import" or "save"
                 or "dialogue" or "message" or "editor" or "file" or Multiplayer.MultiplayerLayouts.DialogScreen
                 or Multiplayer.MultiplayerLayouts.HostScreen or Multiplayer.MultiplayerLayouts.PlayersScreen
-                or Multiplayer.MultiplayerLayouts.MotdScreen or Multiplayer.MultiplayerLayouts.WarningScreen or Building.ShopSignPicker.ScreenId
+                or Multiplayer.MultiplayerLayouts.MotdScreen or Multiplayer.MultiplayerLayouts.WarningScreen
+                or Multiplayer.MultiplayerLayouts.RulesScreen or Building.ShopSignPicker.ScreenId
+                or DevTools.DebugRelationsLayout.Screen
             : null;
         _modalControlsStart = -1;
         _messageControlsStart = -1;
@@ -1419,11 +1447,21 @@ sealed partial class PlayerInterface
     void AddFrameControls(List<UiControl> controls, bool hud)
     {
         if (hud) TutorialWindow.AddTutorialHighlight(controls);
-        if (!NativeMeitouHud) MessageRoller.AddNotice(controls);
         if (!NativeMeitouHud && Chat.Typing) ChatPanel.Add(controls);
-        if (!NativeMeitouHud && hud) Exchange.AddBanner(controls);
-        if (!NativeMeitouHud && hud) TownShops.AddBanner(controls);
-        if (!NativeMeitouHud && hud) CarryOffers.AddBanner(controls);
+        if (!NativeMeitouHud)
+        {
+            float nextY = FaithfulBannerStartY(controls);
+            if (hud)
+            {
+                ChristmasNotice?.AddBanner(this, controls, ref nextY);
+                PvpZoneBanner.AddBanner(controls, ref nextY);
+                Exchange.AddBanner(controls, ref nextY);
+                TownShops.AddBanner(controls, ref nextY);
+                CarryOffers.AddBanner(controls, ref nextY);
+            }
+
+            MessageRoller.AddNotice(controls, nextY);
+        }
         InventoryWindows.AddInventoryDrag(controls);
         ItemsWindow.AddDrag(controls);
         OrdersPanel.AddJobDrag(controls);
@@ -1435,8 +1473,34 @@ sealed partial class PlayerInterface
         PointerPanel.AddPointerChance(controls);
         PointerPanel.AddPointerRefill(controls);
         ContextMenuWindow.AddContextMenu(controls);
+        if (!NativeMeitouHud) ChatPanel.AddPopup(controls);
         FeedbackPanel.AddFeedbackButton(controls);
         MemoryWarning.AddMemoryWarning(controls);
+    }
+
+    /// <summary>
+    /// Top relative Y where Faithful HUD notification banners start, pushed below <c>PausedPanel</c> or <c>LoadingPanel</c> whenever visible in the
+    /// top-center band so banners never overlap them.
+    /// </summary>
+    float FaithfulBannerStartY(List<UiControl> controls)
+    {
+        float startY = 0.012f;
+        if (Width <= 0f || Height <= 0f) return startY;
+
+        foreach (var c in controls)
+        {
+            if (c.Name is not ("PausedPanel" or "LoadingPanel")) continue;
+            if (c.Bounds.Width <= 0f || c.Bounds.Height <= 0f) continue;
+
+            float x0 = c.Bounds.X / Width;
+            float x1 = (c.Bounds.X + c.Bounds.Width) / Width;
+            float y0 = c.Bounds.Y / Height;
+            float y1 = (c.Bounds.Y + c.Bounds.Height) / Height;
+            if (y0 < 0.35f && x0 < 0.72f && x1 > 0.28f)
+                startY = MathF.Max(startY, y1 + CarryOfferBanner.FaithfulBannerGap);
+        }
+
+        return startY;
     }
 
     /// <summary>
@@ -1508,8 +1572,10 @@ sealed partial class PlayerInterface
     /// <summary>
     /// The base shows something that moves on real time or with the camera: it is arranged every frame.
     /// </summary>
-    bool UiAnimating => TitleOpen || CharacterEditor.EditorOpen || Frontend.ShowCredits || BiomeBanner.BiomeShown || WorldMap.MapShown
-        || CharactersWindow.Shown || ItemsWindow.Shown || SpawnWindow.Shown || ResearchWindow.Shown || RelationsEditor.Shown
+    bool UiAnimating => TitleOpen || CharacterEditor.EditorOpen || Frontend.ShowCredits || BiomeBanner.BiomeShown || PvpZoneBanner.Animating
+        || WorldMap.MapShown
+        || CharactersWindow.Shown || ItemsWindow.Shown || SpawnWindow.Shown || ResearchWindow.Shown || (!NativeMeitouHud && RelationsEditor.Shown)
+        || (!NativeMeitouHud && RulesPrompt.IsOpen && !RulesPrompt.TimerComplete)
         || PortraitBar.PortraitFlashes.Count > 0
         || TutorialWindow.TutorialFlashes.Count > 0 || SquadTabAlerts.Animating || FaithfulScreens.CapturesPointer || _uiHost.Animating;
 
@@ -1579,6 +1645,7 @@ sealed partial class PlayerInterface
     void PressHudControl(UiControl c, Vector2 p)
     {
         if (FaithfulScreens.PressOverlayEdit(c, p)) return;
+        if (!NativeMeitouHud && ChatPanel.TryPointerDown(c, p)) return;
 
         FaithfulScreens.Blur();
         if (c.Action == "member" || _uiHost.ActsOnPress(c))
@@ -1600,7 +1667,8 @@ sealed partial class PlayerInterface
 
         if (SquadWindows.SquadTabClick(c)) return;
         if (!NativeMeitouHud && ChatPanel.TryClick(c)) return;
-        if (!NativeMeitouHud && Exchange.TryClickBanner(c)) return;
+        if (!NativeMeitouHud && ChristmasNotice?.TryClick(this, c) == true) return;
+        if (!NativeMeitouHud && (Exchange.TryClickBanner(c) || TownShops.TryClickBanner(c))) return;
         if (!NativeMeitouHud && CarryOffers.TryClickBanner(c)) return;
         if (c.Action.StartsWith("faithful:", StringComparison.Ordinal))
         {
@@ -1638,7 +1706,14 @@ sealed partial class PlayerInterface
     bool UiMouseDown(Vector2 p)
     {
         if (!UiVisible) return false;
+        if (!NativeMeitouHud && Chat.ChannelsPopupOpen && !ChatPanel.ContainsPopup(p)) Chat.ChannelsPopupOpen = false;
         var controls = ArrangeUi();
+        if (!NativeMeitouHud && Chat.ChannelsPopupOpen && MyGuiPresentation.HitTest(controls, p.X, p.Y) is { } chatPopup
+            && Multiplayer.FaithfulChatPanel.IsPopupInteractive(chatPopup.Name))
+        {
+            PressHudControl(chatPopup, p);
+            return true;
+        }
         if (PopupOverlayAt(controls, p) is { } popup)
         {
             PressHudControl(popup, p);
@@ -2123,9 +2198,10 @@ sealed partial class PlayerInterface
     public HashSet<Key> ReservedKeys { get; } = [];
 
     /// <summary>
-    /// Pauses the world while the settings panel or a modal screen is open.
+    /// Pauses the world while the settings panel, a modal screen or a code mod's pausing panel is open.
     /// </summary>
-    internal void UpdateMenuPause() => Session.MenuPauseRequested = SettingsOpen || FaithfulScreens.HasModal;
+    internal void UpdateMenuPause() => Session.MenuPauseRequested = SettingsOpen || FaithfulScreens.HasModal
+        || NativeMeitouHud && HudComposer!.ModHost.HoldsPause;
 
     /// <summary>
     /// A key to the interface: the chat while typing (every key), the camera grid, Esc, an edit box, the open screens, the chat's open key, then the
@@ -2156,8 +2232,12 @@ sealed partial class PlayerInterface
             return true;
         }
         if (key == Key.Escape && Build.CancelPlaceDrag()) return true;
+        if (key == Key.Escape && Chat.ClosePopup()) return true;
         if (key == Key.Escape && Build.Search.Escape()) return true;
-        if (key == Key.Escape && LevelEditorPanel.LevelEscape()) return true;
+        if (key == Key.Escape && (LevelEditorPanel.Records.Drop() || LevelEditorPanel.LevelEscape())) return true;
+        if (key == Key.Delete && !FaithfulScreens.HasKeyboardFocus && LevelEditorPanel.DeleteSelected()) return true;
+        // A mod's map mode takes Esc before it closes the map, but not from a text box or a window that holds the keys.
+        if (key == Key.Escape && !FaithfulScreens.HasKeyboardFocus && EscapeClosesAll() && WorldMap.ModMapKey(key, ctrl, shift)) return true;
         if (key == Key.Escape) return EscapeKey();
         if (FaithfulScreens.HasKeyboardFocus && EditFocusKey(key, ctrl, shift)) return true;
         if (!FaithfulScreens.HasKeyboardFocus) LuaKeyDown?.Invoke(key);
@@ -2203,7 +2283,7 @@ sealed partial class PlayerInterface
             return true;
         }
 
-        if (AdvancedOptions.AdvancedOpen && FaithfulScreens.OpenScreens.LastOrDefault() == "new-game")
+        if (AdvancedOptions.AdvancedOpen && FaithfulScreens.OpenScreens.LastOrDefault() is "new-game" or Multiplayer.MultiplayerLayouts.DialogScreen)
         {
             AdvancedOptions.AdvancedOpen = false;
             return true;
@@ -2223,6 +2303,13 @@ sealed partial class PlayerInterface
         {
             if (UiMode == UiMode.Meitou && OpenOptions is not null) OpenOptions();
             else FaithfulScreens.Open("menu");
+            UpdateMenuPause();
+            return true;
+        }
+
+        if (RulesPrompt.IsOpen)
+        {
+            if (RulesPrompt.ReadOnly) RulesPrompt.CloseReadOnly();
             UpdateMenuPause();
             return true;
         }
@@ -2301,6 +2388,11 @@ sealed partial class PlayerInterface
         if (key == Key.Tab && (FaithfulScreens.HasModal || !GameHotkeys.WindowKey(key)) && FaithfulScreens.FocusNext(shift))
             return true;
         if (key == Key.Enter && FaithfulScreens.Submit()) return true;
+        if (key == Key.Enter && FaithfulScreens.IsOpen("message") && !FaithfulScreens.HasKeyboardFocus)
+        {
+            Frontend.HandleFrontendAction(new("message", "ButtonA", "ButtonA"));
+            return true;
+        }
         if (key == Key.Space && FaithfulScreens.ActivateFocused()) return true;
 
         // The list or combo box last clicked takes the MyGUI ListBox keys (docs/formats/mygui.md "Widget runtime").
@@ -2406,6 +2498,7 @@ sealed partial class PlayerInterface
         if (_uiHost.HasOverlayNodes && _uiHost.Wheel(MyGuiPresentation.HitTest(controls, p.X, p.Y), p, steps)) return true;
         if (overPopup) return true;
         if (ScrollBars.InventoryWheel(p, steps)) return true;
+        if (Frontend.StartWheel(p, steps)) return true;
         if (WorldMap.MapWheel(p, steps)) return true;
         if (!FaithfulScreens.Contains(p) && PortraitBar.SquadBarWheel(p, steps)) return true;
         if (OrdersPanel.JobsWheel(p, steps)) return true;

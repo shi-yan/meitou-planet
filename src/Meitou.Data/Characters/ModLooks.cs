@@ -440,7 +440,7 @@ public sealed record LookBody(string Mesh)
 
 /// <summary>
 /// What a code mod adds to how a look is drawn (<see cref="LookExtrasSource"/>): pose weights (face and body shape keys, by pose name, set over the
-/// look's own), colour tints and a body in place of the race's.
+/// look's own), colour tints, a body in place of the race's, radial body bulges and body regions to hide.
 /// </summary>
 public sealed record LookExtras
 {
@@ -458,6 +458,17 @@ public sealed record LookExtras
     /// The body drawn in place of the race's, or null to keep it.
     /// </summary>
     public LookBody? Body { get; init; }
+
+    /// <summary>
+    /// Radial body bulges (<see cref="LookBulge"/>), applied in registration order ahead of simulation layers.
+    /// </summary>
+    public IReadOnlyList<LookBulge> Bulges { get; init; } = [];
+
+    /// <summary>
+    /// Body regions not to draw (<see cref="CharacterAppearance.HiddenRegions"/>), with every other mod's and the worn items' (OR): a closed
+    /// helmet's head, a gauntlet's hand, a prosthetic's side. Display only.
+    /// </summary>
+    public BodyRegions HiddenRegions { get; init; }
 }
 
 /// <summary>
@@ -466,7 +477,10 @@ public sealed record LookExtras
 /// <param name="PoseWeights">Pose weights by name, later mods' set over earlier ones'.</param>
 /// <param name="Tints">The tints in order, at most <see cref="ModLooks.MaxTints"/>.</param>
 /// <param name="Body">The last mod's body that names one, or null.</param>
-internal sealed record MergedLookExtras(Dictionary<string, float> PoseWeights, List<LookTint> Tints, LookBody? Body);
+/// <param name="Bulges">The non-zero bulges in registration order.</param>
+/// <param name="HiddenRegions">Every mod's hidden regions together.</param>
+internal sealed record MergedLookExtras(
+    Dictionary<string, float> PoseWeights, List<LookTint> Tints, LookBody? Body, List<LookBulge> Bulges, BodyRegions HiddenRegions);
 
 /// <summary>
 /// What an extras source is asked with (<see cref="LookExtrasSource"/>): a person's look as it is built.
@@ -475,7 +489,14 @@ internal sealed record MergedLookExtras(Dictionary<string, float> PoseWeights, L
 /// <param name="Race">The RACE.</param>
 /// <param name="Female">Whether the look is female.</param>
 /// <param name="Head">The HEAD record drawn, or null.</param>
-public sealed record LookExtrasContext(FcsRecord Look, GameRecord Race, bool Female, GameRecord? Head);
+public sealed record LookExtrasContext(FcsRecord Look, GameRecord Race, bool Female, GameRecord? Head)
+{
+    /// <summary>
+    /// The ARMOUR worn, one a slot (read only; empty when naked or for a look built without its gear), so a source can answer by the pieces worn
+    /// together.
+    /// </summary>
+    public IReadOnlyList<GameRecord> Worn { get; init; } = [];
+}
 
 /// <summary>
 /// A code mod's additions to how a person's look is drawn, asked each time the look is built (<see cref="ModLooks"/>); null adds nothing.
@@ -799,24 +820,29 @@ public static class ModLooks
     }
 
     /// <summary>
-    /// <paramref name="answers"/> merged in order: pose weights set over one another, tints in order, at most <see cref="MaxTints"/>, and the last
-    /// body named.
+    /// <paramref name="answers"/> merged in order: pose weights set over one another, tints in order, at most <see cref="MaxTints"/>, the last
+    /// body named, non-zero bulges in order and every hidden region.
     /// </summary>
     internal static MergedLookExtras Merge(IEnumerable<LookExtras> answers)
     {
         var poses = new Dictionary<string, float>(StringComparer.Ordinal);
         var tints = new List<LookTint>();
         LookBody? body = null;
+        var bulges = new List<LookBulge>();
+        var hidden = BodyRegions.None;
         foreach (var extras in answers)
         {
+            hidden |= extras.HiddenRegions;
             foreach (var (name, weight) in extras.PoseWeights) poses[name] = weight;
             tints.AddRange(extras.Tints);
             body = extras.Body ?? body;
+            foreach (var bulge in extras.Bulges)
+                if (bulge.Push != 0) bulges.Add(bulge);
         }
 
         if (tints.Count > MaxTints) tints.RemoveRange(MaxTints, tints.Count - MaxTints);
 
-        return new MergedLookExtras(poses, tints, body);
+        return new MergedLookExtras(poses, tints, body, bulges, hidden & BodyRegions.All);
     }
 
     /// <summary>
@@ -845,14 +871,18 @@ public static class ModLooks
     }
 
     /// <summary>
-    /// What makes a source's extras unusable, or null: a pose weight that is not a number, a body without a mesh, or a tint that is not valid.
+    /// What makes a source's extras unusable, or null: a pose weight that is not a number, a body without a mesh, a tint that is not valid or a
+    /// bulge that is not valid (<see cref="LookBulge.Problem"/>).
     /// </summary>
     internal static string? ExtrasProblem(LookExtras extras)
     {
-        if (extras.PoseWeights is null || extras.Tints is null) return "no pose weights or tints list";
+        if (extras.PoseWeights is null || extras.Tints is null || extras.Bulges is null)
+            return "no pose weights, tints or bulges list";
         if (extras.PoseWeights.Any(p => !float.IsFinite(p.Value))) return "a pose weight that is not a number";
         if (extras.Body is { } body && string.IsNullOrWhiteSpace(body.Mesh)) return "a body without a mesh";
-        return extras.Tints.Select(t => t is null ? "a null tint" : Problem(t)).FirstOrDefault(p => p is not null);
+        if (extras.Tints.Select(t => t is null ? "a null tint" : Problem(t)).FirstOrDefault(p => p is not null) is { } tintProblem)
+            return tintProblem;
+        return extras.Bulges.Select(b => b.Problem()).FirstOrDefault(p => p is not null);
     }
 
     /// <summary>

@@ -479,7 +479,7 @@ public sealed partial class PopulationSystem : IStateHashed
     /// <summary>
     /// A campaign town's name: the site's town name, the player town's, else the player faction's name.
     /// </summary>
-    string NameOf(World world, CampaignTown t)
+    internal string NameOf(World world, CampaignTown t)
     {
         if (t.Site >= 0) return _data.Sites[t.Site].Town.Name;
 
@@ -559,17 +559,34 @@ public sealed partial class PopulationSystem : IStateHashed
     }
 
     /// <summary>
-    /// Build mode closed (<c>FUN_1404d1870</c>, <b>Verified</b>): the town nearest the camera's focus (X/Z, at any distance: <c>FUN_140927e40</c>
-    /// with 1e8) of the player's faction, or flagged by a purchase (Town +0x3d0; Meitou: holding a building the player owns), has its level
-    /// recalculated (<c>FUN_14048c200</c>). An outpost's level is worked out live, so only a placed town's is kept (<see cref="TownLevels"/>).
+    /// Build mode closed (<c>FUN_1404d1870</c>, <b>Verified</b>): the town nearest the closing seat's camera focus (X/Z, at any distance:
+    /// <c>FUN_140927e40</c> with 1e8) of that seat's faction, or flagged by a purchase (Town +0x3d0; Meitou: holding a building the faction owns), has
+    /// its level recalculated (<c>FUN_14048c200</c>). An outpost's level is worked out live, so only a placed town's is kept (<see cref="TownLevels"/>).
     /// </summary>
-    void RecalculateLevelAtFocus(World world)
+    void RecalculateLevelAtFocus(World world, int seatId)
     {
-        if (_focus is not { } focus || _data.PlayerFactionOf(world) is not (>= 0 and var player)) return;   // the camera's: the first player's
+        Vector3? focus;
+        int player;
+        if (world.Settings.Server is null || seatId == 0)
+        {
+            focus = _focus;
+            player = _data.PlayerFactionOf(world);
+        }
+        else if (world.Players.Seat(seatId) is { Faction.Exists: true } seat)
+        {
+            focus = FocusOf(seatId) ?? seat.ViewPosition;
+            player = seat.Faction.Index;
+        }
+        else
+        {
+            return;
+        }
+
+        if (focus is not { } at || player < 0) return;
 
         var owned = world.Fixtures.OwnedProperties(player);
         bool Bought(TownSite site) => owned.Count > 0 && site.Buildings.Any(b => owned.Contains(b.Key));
-        var town = NearestPlayerFactionTown(world, player, new Vector2(focus.X, focus.Z), Bought);
+        var town = NearestPlayerFactionTown(world, player, new Vector2(at.X, at.Z), Bought);
         if (town.Site >= 0) _levels.Recalculate(world, town.Site, player);
     }
 
@@ -877,9 +894,18 @@ public sealed partial class PopulationSystem : IStateHashed
         int owner = town is not null && _data.IsPlayerFaction(world, town.Owner) ? town.Owner : _data.PlayerFactionOf(world);
         if (town is not null && TownTwins.SiteOf(_data, town) is >= 0 and var site) return _levels.CountOf(world, site, owner);
 
-        return TownLevels.Count(_data.Db, world.Buildings.All
-            .Where(b => b.Owner == owner && Construction.TownLookup.MemberKey(world.Buildings, b) == number)
-            .Select(static b => b.Record));
+        return _levels.Count(RecordsIn(world, number, owner));
+    }
+
+    /// <summary>
+    /// The records of <paramref name="owner"/>'s buildings in outpost <paramref name="number"/>.
+    /// </summary>
+    static IEnumerable<string> RecordsIn(World world, int number, int owner)
+    {
+        foreach (var site in world.Buildings.OwnedBy(owner))
+        {
+            if (Construction.TownLookup.MemberKey(world.Buildings, site) == number) yield return site.Record;
+        }
     }
 
     /// <summary>
@@ -1133,7 +1159,7 @@ public sealed partial class PopulationSystem : IStateHashed
         && squad.Members.Any(m => Living(world, m)) && SquadIntact(world, squad);
 
     /// <summary>
-    /// A loaded platoon for a drafted homeless squad (<see cref="LoadedPlatoon"/>), not yet linked or registered: homed at <paramref name="home"/>,
+    /// A loaded platoon for a drafted homeless squad (<see cref="SquadPlatoon"/>), not yet linked or registered: homed at <paramref name="home"/>,
     /// its home town, or for a home-less one the campaign's (engine stand-in: ours needs a home should it leave the world, and is written with it,
     /// <see cref="Saving.SaveCapture"/>), its package the one it runs.
     /// </summary>
@@ -1142,7 +1168,7 @@ public sealed partial class PopulationSystem : IStateHashed
         var template = SquadTemplate.From(_data.Db.Find(squad.TemplateId)!);
         var (package, job) = PlatoonJobs.For(_data.Ai, template, _data.FactionId(squad.Faction));
         var at = PlatoonPosition(world, squad, new Vector2(squad.Position.X, squad.Position.Z));
-        var p = LoadedPlatoon(world, squad, home, at, squad.Ai?.Current?.Id ?? package?.Id, null);
+        var p = SquadPlatoon(world, squad, home, at, squad.Ai?.Current?.Id ?? package?.Id, null, loaded: true);
         p.Job = job;
         p.Target = home;
         return p;
@@ -2057,7 +2083,7 @@ public sealed partial class PopulationSystem : IStateHashed
     /// <summary>
     /// Whether a living player character is within <paramref name="range"/> of <paramref name="at"/>.
     /// </summary>
-    static bool PlayerNear(World world, Vector3 at, float range)
+    internal static bool PlayerNear(World world, Vector3 at, float range)
     {
         var prev = world.Characters.Previous;
         for (int i = 0; i < prev.Length; i++)
@@ -2313,7 +2339,10 @@ public sealed partial class PopulationSystem : IStateHashed
     /// <summary>
     /// The announcement needs the leader within this of the camera and a target-faction member within this of the leader (<b>Verified</b>, task 129).
     /// </summary>
-    const float AnnounceRange = 2500;
+    /// <summary>
+    /// Horizontal camera distance within which a campaign announcement is heard and cuts the camera.
+    /// </summary>
+    internal const float AnnounceRange = 2500;
 
     /// <summary>
     /// 129 Approaching fast's update (<c>Task_MakeAnnouncement</c>, <c>FUN_140355770</c>, <b>Verified</b>), acted out by the speaker's own goal
@@ -2539,11 +2568,19 @@ public sealed partial class PopulationSystem : IStateHashed
             {
                 h.Add(Rng.StableHash(k.TemplateId));
                 h.Add(k.Stored.Members.Count);
+                if (k.Purse.ShoppingDay.HasValue) k.Purse.Hash(ref h);
+                k.Stay?.Hash(ref h);
                 foreach (var m in k.Stored.Members)
                 {
                     h.Add(m.Position.X);
                     h.Add(m.Position.Z);
                 }
+
+                if (k.Stored.Dead.Count == 0) continue;
+
+                // Only for squads with dead, so worlds without them hash as before (as a stored platoon's).
+                h.Add(0x44656164);
+                h.Add(k.Stored.Dead.Count);
             }
         }
     }

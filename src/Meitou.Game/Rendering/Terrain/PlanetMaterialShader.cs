@@ -30,7 +30,7 @@ internal static class PlanetMaterialShader
         vec3 materialAddress(vec2 p, out vec2 source)
         {
             source = p;
-            if (terrain.planetView == 0) return vec3(p, 0.0);
+            if (terrain.planetView == 0) { source += frame.worldOrigin.xy; return vec3(p, 0.0); }
             int face = terrain.planetView - 1;
             float h = terrain.halfWorld;
             if (max(abs(p.x), abs(p.y)) > h)

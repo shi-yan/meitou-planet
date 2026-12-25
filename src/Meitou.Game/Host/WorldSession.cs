@@ -172,6 +172,12 @@ public sealed class WorldSession : ClientSession
     /// Whether multi-tick frames also publish the second-to-last tick for renderer interpolation; headless loops set this false.
     /// </summary>
     internal bool PublishPrevious { get; set; } = true;
+
+    /// <summary>
+    /// When true (dedicated servers), simulation ticks skip <see cref="World.Publish"/> and <c>HubSender</c> publishes lazily only when a send is
+    /// actually due.
+    /// </summary>
+    internal bool DeferPublish { get; set; }
     /// <summary>
     /// The world tick the shown snapshot is of (<see cref="World.Tick"/> less the ticks run ahead).
     /// </summary>
@@ -202,7 +208,9 @@ public sealed class WorldSession : ClientSession
         next.FormationDrag = World.FormationDrag;
         next.SquadFormations = World.SquadFormations;
         WorldSwitch.CopyAll(World, next);
+        next.GroundItems.Limit = World.GroundItems.Limit;
         next.ActionLog = World.ActionLog;
+        next.Economy = World.Economy;
         next.Terrain.Ground = World.Terrain.Ground;   // the host's heightmap, which moves the characters standing on patched ground
         try
         {
@@ -214,6 +222,13 @@ public sealed class WorldSession : ClientSession
             throw;
         }
         var old = World;
+        // The replacement starts at its configured tick length even when the previous world was overloaded.
+        if (Simulation.Slowshift)
+        {
+            Simulation.Slowshift = false;
+            Simulation.MaxTicksPerFrame = SimulationClock.DefaultMaxTicksPerFrame;
+        }
+
         World = next;
         _epoch = SessionEpochs.Next();
         old.Terrain.PublishTo(null);
@@ -488,6 +503,13 @@ public sealed class WorldSession : ClientSession
         set => World.SquadFormations = value;
     }
 
+    /// <inheritdoc/>
+    public override bool VoiceMuted
+    {
+        get => World.Player.VoiceMuted;
+        set => World.Player.VoiceMuted = value;
+    }
+
     // The next four are held by the session and handed to the world at each tick's start (TakeViewInputs).
 
     /// <inheritdoc/>
@@ -536,7 +558,7 @@ public sealed class WorldSession : ClientSession
             if (_owedSpeed > 0 && Math.Abs(Simulation.Speed - _owedSpeed) > 0.0001) _owedPerFrame *= Simulation.Speed / _owedSpeed;
             _owedSpeed = Simulation.Speed;
             double maxOwed = Math.Ceiling(Simulation.MaxTicksPerFrame * Simulation.Speed);
-            double owed = Math.Min(Math.Min(realSeconds, SimulationClock.MaxFrameSeconds) * Simulation.Speed / Simulation.TickSeconds, maxOwed);
+            double owed = Math.Min(Math.Min(realSeconds, Simulation.FrameLimitSeconds) * Simulation.Speed / Simulation.TickSeconds, maxOwed);
             _owedPerFrame += (owed - _owedPerFrame) * 0.25;
         }
         int run = n;
@@ -552,8 +574,8 @@ public sealed class WorldSession : ClientSession
         }
         // Only a frame's last two ticks publish: the host draws between those two snapshots, and the ones before would go unseen. Of the two only
         // the last is shown whole; the host reads the one before for its motion alone. Without a renderer (PublishPrevious = false) only the last
-        // tick publishes.
-        int publishFrom = PublishPrevious ? run - 2 : run - 1;
+        // tick publishes; on a dedicated server (DeferPublish = true) HubSender publishes right before a send captures.
+        int publishFrom = DeferPublish ? run : PublishPrevious ? run - 2 : run - 1;
         for (int i = 0; i < run; i++) SimulationTick(publish: i >= publishFrom, views: i == run - 1);
         if (Simulation.IsPaused) World.ApplyPausedInterfaceCommands();
         return n;
@@ -720,6 +742,8 @@ public sealed class WorldSession : ClientSession
     {
         EnsureNotRunning();
         if (_aheadTicks > 0 || Simulation.IsPaused) return;
+        // Origin shifts must run synchronously on the host thread so the shifted snapshot, terrain layer and camera move publish together.
+        if (World.Commands.AnyPending(static c => c is Meitou.Simulation.Ground.SetMapOrigin)) return;
         // Rounded down (a tick short runs in the next frame; one too many holds the picture a frame), including the fractional tick already
         // accumulated in Simulation.Alpha plus a small jitter margin so non-integer rates (e.g. 1.5 at 3x/60 fps, 2.5 at 5x/60 fps) predict
         // the extra tick on the frames where Alpha crosses the threshold. The limit at least 1: under half speed (photo mode's slow motion) it fell

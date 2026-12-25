@@ -362,6 +362,10 @@ public enum InputAction
     /// Meitou's own: toggles local microphone mute for proximity voice chat on a server (unbound by default).
     /// </summary>
     ToggleVoiceMute,
+    /// <summary>
+    /// Meitou's own: collapses or expands the multiplayer chat panel on a server (unbound by default; docs/replication.md "Chat").
+    /// </summary>
+    ToggleChat,
 }
 
 /// <summary>
@@ -495,6 +499,11 @@ public sealed class InputBindings
     public IReadOnlyList<Binding> Get(InputAction action) => _map.TryGetValue(action, out var b) ? b : [];
 
     /// <summary>
+    /// Changes whenever the binding map is written, so a displayed overview can keep its index until the controls change.
+    /// </summary>
+    internal int Revision { get; private set; }
+
+    /// <summary>
     /// The one way to format an action's bindings for display (joined with <c>" / "</c>, empty when unbound); never join <see cref="Get"/> by hand.
     /// </summary>
     public string Format(InputAction action)
@@ -513,8 +522,17 @@ public sealed class InputBindings
     /// </summary>
     public void Set(InputAction action, params Binding[] bindings)
     {
-        _map[action] = bindings;
+        WriteBinding(action, bindings);
         if (action >= FirstModAction) _mod?.Touch(action);
+    }
+
+    /// <summary>
+    /// Writes a binding and invalidates the overview, without marking a mod action as changed by the player.
+    /// </summary>
+    void WriteBinding(InputAction action, Binding[] bindings)
+    {
+        _map[action] = bindings;
+        Revision++;
     }
 
     /// <summary>
@@ -733,10 +751,10 @@ public sealed class InputBindings
     /// </summary>
     void OverlayGameControls()
     {
-        foreach (var (action, bindings) in _game) _map[action] = bindings;
+        foreach (var (action, bindings) in _game) WriteBinding(action, bindings);
 
         foreach (var (action, alias) in MeitouAliases)
-            if (_game.ContainsKey(action) && !SameMap(action).Any(a => Get(a).Contains(alias))) _map[action] = [.. _map[action], alias];
+            if (_game.ContainsKey(action) && !SameMap(action).Any(a => Get(a).Contains(alias))) WriteBinding(action, [.. _map[action], alias]);
     }
 
     /// <summary>
@@ -752,8 +770,25 @@ public sealed class InputBindings
     public static bool IsBuildMap(InputAction action) => action is >= InputAction.BuildRotateLeft and <= InputAction.BuildApply;
 
     /// <summary>
+    /// Whether <paramref name="a"/> and <paramref name="b"/> may share <paramref name="binding"/>: Orbit and Command may share a mouse button
+    /// (pressing and releasing clicks to command; pressing and dragging orbits the camera).
+    /// </summary>
+    public static bool CanShare(InputAction a, InputAction b, Binding binding) =>
+        binding.IsMouse && (a == InputAction.Orbit && b == InputAction.Command || a == InputAction.Command && b == InputAction.Orbit);
+
+    /// <summary>
+    /// Whether <paramref name="physical"/> is explicitly bound to both <see cref="InputAction.Orbit"/> and <see cref="InputAction.Command"/>.
+    /// </summary>
+    public bool SharedCommandOrbit(MouseButton physical)
+    {
+        var binding = Binding.Of(physical);
+        return Get(InputAction.Orbit).Contains(binding) && Get(InputAction.Command).Contains(binding);
+    }
+
+    /// <summary>
     /// The other actions of <paramref name="action"/>'s key map that have <paramref name="binding"/>: what binding it there takes the key from.
-    /// Rotate item shares its control with whatever acts elsewhere, so it neither takes nor loses one.
+    /// Rotate item shares its control with whatever acts elsewhere, so it neither takes nor loses one. Orbit and Command may also share a mouse
+    /// button (<see cref="CanShare"/>).
     /// </summary>
     public InputAction[] Holders(InputAction action, Binding binding)
     {
@@ -761,7 +796,7 @@ public sealed class InputBindings
 
         return [.. Actions
             .Where(a => IsBuildMap(a) == IsBuildMap(action))
-            .Where(a => a != action && a != InputAction.RotateItem && Get(a).Contains(binding))];
+            .Where(a => a != action && a != InputAction.RotateItem && !CanShare(action, a, binding) && Get(a).Contains(binding))];
     }
 
     /// <summary>
@@ -864,6 +899,7 @@ public sealed class InputBindings
         Set(InputAction.AttackMove, Key.X);   // Shift stays the queued move's, and a key holds one action (Highlight has Alt, Orbit the left Ctrl)
         Set(InputAction.PushToTalk, Key.V);   // only on a server while not typing in chat or a text box
         Set(InputAction.ToggleVoiceMute);   // unbound by default; rebindable in Controls
+        Set(InputAction.ToggleChat);   // unbound by default; rebindable in Controls
     }
 
     /// <summary>
@@ -892,7 +928,7 @@ public sealed class InputBindings
                     ok = false;
                 }
             }
-            if (ok) _map[action] = [.. list];
+            if (ok) WriteBinding(action, [.. list]);
         }
         return problems;
     }

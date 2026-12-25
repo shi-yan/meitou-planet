@@ -31,6 +31,12 @@ public sealed class NavWorld
     public static readonly NavWorld Empty = new([], [], [], []);
 
     /// <summary>
+    /// The most the heights of two zones' border edges may differ for them to be linked (engine choice: the builder's <c>MaxClimb</c> 5 plus half a
+    /// unit, as between tiles).
+    /// </summary>
+    internal const float BorderStep = 5.5f;
+
+    /// <summary>
     /// The last stamp handed out (<see cref="StampOf"/>), by any world.
     /// </summary>
     static long s_lastStamp;
@@ -115,9 +121,9 @@ public sealed class NavWorld
 
     /// <summary>
     /// A new world with <paramref name="mesh"/> added (or replacing the zone's), linked to its loaded neighbours where the borders' heights differ by
-    /// at most <paramref name="maxStep"/> (engine choice: the builder's <c>MaxClimb</c> 5 plus half a unit, as between tiles).
+    /// at most <paramref name="maxStep"/> (<see cref="BorderStep"/>).
     /// </summary>
-    public NavWorld With(ZoneNavMesh mesh, float maxStep = 5.5f)
+    public NavWorld With(ZoneNavMesh mesh, float maxStep = BorderStep)
     {
         var zone = new ZoneCoordinate(mesh.ZoneX, mesh.ZoneZ);
         bool replaced = _slots.TryGetValue(zone, out int slot);
@@ -278,14 +284,25 @@ public sealed class NavWorld
         {
             foreach (var eb in edgesB)
             {
-                var sa = Span(ma, ea, alongX);
-                var sb = Span(mb, eb, alongX);
-                if (!NavGeometry.SpansMeet(sa, sb, maxStep) && !SurfacesMeet(ma, ea, mb, eb, sa, sb, alongX, maxStep)) continue;
+                if (!EdgesMeet(ma, ea, mb, eb, alongX, maxStep)) continue;
 
                 Add(new NavRef(a, ea.Polygon), new NavLink(ea.Edge, new NavRef(b, eb.Polygon)));
                 Add(new NavRef(b, eb.Polygon), new NavLink(eb.Edge, new NavRef(a, ea.Polygon)));
             }
         }
+    }
+
+    /// <summary>
+    /// Whether border edge <paramref name="ea"/> of one zone and <paramref name="eb"/> of the zone next to it are linked: they overlap along the border
+    /// line (X when <paramref name="alongX"/>) and their heights, or the surfaces behind them, differ by at most <paramref name="maxStep"/>. Also what
+    /// the kept sets grow across a border by (<see cref="ZoneKeptClosure.GrowAcross"/>).
+    /// </summary>
+    internal static bool EdgesMeet(ZoneNavMesh ma, (int Polygon, int Edge) ea, ZoneNavMesh mb, (int Polygon, int Edge) eb, bool alongX,
+        float maxStep = BorderStep)
+    {
+        var sa = Span(ma, ea, alongX);
+        var sb = Span(mb, eb, alongX);
+        return NavGeometry.SpansMeet(sa, sb, maxStep) || SurfacesMeet(ma, ea, mb, eb, sa, sb, alongX, maxStep);
     }
 
     /// <summary>
@@ -510,7 +527,7 @@ public sealed class NavWorld
                 if (!_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int slot)) continue;
 
                 var m = _meshes[slot];
-                int poly = m.Nearest(p.X, p.Y, p.Z, maxDistance, out float d, skip is null ? null : q => skip(new NavRef(slot, q)), heightSlack);
+                int poly = m.Nearest(p.X, p.Y, p.Z, maxDistance, out float d, null, heightSlack, slot, skip);
                 if (poly < 0) continue;
 
                 float y = m.HeightAt(poly, Math.Clamp(p.X, m.BoundsMin.X, m.BoundsMax.X), Math.Clamp(p.Z, m.BoundsMin.Y, m.BoundsMax.Y));
@@ -562,33 +579,37 @@ public sealed class NavWorld
     /// </summary>
     public static Vector3 ClosestPoint(ZoneNavMesh m, int polygon, Vector3 p)
     {
-        float x = p.X;
-        float z = p.Z;
-        if (!m.Contains(polygon, x, z))
+        var at = m.Contains(polygon, p.X, p.Z) ? p : OutlinePoint(m, polygon, p);
+        return new Vector3(at.X, m.HeightAt(polygon, at.X, at.Z), at.Z);
+    }
+
+    /// <summary>
+    /// The point of the polygon's edges (seen from above) nearest to <paramref name="p"/>, at the edge's own height, straight between its corners.
+    /// <see cref="ZoneNavMesh.HeightAt"/> on an edge also weighs the samples past it, which hold the surface beside the polygon.
+    /// </summary>
+    internal static Vector3 OutlinePoint(ZoneNavMesh m, int polygon, Vector3 p)
+    {
+        var poly = m.Polygons[polygon];
+        var nearest = p;
+        float best = float.MaxValue;
+        for (int k = 0; k < poly.Length; k++)
         {
-            var poly = m.Polygons[polygon];
-            float best = float.MaxValue;
-            for (int k = 0; k < poly.Length; k++)
-            {
-                var a = m.Vertices[poly[k]];
-                var b = m.Vertices[poly[(k + 1) % poly.Length]];
-                float dx = b.X - a.X;
-                float dz = b.Z - a.Z;
-                float len2 = dx * dx + dz * dz;
-                float t = len2 < 1e-9f ? 0 : Math.Clamp(((p.X - a.X) * dx + (p.Z - a.Z) * dz) / len2, 0, 1);
-                float cx = a.X + t * dx;
-                float cz = a.Z + t * dz;
-                float d = (cx - p.X) * (cx - p.X) + (cz - p.Z) * (cz - p.Z);
-                if (d < best)
-                {
-                    best = d;
-                    x = cx;
-                    z = cz;
-                }
-            }
+            var a = m.Vertices[poly[k]];
+            var b = m.Vertices[poly[(k + 1) % poly.Length]];
+            float dx = b.X - a.X;
+            float dz = b.Z - a.Z;
+            float len2 = dx * dx + dz * dz;
+            float t = len2 < 1e-9f ? 0 : Math.Clamp(((p.X - a.X) * dx + (p.Z - a.Z) * dz) / len2, 0, 1);
+            float cx = a.X + t * dx;
+            float cz = a.Z + t * dz;
+            float d = (cx - p.X) * (cx - p.X) + (cz - p.Z) * (cz - p.Z);
+            if (d >= best) continue;
+
+            best = d;
+            nearest = new Vector3(cx, a.Y + t * (b.Y - a.Y), cz);
         }
 
-        return new Vector3(x, m.HeightAt(polygon, x, z), z);
+        return nearest;
     }
 
     #endregion

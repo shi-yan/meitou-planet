@@ -189,7 +189,7 @@ internal sealed partial class ZoneGeometryGatherer : IDisposable
     /// Takes the navmesh's terrain and map patches now in force (<see cref="NavRuntimeBuildings.Terrain"/>; none without a runtime overlay) for the
     /// reads of the gather that follows.
     /// </summary>
-    void TakeTerrain()
+    internal void TakeTerrain()
     {
         _gatherTerrain.Publish(_runtime?.Terrain.Current ?? TerrainPatches.Empty);
         _planet?.SetPatches(_face, _gatherTerrain.Current);

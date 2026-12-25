@@ -44,6 +44,7 @@ public sealed partial class PopulationSystem
         _focus = cameraFocus;
         world.Uniques.SeedPrisoners(_data.Db);
         RefreshStates(world);
+        world.SystemOf<Production.ProductionSystem>()?.WarmForPlay(world);
 
         // Behind the loading screen the builds are all taken (the original's load thread, not the per-frame queue).
         _drainAll = true;
@@ -66,14 +67,16 @@ public sealed partial class PopulationSystem
         // with one in the loaded area never left the loading screen.
         foreach (var platoon in world.Platoons.All.ToList())
         {
-            if (platoon.State == PlatoonState.Unloaded && !platoon.Unmade && !platoon.AwaitsLeave
+            if (platoon.State == PlatoonState.Unloaded && !platoon.Unmade && !platoon.AwaitsLeave && !WithheldResidents.AllOut(platoon)
                 && WantedAtLoad(world, platoon) && ReadyAtLoad(world, platoon))
                 Activate(world, platoon);
         }
 
         foreach (var site in _data.Sites)
         {
-            if (_active.Contains(site.Zone) && _states[site.Index].Status != SiteStatus.Loaded) return false;
+            if (!_active.Contains(site.Zone)) continue;
+            if (!world.Maps.Patches.Clear.IsEmpty && world.Maps.Patches.ClearsBuildings(site.Zone)) continue;
+            if (_states[site.Index].Status != SiteStatus.Loaded) return false;
         }
 
         foreach (var zone in _active)

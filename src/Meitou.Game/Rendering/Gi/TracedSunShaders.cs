@@ -76,16 +76,15 @@ static class TracedSunShaders
     public const string Enclosed = """
         bool enclosed(vec3 o)
         {
+            rayQueryEXT q;
             // The top of a wall the view cuts has the hidden wall standing on it: no room's, though its level rays start inside that wall and meet it.
-            rayQueryEXT up;
-            rayQueryInitializeEXT(up, uScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 2u, o, 0.02, vec3(0.0, 1.0, 0.0), 8.0);
-            while (rayQueryProceedEXT(up)) { }
-            if (rayQueryGetIntersectionTypeEXT(up, true) != gl_RayQueryCommittedIntersectionNoneEXT) return false;
+            rayQueryInitializeEXT(q, uScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 2u, o, 0.02, vec3(0.0, 1.0, 0.0), 8.0);
+            while (rayQueryProceedEXT(q)) { }
+            if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return false;
             int met = 0;
             for (int k = 0; k < 8; k++)
             {
                 float a = 0.3927 + 0.7853982 * float(k);
-                rayQueryEXT q;
                 rayQueryInitializeEXT(q, uScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 2u, o + vec3(0.0, 2.0, 0.0), 0.5, vec3(cos(a), 0.0, sin(a)), 300.0);
                 while (rayQueryProceedEXT(q)) { }
                 if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) met++;
@@ -263,9 +262,51 @@ static class TracedSunShaders
         """;
 
     /// <summary>
-    /// One ray per pixel: the mask's red is what of the sun reaches the pixel (1 where nothing is asked).
+    /// How much of a ray's footprint a cut-out caster covers, for the rays that take a share of the light instead of all or nothing. Needs
+    /// <see cref="CasterCutout"/>, the vertex buffers and ray queries.
     /// </summary>
-    public static readonly string Mask = $$"""
+    internal static readonly string CasterCoverage = $$"""
+        // The level of a map (size: its texels) at which one texel is as wide as a footprint of width on a triangle.
+        float footprintLevel(vec3 a, vec3 b, vec3 c, vec2 ua, vec2 ub, vec2 uc, vec2 size, float width)
+        {
+            float area = length(cross(b - a, c - a));
+            vec2 du = (ub - ua) * size, dv = (uc - ua) * size;
+            float perUnit = area > 1e-12 ? sqrt(abs(du.x * dv.y - du.y * dv.x) / area) : 0.0;
+            return log2(max(width * perUnit, 1.0));
+        }
+        // What of a footprint width wide (world units) the caster covers where the ray meets it: its map read at the level that footprint spans. A map
+        // read at one fixed level answered yes or no for gaps narrower than a pixel, which flipped with the frame's jitter and the wind (**Observed**,
+        // scrub by a torch). A grass sprite with a plain alpha (its record's diffuse) is its coverage itself; any other map's levels keep the share of
+        // texels past the cut, so its coverage is a ramp round the cut. What a character wears keeps the cut (casterKept).
+        // scale: the instance's, its vertices being its own.
+        float casterShare(int record, int primitive, vec2 bary, float scale, float width, float fixedLevel)
+        {
+            Geometry g = geometries[record];
+            uint map = g.sunMap != 0u ? g.sunMap : g.alphaMap;
+            float cut = g.sunMap != 0u ? g.sunCut : g.alphaThreshold;
+            if (cut <= 0.0 || map == 0u) return 1.0;
+            if (g.kind == {{GeometryRecord.Character}}u) return casterKept(record, primitive, bary, fixedLevel) ? 1.0 : 0.0;
+
+            bool plain = g.kind == {{GeometryRecord.Grass}}u && g.diffuse != 0u;
+            if (plain) map = g.diffuse;
+            uvec3 tri = Triangle(offsetBy(g.indices, uint(primitive) * 12u)).v;
+            vec3 a = Position(offsetBy(g.vertices, tri.x * g.stride)).v;
+            vec3 b = Position(offsetBy(g.vertices, tri.y * g.stride)).v;
+            vec3 c = Position(offsetBy(g.vertices, tri.z * g.stride)).v;
+            vec2 ua = casterUv(g, tri, vec2(0.0)), ub = casterUv(g, tri, vec2(1.0, 0.0)), uc = casterUv(g, tri, vec2(0.0, 1.0));
+            float level = footprintLevel(a, b, c, ua, ub, uc, vec2(textureSize(textures2D[nonuniformEXT(map)], 0)), width / max(scale, 1e-4));
+            level = plain ? clamp(level, {{F(GrassCoverageFinest)}}, {{F(GrassCoverageCoarsest)}}) + {{F(GrassCoverageLevels)}} : min(level, {{F(GrassCoverageCoarsest)}});
+
+            vec2 uv = ua * (1.0 - bary.x - bary.y) + ub * bary.x + uc * bary.y;
+            float alpha = textureLod(textures2D[nonuniformEXT(map)], uv, level).a;
+            return clamp(plain ? alpha : alpha / cut - 0.5, 0.0, 1.0);
+        }
+        """;
+
+    /// <summary>
+    /// The mask kernels' declarations and the ray of one pixel: the mask's red is what of the sun reaches it (1 where nothing is asked).
+    /// </summary>
+    static readonly string MaskCommon = $$"""
         #version 460
         #extension GL_EXT_ray_query : require
         #extension GL_EXT_buffer_reference : require
@@ -329,7 +370,7 @@ static class TracedSunShaders
             return (fillet ? dot(g, at) > 0.0 : dot(g, n) < 0.0) ? -g : g;
         }
 
-        """ + CasterCutout + "\n" + $$"""
+        """ + CasterCutout + "\n" + CasterCoverage + "\n" + $$"""
         #define CANDIDATE_RECORD(q) (rayQueryGetIntersectionInstanceCustomIndexEXT(q, false) + rayQueryGetIntersectionGeometryIndexEXT(q, false))
         #define CANDIDATE_KEPT(q) casterKept(CANDIDATE_RECORD(q), rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false), 1.0)
         #define BLOCKED(q) (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT)
@@ -349,7 +390,22 @@ static class TracedSunShaders
             if (share > fadeShare) { fadeShare = share; fadeT = t; }
             return false;
         }
-        #define CANDIDATE_BLOCKS(q) (CANDIDATE_KEPT(q) && casterBlocks(CANDIDATE_RECORD(q), rayQueryGetIntersectionTEXT(q, false)))
+        #define CANDIDATE_SCALE(q) length(rayQueryGetIntersectionObjectToWorldEXT(q, false)[0])
+        #define CANDIDATE_SHARE(q) casterShare(CANDIDATE_RECORD(q), rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false), CANDIDATE_SCALE(q), leafWidth, 1.0)
+        #define CANDIDATE_BLOCKS(q) (leafBlocks(CANDIDATE_SHARE(q), rayQueryGetIntersectionTEXT(q, false)) && casterBlocks(CANDIDATE_RECORD(q), rayQueryGetIntersectionTEXT(q, false)))
+
+        // A cut-out caster (leaves, a fence) takes the share of the pixel's footprint (leafWidth) it covers and the ray goes on, until less than
+        // GrassTransmitFloor is left: what is left, and how far the nearest such caster is (0: none).
+        float leafWidth = 0.0, leafLeft = 1.0, leafT = 0.0;
+        bool leafBlocks(float share, float t)
+        {
+            if (share >= 1.0) return true;
+            if (share <= 0.0) return false;
+            leafLeft *= 1.0 - share;
+            leafT = leafT > 0.0 ? min(leafT, t) : t;
+            return leafLeft <= {{F(GrassTransmitFloor)}};
+        }
+        void leavesAnew() { leafLeft = 1.0; leafT = 0.0; }
 """ + "\n" + Enclosed + "\n" + $$"""
         // open: the receiver is no interior's and no character. What the floor view hides (GeometryRecord.Interior bit 1) does not shade it when its ray
         // starts in or right under such a part (one within 12 units): the ground where a hidden wall stands, the foot of a wall under hidden eaves, which
@@ -358,6 +414,7 @@ static class TracedSunShaders
         // inside: how far a ray may leave a rock from within before that rock counts (see visibility).
         float solidBlocks(vec3 o, vec3 dir, float tMin, bool open, bool street, float inside)
         {
+            leavesAnew();
             rayQueryEXT q;
             if (street)
             {
@@ -370,21 +427,22 @@ static class TracedSunShaders
             if (inside > 0.0 && BLOCKED(q) && rayQueryGetIntersectionTEXT(q, true) < inside && !rayQueryGetIntersectionFrontFaceEXT(q, true)
                 && geometries[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)].kind == {{GeometryRecord.Terrain}}u)
             {
+                leavesAnew();
                 rayQueryInitializeEXT(q, uScene, gl_RayFlagsTerminateOnFirstHitEXT, {{(int)Solids}}, o, inside, dir, p.sun.w);
-                while (rayQueryProceedEXT(q)) if (CANDIDATE_KEPT(q)) rayQueryConfirmIntersectionEXT(q);
+                while (rayQueryProceedEXT(q)) if (CANDIDATE_BLOCKS(q)) rayQueryConfirmIntersectionEXT(q);
             }
+            float hitT = HIT_T(q);
             if (!open || !BLOCKED(q)
-                || !RECORD_HIDDEN(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true))) return HIT_T(q);
+                || !RECORD_HIDDEN(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true))) return hitT;
 
-            rayQueryEXT under;
-            rayQueryInitializeEXT(under, uScene, gl_RayFlagsTerminateOnFirstHitEXT, {{(int)Solids}}, o, 0.0, dir, 12.0);
-            while (rayQueryProceedEXT(under)) if (RECORD_HIDDEN(CANDIDATE_RECORD(under)) && CANDIDATE_KEPT(under)) rayQueryConfirmIntersectionEXT(under);
-            if (!BLOCKED(under)) return HIT_T(q);
+            rayQueryInitializeEXT(q, uScene, gl_RayFlagsTerminateOnFirstHitEXT, {{(int)Solids}}, o, 0.0, dir, 12.0);
+            while (rayQueryProceedEXT(q)) if (RECORD_HIDDEN(CANDIDATE_RECORD(q)) && CANDIDATE_KEPT(q)) rayQueryConfirmIntersectionEXT(q);
+            if (!BLOCKED(q)) return hitT;
 
-            rayQueryEXT shown;
-            rayQueryInitializeEXT(shown, uScene, gl_RayFlagsTerminateOnFirstHitEXT, {{(int)Solids}}, o, tMin, dir, p.sun.w);
-            while (rayQueryProceedEXT(shown)) if (!RECORD_HIDDEN(CANDIDATE_RECORD(shown)) && CANDIDATE_KEPT(shown)) rayQueryConfirmIntersectionEXT(shown);
-            return HIT_T(shown);
+            leavesAnew();
+            rayQueryInitializeEXT(q, uScene, gl_RayFlagsTerminateOnFirstHitEXT, {{(int)Solids}}, o, tMin, dir, p.sun.w);
+            while (rayQueryProceedEXT(q)) if (!RECORD_HIDDEN(CANDIDATE_RECORD(q)) && CANDIDATE_BLOCKS(q)) rayQueryConfirmIntersectionEXT(q);
+            return HIT_T(q);
         }
 
         // From under a character's facet that is turned from the sun: the ray crosses the body and leaves it by the back of its far side, which must not block (a dark
@@ -392,10 +450,13 @@ static class TracedSunShaders
         // looked for from there on (a strand of hair, a hat, a wall).
         float bodyBlocks(vec3 o, vec3 dir)
         {
-            rayQueryEXT q;
-            rayQueryInitializeEXT(q, uScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, {{(int)Solids}}, o, 0.0, dir, {{F(BodyChord)}});
-            while (rayQueryProceedEXT(q)) { }
-            float leaves = HIT_T(q);
+            float leaves;
+            {
+                rayQueryEXT q;
+                rayQueryInitializeEXT(q, uScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, {{(int)Solids}}, o, 0.0, dir, {{F(BodyChord)}});
+                while (rayQueryProceedEXT(q)) { }
+                leaves = HIT_T(q);
+            }
             return solidBlocks(o, dir, leaves > 0.0 ? leaves + 0.002 : 0.0, false, false, 0.0);
         }
 
@@ -497,10 +558,7 @@ static class TracedSunShaders
 
             vec2 ua = cardCorner(tri.x), ub = cardCorner(tri.y), uc = cardCorner(tri.z);
             vec2 size = vec2(textureSize(textures2D[nonuniformEXT(g.diffuse)], 0));
-            vec2 du = (ub - ua) * size, dv = (uc - ua) * size;
-            float texelArea = abs(du.x * dv.y - du.y * dv.x);
-            float perUnit = area > 1e-12 ? sqrt(texelArea / area) : 0.0;
-            float level = clamp(log2(max(width * perUnit, 1.0)), {{F(GrassCoverageFinest)}}, {{F(GrassCoverageCoarsest)}}) + {{F(GrassCoverageLevels)}};
+            float level = clamp(footprintLevel(a, b, c, ua, ub, uc, size, width), {{F(GrassCoverageFinest)}}, {{F(GrassCoverageCoarsest)}}) + {{F(GrassCoverageLevels)}};
 
             vec2 uv = ua * (1.0 - bary.x - bary.y) + ub * bary.x + uc * bary.y;
             return clamp(textureLod(textures2D[nonuniformEXT(g.diffuse)], uv, level).a, 0.0, 1.0);
@@ -553,7 +611,7 @@ static class TracedSunShaders
                 int record = CANDIDATE_RECORD(q), primitive = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
                 vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
                 float perp, ndot;
-                float c = grassCoverage(record, primitive, bary, pixel + t * 2.0 * p.eye.w * 0.017453292, dir, clearance + t, card, perp, ndot);
+                float c = grassCoverage(record, primitive, bary, leafWidth + t * 2.0 * p.eye.w * 0.017453292, dir, clearance + t, card, perp, ndot);
                 float w = card ? smoothstep(start, twinEnd, min(t, perp)) * smoothstep(0.04, 0.20, ndot) : 1.0;
                 if (c < 0.0)
                 {
@@ -574,8 +632,11 @@ static class TracedSunShaders
             return BLOCKED(q) ? vec2(0.0, rayQueryGetIntersectionTEXT(q, true)) : vec2(left, nearest);
         }
 
-        // One ray a pixel to the sun's centre, the same every frame: x what of the sun reaches the pixel, y how far its blocker is (0: none). The disc's size is the filter's.
-        vec2 visibility(ivec2 px, uvec4 surface)
+        // Whether only leaves thinned the pixel's light: their shadow has a penumbra to filter, from a crown high over the ground.
+        bool leavesAlone = false;
+
+        // One ray a pixel to the sun's centre, the same every frame (grassOnly: nothing but grass stands in its way): x what of the sun reaches the pixel, y how far its blocker is (0: none). The disc's size is the filter's.
+        vec2 visibility(ivec2 px, uvec4 surface, bool grassOnly)
         {
             vec3 at = pointAt(px);
             float dist = length(at);
@@ -607,8 +668,15 @@ static class TracedSunShaders
             // islands the relief's shape.
             float levelled = p.lod.x > 0.0 ? pixel * p.lod.x * (p.lod.y > 0.0 ? max(1.0, dist / p.lod.y) : 1.0) * slope : 0.0;
             levelled = max(levelled, p.lod.z * slope);
-            float t = receiver == 3u && dot(side, dir) < 0.0 ? (worn ? 1e-3 : bodyBlocks(p.eye.xyz + at - side * (0.002 + pixel * 0.25), dir)) : solidBlocks(o, dir, tMin, !interior && receiver != 3u && !inside, street && !inside, levelled);
-            if (t <= 0.0)
+
+            // The pixel's footprint on the surface, its two sides' mean where the eye grazes it.
+            leafWidth = pixel / sqrt(max(abs(dot(side, at)) / max(dist, 1e-3), 0.1));
+            float t = 0.0;
+            if (!grassOnly && receiver == 3u && dot(side, dir) < 0.0)
+                t = worn ? 1e-3 : bodyBlocks(p.eye.xyz + at - side * (0.002 + pixel * 0.25), dir);
+            else if (!grassOnly)
+                t = solidBlocks(o, dir, tMin, !interior && receiver != 3u && !inside, street && !inside, levelled);
+            if (!grassOnly && t <= 0.0)
             {
                 vec3 ground = terrainOrigin(o, dist);
                 float ft0, ft1;
@@ -623,32 +691,139 @@ static class TracedSunShaders
             {
                 vec2 g = grassBlocks(o, dir, tMin, clearance, blade, pixel, dist);
                 float takes = clamp((p.grass.x - dist) / (p.grass.x * 0.25), 0.0, 1.0);
-                if (g.x <= 0.0) return vec2(1.0 - takes, g.y);
-                if (g.x < 1.0) return vec2(1.0 - (1.0 - g.x) * takes, g.y);
+                if (g.x <= 0.0) return vec2((1.0 - takes) * leafLeft, g.y);
+                if (g.x < 1.0) return vec2((1.0 - (1.0 - g.x) * takes) * leafLeft, g.y);
             }
             if (t > 0.0) return vec2(0.0, t);
-            return fadeShare > 0.0 ? vec2(1.0 - fadeShare, fadeT) : vec2(1.0, 0.0);
+            if (fadeShare > 0.0) return vec2((1.0 - fadeShare) * leafLeft, fadeT);
+            leavesAlone = leafT > 0.0;
+            return vec2(leafLeft, leafT);
         }
 
-        void main()
+        // Whether px takes rays: a pixel the sun does not light (no traced pixel, or turned away from the sun: its term is 0) is no receiver.
+        bool receives(ivec2 px, out uvec4 surface)
         {
-            ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-            if (px.x >= int(p.size.x) || px.y >= int(p.size.y)) return;
-            // The penumbra filter's input (PenumbraFilter): the visibility, and where blocked the penumbra's radius at the receiver. A pixel the sun does not light (no traced
-            // pixel, or turned away from the sun: its term is 0) is no receiver (alpha -1): the filter neither reads it nor spreads it, or a ripple's far slope, unasked and so
-            // "lit", would light its sunward neighbours inside a shadow, and a caster's dark side the ground at its foot.
-            uvec4 surface = texelFetch(uSurface, px, 0);
-            if ((surface.w & 65536u) == 0u) { imageStore(uOut, px, vec4(1.0, -1.0, 0.0, 0.0)); return; }
+            surface = texelFetch(uSurface, px, 0);
+            if ((surface.w & 65536u) == 0u) return false;
             vec3 term = texelFetch(uTerm, px, 0).rgb;
-            if (max(term.r, max(term.g, term.b)) < 1e-5) { imageStore(uOut, px, vec4(1.0, -1.0, 0.0, 0.0)); return; }
-            vec2 v = visibility(px, surface);
+            return max(term.r, max(term.g, term.b)) >= 1e-5;
+        }
+
+        // The penumbra filter's input (PenumbraFilter): the visibility, and where blocked the penumbra's radius at the receiver. No receiver has the alpha -1: the filter
+        // neither reads it nor spreads it, or a ripple's far slope, unasked and so "lit", would light its sunward neighbours inside a shadow, and a caster's dark side the
+        // ground at its foot.
+        const vec2 NO_RECEIVER = vec2(1.0, -1.0);
+        vec2 traced(ivec2 px, uvec4 surface, bool grassOnly)
+        {
+            vec2 v = visibility(px, surface, grassOnly);
             // On a character a shadow's edge is at least BodyPenumbra wide: light spreads that far under skin, and the low-poly body's own shadows are polygons.
             float spread = v.y == {{F(PenumbraFilter.Kept)}} ? v.y : v.y * p.eye.w;
             if (v.y > 0.0 && ((surface.w >> 17u) & 3u) == 3u) spread = max(spread, {{F(BodyPenumbra)}});
             // A value strictly between none and all of the sun (grass cards read as coverage, the fades) is the pixel's own footprint's answer: kept as it is while its
             // neighbours read it (KenshiNative's coverage pixel, fx_gtao_blur_ps with its coverage mode on, the default; filtered, the blades' shadows blurred away).
-            if (v.x > 0.5 / 255.0 && v.x < 254.5 / 255.0) spread = {{F(PenumbraFilter.Kept)}};
-            imageStore(uOut, px, vec4(v.x, spread, 0.0, 0.0));
+            if (!leavesAlone && v.x > 0.5 / 255.0 && v.x < 254.5 / 255.0) spread = {{F(PenumbraFilter.Kept)}};
+            return vec2(v.x, spread);
+        }
+
+        // The pixel traced first for a block of 2 x 2. It moves round the block from one to the next, so that two neighbouring blocks have one in every row and column of
+        // pixels: at the same corner of each, a shadow one pixel wide along the other column was met by none.
+        ivec2 samplePixel(ivec2 block)
+        {
+            ivec2 corner = ivec2((block.x + block.y) & 1, block.x & 1);
+            return min(block * 2 + corner, ivec2(p.size.xy) - 1);
+        }
+
+        """;
+
+    /// <summary>
+    /// The mask's first pass: the ray of one pixel in each block of 2 x 2 (<c>samplePixel</c>), into the block's texel of a scratch target.
+    /// </summary>
+    public static readonly string Quarter = MaskCommon + """
+        void main()
+        {
+            ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+            if (any(greaterThanEqual(block * 2, ivec2(p.size.xy)))) return;
+            ivec2 px = samplePixel(block);
+            uvec4 surface;
+            imageStore(uOut, block, vec4(receives(px, surface) ? traced(px, surface, false) : NO_RECEIVER, 0.0, 0.0));
+        }
+        """;
+
+    /// <summary>
+    /// The mask's second pass, every pixel: where the first pass' rays round it all found the sun, or all a blocker about as far, a pixel in the middle
+    /// of a flat solid takes their answer (<c>agreed</c>; lit, it still asks the traced grass); the others trace their own ray.
+    /// </summary>
+    public static readonly string Fill = MaskCommon + $$"""
+        layout(set = 0, binding = 8) uniform sampler2D uQuarter;
+
+        // The first pass' answers of the group's 4 x 4 blocks and two more on each side.
+        #define SIDE 8
+        shared vec2 answers[SIDE * SIDE];
+
+        // One over the pixel's depth, to scale: linear across the screen on a plane.
+        float nearness(ivec2 px)
+        {
+            ivec2 q = clamp(px, ivec2(0), ivec2(p.size.xy) - 1);
+            return (p.inverse * vec4((vec2(q) + 0.5) / p.size.xy * 2.0 - 1.0, texelFetch(uDepth, q, 0).r, 1.0)).w;
+        }
+
+        // Whether px, its four neighbours and the traced pixel of its block lie on one plane, within a pixel's width.
+        bool flatAround(ivec2 px, ivec2 from)
+        {
+            float w = nearness(px), l = nearness(px - ivec2(1, 0)), r = nearness(px + ivec2(1, 0));
+            float d = nearness(px - ivec2(0, 1)), u = nearness(px + ivec2(0, 1));
+            float slack = abs(w) * p.size.w;
+            if (abs(l + r - 2.0 * w) > slack || abs(d + u - 2.0 * w) > slack) return false;
+            vec2 to = vec2(from - px);
+            return abs(nearness(from) - w - 0.5 * ((r - l) * to.x + (u - d) * to.y)) <= slack;
+        }
+
+        // The answer of the 5 x 5 blocks round the pixel's own (at in answers), where they give one: all lit, or all blocked with their penumbrae alike. A share of the
+        // sun (leaves, fades, grass) and a pixel that is no receiver never agree.
+        bool agreed(ivec2 at, out vec2 v)
+        {
+            v = answers[at.y * SIDE + at.x];
+            if (v.x != 1.0 && v.x != 0.0) return false;
+            bool lit = v.x == 1.0;
+            float least = 1e9, most = 0.0, sum = 0.0;
+            for (int y = -2; y <= 2; y++)
+            {
+                for (int x = -2; x <= 2; x++)
+                {
+                    vec2 o = answers[(at.y + y) * SIDE + at.x + x];
+                    if (o.x != v.x || (lit ? o.y != 0.0 : o.y <= 0.0)) return false;
+                    least = min(least, o.y);
+                    most = max(most, o.y);
+                    sum += o.y;
+                }
+            }
+            v.y = lit ? 0.0 : sum / 25.0;
+            return lit || most <= least * 1.5;
+        }
+
+        void main()
+        {
+            ivec2 px = ivec2(gl_GlobalInvocationID.xy), first = ivec2(gl_WorkGroupID.xy) * 4 - 2, last = (ivec2(p.size.xy) - 1) / 2;
+            int i = int(gl_LocalInvocationIndex);
+            answers[i] = texelFetch(uQuarter, clamp(first + ivec2(i % SIDE, i / SIDE), ivec2(0), last), 0).rg;
+            barrier();
+            if (px.x >= int(p.size.x) || px.y >= int(p.size.y)) return;
+
+            ivec2 block = px / 2, at = block - first, from = samplePixel(block);
+            vec2 v = answers[at.y * SIDE + at.x];
+            uvec4 surface;
+            if (px != from)
+            {
+                if (!receives(px, surface)) v = NO_RECEIVER;
+                else
+                {
+                    // A solid's, outdoors. The light it takes may still be a grass blade's to block, whose shadow is thinner than the blocks: it traces the grass alone.
+                    bool solid = ((surface.w >> 17u) & 3u) == 0u && (surface.w & 512u) == 0u;
+                    bool settled = solid && agreed(at, v) && flatAround(px, from);
+                    if (!settled || (v.x == 1.0 && p.grass.x > 0.0)) v = traced(px, surface, settled);
+                }
+            }
+            imageStore(uOut, px, vec4(v, 0.0, 0.0));
         }
         """;
 
@@ -710,6 +885,11 @@ static class TracedSunShaders
     /// <see cref="BodyContact"/> as a GLSL constant, for the lamps' rays on a character (<see cref="LampShadowShaders"/>).
     /// </summary>
     internal static string BodyContactText => F(BodyContact);
+
+    /// <summary>
+    /// <see cref="GrassTransmitFloor"/> in the lamps' shader.
+    /// </summary>
+    internal static string GrassTransmitFloorText => F(GrassTransmitFloor);
 
     /// <summary>
     /// A float as a GLSL literal: invariant culture, at least one decimal, at most nine.

@@ -24,33 +24,61 @@ static class ServerConfigFile
     public const string AdminPasswordKey = "adminPassword", RconPasswordKey = "rconPassword", HostTokenKey = "hostToken";
 
     /// <summary>
+    /// Repeatable option holding per-world difficulty settings (<see cref="Title.NewGameSettings"/>) as a JSON object of <c>key: value</c> pairs.
+    /// </summary>
+    const string WorldSettingOption = "--world-setting";
+
+    /// <summary>
     /// The launch options the file may set, with whether each takes a value (false: a switch, set by <c>true</c>). Every server option is both a
     /// launch option and a key of the file: a new one is added here (CLAUDE.md "Server options").
     /// </summary>
     static readonly (string Option, bool TakesValue)[] Options =
     [
-        ("--listen", true), ("--listen-bind", true), ("--transport", true), ("--player-mode", true), ("--max-players", true),
+        (WorldSettingOption, true), ("--listen", true), ("--listen-bind", true), ("--transport", true), ("--player-mode", true), ("--max-players", true),
         ("--public", false), ("--server-name", true), ("--public-port", true),
-        ("--pause-when-empty", false),
-        ("--release-normal-speed", true),
+        ("--pause-when-empty", false), ("--admin-pause-key", true),
+        ("--release-normal-speed", true), ("--slowshift", true), ("--adaptive-send-rate", true),
         ("--send-rate", true), ("--motd", true), ("--freeze-offline", false), ("--no-offline-raids", false), ("--offline-cages-open", false),
         ("--force-camera-leash", false), ("--no-camera-leash", false), ("--free-building-moves", false),
         ("--local-hidden-slots", false), ("--shared-hidden-slots", false), ("--dye-all-gear", true),
         ("--allow-non-latin-names", false),
         ("--mutual-war", false), ("--pvp-zone", true), ("--learn-in-place", false), ("--interaction-time", true), ("--bed-heal-rate", true),
         ("--bedroll-heal-rate", true), ("--nav-prebake", true),
-        ("--nav-prebake-radius", true), ("--ragdoll-proxy", true), ("--animation-proxy", true), ("--vendor-respawn", false),
+        ("--nav-prebake-radius", true), ("--ragdoll-proxy", true), ("--animation-proxy", true), ("--sim-threads", true),
+        ("--pin-cores", true), ("--huge-pages", true), ("--vendor-respawn", false),
         ("--daily-restock", false), ("--per-player-vendor-cats", false),
+        ("--daily-npc-wages", false), ("--npc-shopping-allowance", true), ("--npc-consume-purchases", false),
+        ("--npc-price-ceiling", true), ("--market-order-expiry", true), ("--hide-unfunded-buy-orders", false),
+        ("--suspend-abandoned-shops", false),
+        ("--town-property-upkeep", true), ("--town-house-buyback", true),
         ("--boss-attack-slots", true), ("--boss-respawn", true), ("--boss-leash", true), ("--boss-guards", true),
-        ("--boss-guard-respawn", true), ("--nest-respawn", true), ("--loot-respawn", true),
-        ("--unique-respawn", true), ("--bar-recruit-respawn", true), ("--reclaim-notice", true), ("--no-landlords", false), ("--no-meitou-chat-highlight", false),
+        ("--boss-guard-respawn", true), ("--nest-respawn", true), ("--relocate-nests", false), ("--loot-respawn", true),
+        ("--unique-respawn", true), ("--bar-recruit-respawn", true), ("--npc-redress", true), ("--boss-regear", true),
+        ("--town-guard-respawn", true),
+        ("--police-respawn", true),
+        ("--civilian-respawn", true),
+        ("--npc-prosthetics", true),
+        ("--npc-return-home", true),
+        ("--prisoner-decay", true),
+        ("--free-orphaned-slaves", true),
+        ("--npc-gate-repair", true),
+        ("--npc-door-repair", true),
+        ("--npc-building-repair", true),
+        ("--npc-turret-repair", true),
+        ("--abandoned-house-reclaim", true),
+        ("--remove-empty-outposts", true),
+        ("--spawn-towns", true),
+        ("--reclaim-notice", true), ("--no-landlords", false), ("--no-road-building", false), ("--no-meitou-chat-highlight", false),
         ("--blueprint-recovery", true), ("--no-takeovers", false), ("--npc-relations-change", false), ("--no-boss-assassination", false),
-        ("--no-player-shops", false), ("--no-feedback-saves", false), ("--max-houses-per-town", true), ("--chat-local-radius", true),
+        ("--no-player-shops", false), ("--no-feedback-saves", false), ("--player-quicksaves", false), ("--max-houses-per-town", true),
+        ("--player-chat-channels", false), ("--global-chat-opt-out", false),
+        ("--chat-local-radius", true),
         ("--no-voice", false), ("--voice-radius", true),
         ("--characters-per-player", true), ("--coop-faction-size", true), ("--coop-squad-size", true), ("--coop-max-squads", true),
         ("--max-coalition-factions", true), ("--boss-loot-claim-seconds", true), ("--war-open-reinforcements", false), ("--no-sparring", false),
         ("--admin-port", true), ("--admin-bind", true),
         ("--rcon-port", true), ("--rcon-bind", true),
+        ("--plugins-dir", true),
     ];
 
     /// <summary>
@@ -82,8 +110,14 @@ static class ServerConfigFile
         if (!IsDedicated(args)) return args;
         if (UserConfig.FindFile(FileName) is not { } file) return args;
 
-        return [.. Read(file, args, out secrets), .. args];
+        return PrependFromFile(file, args, out secrets);
     }
+
+    /// <summary>
+    /// Reads <paramref name="file"/> and prepends its server options ahead of <paramref name="args"/>.
+    /// </summary>
+    internal static string[] PrependFromFile(string file, string[] args, out ServerSecrets secrets) =>
+        [.. Read(file, args, out secrets), .. args];
 
     /// <summary>
     /// Resolves a server secret: <paramref name="variable"/> from the environment when set and non-empty, else <paramref name="configured"/> from
@@ -99,7 +133,12 @@ static class ServerConfigFile
     /// <summary>
     /// Whether <paramref name="args"/> start a dedicated server: <c>--server</c>, not a server the Host game window started (<c>--stop-with-host</c>).
     /// </summary>
-    public static bool IsDedicated(string[] args) => args.Contains("--server") && !args.Contains("--stop-with-host");
+    public static bool IsDedicated(string[] args) => IsServer(args) && !args.Contains("--stop-with-host");
+
+    /// <summary>
+    /// Both direct and menu-hosted servers run with the server switch.
+    /// </summary>
+    public static bool IsServer(string[] args) => args.Contains("--server");
 
     /// <summary>
     /// The launch options <paramref name="file"/> sets, in its order, but those <paramref name="given"/> on the command line.
@@ -113,10 +152,23 @@ static class ServerConfigFile
         foreach (var (key, value) in json)
         {
             if (TryReadSecret(file, key, value, ref adminPassword, ref rconPassword, ref hostToken, ref overridden)) continue;
+            string option = OptionOf(key);
+            // Retired charges in older configs must not block startup or collect money.
+            if (option is "--player-shop-tax" or "--player-town-shop-tax" or "--building-upkeep") continue;
 
-            string[] option = Arguments(file, key, value);
-            if (given.Contains(OptionOf(key))) overridden++;
-            else args.AddRange(option);
+
+            var entry = Array.Find(Options, o => o.Option == option);
+            if (entry.Option is null) throw new ArgumentException($"{file}: unknown key {key}");
+
+            if (option == WorldSettingOption)
+            {
+                ReadWorldSettings(file, key, value, given, args, ref overridden);
+                continue;
+            }
+
+            string[] arguments = Arguments(file, key, value, entry);
+            if (given.Contains(option)) overridden++;
+            else args.AddRange(arguments);
         }
 
         secrets = new ServerSecrets(adminPassword, rconPassword, hostToken);
@@ -156,6 +208,46 @@ static class ServerConfigFile
     }
 
     /// <summary>
+    /// Reads <paramref name="key"/> (a JSON object of <c>key: number|bool</c> pairs) into repeatable <c>--world-setting</c> arguments when
+    /// <paramref name="given"/> starts a new game (<c>--new-game</c>), skipping keys already given on the command line. Always validates the JSON
+    /// shape and value types so typos fail early even on <c>--load</c> or <c>--continue</c> restarts.
+    /// </summary>
+    static void ReadWorldSettings(string file, string key, JsonNode? value, string[] given, List<string> args, ref int overridden)
+    {
+        if (value is not JsonObject obj) throw new ArgumentException($"{file}: {key} must be a JSON object");
+
+        var cliKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i + 1 < given.Length; i++)
+        {
+            if (given[i] != WorldSettingOption) continue;
+
+            int eq = given[i + 1].IndexOf('=');
+            if (eq > 0) cliKeys.Add(given[i + 1][..eq].Trim());
+        }
+
+        bool isNewGame = given.Contains("--new-game");
+        bool anyEmitted = false;
+        foreach (var (k, v) in obj)
+        {
+            if (v is not JsonValue jv) throw new ArgumentException($"{file}: {key}.{k} must be a number or boolean");
+
+            string text = jv.GetValueKind() switch
+            {
+                JsonValueKind.Number => jv.ToJsonString(),
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                _ => throw new ArgumentException($"{file}: {key}.{k} must be a number or boolean"),
+            };
+            if (!isNewGame || cliKeys.Contains(k)) continue;
+
+            args.AddRange([WorldSettingOption, $"{k}={text}"]);
+            anyEmitted = true;
+        }
+
+        if (obj.Count > 0 && isNewGame && !anyEmitted) overridden++;
+    }
+
+    /// <summary>
     /// <paramref name="file"/>'s JSON object; comments and trailing commas are allowed.
     /// </summary>
     static JsonObject Parse(string file)
@@ -178,11 +270,14 @@ static class ServerConfigFile
     /// The launch option of <paramref name="key"/> with <paramref name="value"/>: the option and its value, the switch for <c>true</c>, nothing for
     /// <c>false</c>.
     /// </summary>
-    static string[] Arguments(string file, string key, JsonNode? value)
+    static string[] Arguments(string file, string key, JsonNode? value, (string Option, bool TakesValue) entry)
     {
-        string option = OptionOf(key);
-        var entry = Array.Find(Options, o => o.Option == option);
-        if (entry.Option is null) throw new ArgumentException($"{file}: unknown key {key}");
+        string option = entry.Option;
+
+        bool onOff = option is "--free-orphaned-slaves" or "--slowshift" or "--adaptive-send-rate" or "--admin-pause-key"
+            or "--npc-door-repair" or "--remove-empty-outposts";
+        if (onOff && value is JsonValue toggle && toggle.TryGetValue(out bool enabled))
+            return [option, enabled ? "on" : "off"];
 
         if (entry.TakesValue) return [option, Text(file, key, value)];
         if (value is JsonValue v && v.TryGetValue(out bool on)) return on ? [option] : [];
@@ -217,6 +312,8 @@ static class ServerConfigFile
     /// </summary>
     static string OptionOf(string key)
     {
+        if (key == "worldSettings") return WorldSettingOption;
+
         var option = new StringBuilder("--");
         foreach (char ch in key)
         {

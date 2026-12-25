@@ -39,6 +39,11 @@ static class MultiplayerLayouts
     public const string WarningScreen = "warning";
 
     /// <summary>
+    /// The server join rules screen id (<see cref="ServerRulesPrompt"/>).
+    /// </summary>
+    public const string RulesScreen = "server-rules";
+
+    /// <summary>
     /// The widgets of the host menu's main page, hidden while its import options page is open.
     /// </summary>
     public static readonly string[] HostMainPage =
@@ -64,7 +69,8 @@ static class MultiplayerLayouts
     [
         PlayersWindow.Backdrop, "lbPlayers", "PlayersList", "KickButton", "MuteButton", "AllowButton", "lbReason", PlayersWindow.ReasonBox,
         "WarnButton", "lbDuration", "DurationPrev", "DurationName", "DurationNext", "BanButton", "lbGive", "GivePrev", "GiveName", "GiveNext",
-        "GiveButton", "lbBans", "lbSearch", PlayersWindow.SearchBox, "BansList", "UnbanButton", "lbWarnings", "WarningsList", "StatusText",
+        "GiveButton", "OwnerButton", "lbBans", "lbSearch", PlayersWindow.SearchBox, "BansList", "UnbanButton", "lbWarnings", "WarningsList",
+        "StatusText",
     ];
 
     /// <summary>
@@ -144,14 +150,13 @@ static class MultiplayerLayouts
 
     /// <summary>
     /// The Multiplayer window: two pages (Join and Host) of one panel, their widgets hidden by the page. Join shows the public server browser
-    /// (<see cref="ServerBrowserPage"/>) with Pin, Favorite and Join IP; Host shows the saves and <see cref="ServerRulesPage"/> on the left
+    /// (<see cref="ServerBrowserPage"/>) with Favorite and Join IP; Host shows the saves and <see cref="ServerRulesPage"/> on the left
     /// beside the server settings on the right.
     /// </summary>
     public static MyGuiLayout Dialog() => MyGuiReader.ParseLayout(Window(0.66, 0.86, string.Concat(
         Button("JoinTabButton", 0.03, 0.082, 0.46, 0.055), Button("HostTabButton", 0.51, 0.082, 0.46, 0.055),
-        Label(ServerBrowserPage.SummaryLabel, 0.03, 0.15, 0.50, 0.045),
-        Button(ServerBrowserPage.PinButton, 0.54, 0.148, 0.13, 0.05), Button(ServerBrowserPage.FavoriteButton, 0.68, 0.148, 0.14, 0.05),
-        Button(ServerBrowserPage.RefreshButton, 0.83, 0.148, 0.14, 0.05),
+        Label(ServerBrowserPage.SummaryLabel, 0.03, 0.15, 0.64, 0.045),
+        Button(ServerBrowserPage.FavoriteButton, 0.68, 0.148, 0.14, 0.05), Button(ServerBrowserPage.RefreshButton, 0.83, 0.148, 0.14, 0.05),
         List(ServerBrowserPage.ListName, 0.03, 0.205, 0.94, 0.49),
         Label(ServerBrowserPage.SearchLabel, 0.03, 0.71, 0.08, 0.05), Edit(ServerBrowserPage.SearchBox, 0.115, 0.708, 0.24, 0.052, 64),
         Button(ServerBrowserPage.FullButton, 0.37, 0.707, 0.16, 0.055), Button(ServerBrowserPage.BuildButton, 0.54, 0.707, 0.22, 0.055),
@@ -175,6 +180,7 @@ static class MultiplayerLayouts
         Edit(MultiplayerDialog.ServerNameBox, 0.79, 0.48, 0.18, 0.052, Online.ServerText.MaxNameLength),
         Label("lbAdminPassword", 0.50, 0.548, 0.18, 0.05), Edit(MultiplayerDialog.AdminPasswordBox, 0.69, 0.546, 0.28, 0.052, 128, "Password", "true"),
         Label("lbName", 0.03, 0.795, 0.12, 0.05), Edit(MultiplayerDialog.NameBox, 0.16, 0.793, 0.32, 0.052, 64),
+        Button(MultiplayerDialog.AdvancedOptionsButton, 0.50, 0.793, 0.24, 0.055),
         Label("StatusText", 0.03, 0.855, 0.94, 0.05),
         Button(ServerBrowserPage.JoinIpButton, 0.34, 0.915, 0.18, 0.06),
         Button("ActionButton", 0.54, 0.915, 0.21, 0.06), Button("CancelButton", 0.77, 0.915, 0.20, 0.06))));
@@ -221,6 +227,7 @@ static class MultiplayerLayouts
         Label("lbGive", 0.02, 0.605, 0.105, 0.055), Button("GivePrev", 0.132, 0.605, 0.031, 0.055),
         Label("GiveName", 0.168, 0.605, 0.153, 0.055, "Center"), Button("GiveNext", 0.327, 0.605, 0.031, 0.055),
         Button("GiveButton", 0.388, 0.605, 0.102, 0.055),
+        Button("OwnerButton", 0.02, 0.675, 0.47, 0.055),
         Label("lbBans", 0.52, 0.095, 0.46, 0.035),
         Label("lbSearch", 0.52, 0.135, 0.1, 0.05), Edit(PlayersWindow.SearchBox, 0.63, 0.135, 0.35, 0.05, 64),
         List("BansList", 0.52, 0.195, 0.46, 0.19), Button("UnbanButton", 0.52, 0.395, 0.12, 0.05),
@@ -243,6 +250,20 @@ static class MultiplayerLayouts
         Button("CloseButton", 0.38, 0.87, 0.24, 0.08))));
 
     /// <summary>
+    /// The server join rules window (<see cref="ServerRulesPrompt"/>): subtitle, checkable rules list, full text of the selected rule, countdown or
+    /// confirmation instruction, phrase edit box, Leave server and Accept/Close.
+    /// </summary>
+    public static MyGuiLayout ServerRules() => MyGuiReader.ParseLayout(Window(0.76, 0.82, string.Concat(
+        Label("lbRulesSubtitle", 0.04, 0.082, 0.92, 0.04, "Center"),
+        List("ServerRulesList", 0.04, 0.13, 0.92, 0.44),
+        Label("RuleDetailText", 0.04, 0.585, 0.74, 0.12, "Left Top"),
+        Button("CheckRuleButton", 0.80, 0.60, 0.16, 0.065),
+        Label("lbRulesStatus", 0.04, 0.72, 0.92, 0.05, "Center"),
+        Edit(ServerRulesPrompt.TypedBox, 0.30, 0.785, 0.40, 0.065, 40),
+        Button("LeaveServerButton", 0.04, 0.885, 0.24, 0.07),
+        Button("AcceptRulesButton", 0.72, 0.885, 0.24, 0.07))));
+
+    /// <summary>
     /// The unified Clans MOTD &amp; onboarding guide window: MOTD on the left, screenshot slide carousel on the right, Continue at the bottom.
     /// </summary>
     public static MyGuiLayout Motd() => MyGuiReader.ParseLayout(Window(0.84, 0.82, string.Concat(
@@ -259,30 +280,67 @@ static class MultiplayerLayouts
 
     /// <summary>
     /// The chat panel (<see cref="FaithfulChatPanel"/>): a floating panel in the top-left corner of the screen with channel filter buttons along the
-    /// top and the lines over the message being typed, and under it the <c>@</c> name drop-down. Only the channel buttons take the mouse.
+    /// top, a collapse toggle button, the lines over the message being typed, a bottom-right resize grip, and under it the <c>@</c> name drop-down.
     /// </summary>
     public static MyGuiLayout Chat()
     {
         const string text = "Kenshi_TextboxStandardText";
         string tabs = string.Concat(
-            Button(FaithfulChatPanel.TabAll, 0.02, 0.03, 0.11, 0.11),
-            Button(FaithfulChatPanel.TabGlobal, 0.14, 0.03, 0.14, 0.11),
-            Button(FaithfulChatPanel.TabLocal, 0.29, 0.03, 0.13, 0.11),
-            Button(FaithfulChatPanel.TabFaction, 0.43, 0.03, 0.15, 0.11),
-            Button(FaithfulChatPanel.TabCoalition, 0.59, 0.03, 0.17, 0.11),
-            Button(FaithfulChatPanel.MuteVoiceToggle, 0.77, 0.03, 0.21, 0.11));
-        string lines = Widget("TextBox", text, FaithfulChatPanel.LinesBox, 0.03, 0.16, 0.94, 0.64, "TextAlign", "Left Bottom", "WordWrap", "true");
-        string input = Widget("TextBox", text, FaithfulChatPanel.InputBox, 0.03, 0.82, 0.94, 0.14, "TextAlign", "Left VCenter");
+            Button(FaithfulChatPanel.TabAll, 0.02, 0.03, 0.09, 0.14),
+            Button(FaithfulChatPanel.TabGlobal, 0.12, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.TabLocal, 0.25, 0.03, 0.11, 0.14),
+            Button(FaithfulChatPanel.TabFaction, 0.37, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.TabCoalition, 0.50, 0.03, 0.14, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "0", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "1", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "2", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "3", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "4", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.CustomTabPrefix + "5", 0.02, 0.03, 0.12, 0.14),
+            Button(FaithfulChatPanel.ChannelsButton, 0.65, 0.03, 0.08, 0.14),
+            Button(FaithfulChatPanel.MuteVoiceToggle, 0.74, 0.03, 0.17, 0.14),
+            Button(FaithfulChatPanel.ToggleButton, 0.92, 0.03, 0.06, 0.14));
+        string lines = Widget("TextBox", text, FaithfulChatPanel.LinesBox, 0.03, 0.19, 0.94, 0.61, "TextAlign", "Left Bottom", "WordWrap", "true");
+        string input = Widget("TextBox", text, FaithfulChatPanel.InputBox, 0.03, 0.82, 0.89, 0.14, "TextAlign", "Left VCenter");
+        string grip = Button(FaithfulChatPanel.ResizeGrip, 0.93, 0.86, 0.06, 0.12);
         string suggestions = Widget("TextBox", text, FaithfulChatPanel.SuggestionsBox, 0.06, 0.04, 0.88, 0.92, "TextAlign", "Left Top");
         return MyGuiReader.ParseLayout($"""
             <MyGUI type="Layout">
-              <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.006 0.01 0.30 0.28" layer="Middle" name="{FaithfulChatPanel.RootName}">
+              <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.006 0.01 0.22 0.18" layer="Middle" name="{FaithfulChatPanel.RootName}">
                 {tabs}
                 {lines}
                 {input}
+                {grip}
               </Widget>
-              <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.015 0.292 0.14 0.15" layer="Middle" name="{FaithfulChatPanel.SuggestionsRoot}">
+              <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.006 0.195 0.14 0.15" layer="Middle" name="{FaithfulChatPanel.SuggestionsRoot}">
                 {suggestions}
+              </Widget>
+            </MyGUI>
+            """);
+    }
+
+    /// <summary>
+    /// The Faithful UI public channels popup (<see cref="FaithfulChatPanel.AddPopup"/>), drawn above the HUD whether typing or not.
+    /// </summary>
+    public static MyGuiLayout ChatPopup()
+    {
+        var popupItems = new System.Text.StringBuilder();
+        popupItems.Append(Label(FaithfulChatPanel.PopupTitle, 0.04, 0.03, 0.78, 0.08));
+        popupItems.Append(Button(FaithfulChatPanel.PopupClose, 0.85, 0.03, 0.11, 0.08));
+        for (int i = 0; i < FaithfulChatPanel.PopupPageSize; i++)
+        {
+            double y = 0.13 + i * 0.092;
+            popupItems.Append(Button(FaithfulChatPanel.PopupRowPrefix + i, 0.04, y, 0.66, 0.082));
+            popupItems.Append(Button(FaithfulChatPanel.PopupActPrefix + i, 0.72, y, 0.24, 0.082));
+        }
+        popupItems.Append(Button(FaithfulChatPanel.PopupPrev, 0.04, 0.89, 0.24, 0.08));
+        popupItems.Append(Button(FaithfulChatPanel.PopupNext, 0.72, 0.89, 0.24, 0.08));
+        return MyGuiReader.ParseLayout($"""
+            <MyGUI type="Layout">
+              <Widget type="Widget" skin="Kenshi_FloatingPanelSkin"
+                      position_real="0.006 0.195 0.22 0.30" layer="Window" name="{FaithfulChatPanel.PopupRoot}">
+                <Property key="Depth" value="1"/>
+                {popupItems}
               </Widget>
             </MyGUI>
             """);
@@ -350,9 +408,25 @@ static class MultiplayerLayouts
     public static MyGuiLayout TownShopsBanner() => MyGuiReader.ParseLayout($"""
         <MyGUI type="Layout">
           <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.38 0.088 0.24 0.04" layer="Middle" name="TownShopsBanner">
-            <Widget type="TextBox" skin="Kenshi_TextboxStandardText" position_real="0.04 0.1 0.92 0.8" name="TownShopsTitle">
+            <Widget type="TextBox" skin="Kenshi_TextboxStandardText" position_real="0.04 0.1 0.82 0.8" name="TownShopsTitle">
               <Property key="TextAlign" value="Center"/>
               <Property key="TextColour" value="{MyGuiColours.PanelInk}"/>
+            </Widget>
+            <Widget type="Button" skin="Kenshi_Button1" position_real="0.88 0.12 0.10 0.76" name="TownShopsClose"/>
+          </Widget>
+        </MyGUI>
+        """);
+
+    /// <summary>
+    /// The Faithful HUD banner shown while the camera is inside the server's PvP zone and briefly after leaving it (<see cref="Ui.PvpZoneBanner"/>).
+    /// </summary>
+    public static MyGuiLayout PvpZoneBanner() => MyGuiReader.ParseLayout($"""
+        <MyGUI type="Layout">
+          <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.38 0.012 0.24 0.036" layer="Middle" name="PvpZoneBanner">
+            <Widget type="TextBox" skin="Kenshi_TextboxStandardText" position_real="0.03 0.08 0.94 0.84" name="PvpZoneTitle">
+              <Property key="TextAlign" value="Center"/>
+              <Property key="TextColour" value="{MyGuiColours.PanelInk}"/>
+              <Property key="NeedMouse" value="false"/>
             </Widget>
           </Widget>
         </MyGUI>
@@ -413,8 +487,9 @@ static class MultiplayerLayouts
         var background = root.Children[0];
         var import = background.Children.First(w => w.Name == "ImportGameButton");
         var added = import with { Name = TitleButton, Properties = new Dictionary<string, string>(import.Properties) { ["Caption"] = "MULTIPLAYER (EXPERIMENTAL)" } };
-        var order = new[] { "ContinueButton", "NewGameButton", "LoadGameButton", "ImportGameButton", TitleButton, "OptionsButton", "CreditsButton", "ExitButton" };
-        var buttons = background.Children.Append(added).Where(w => order.Contains(w.Name)).ToDictionary(w => w.Name);
+        var extras = import with { Name = "ExtrasButton", Properties = new Dictionary<string, string>(import.Properties) { ["Caption"] = "EXTRAS" } };
+        var order = new[] { "ContinueButton", "NewGameButton", "LoadGameButton", "ImportGameButton", TitleButton, "OptionsButton", "ExtrasButton", "CreditsButton", "ExitButton" };
+        var buttons = background.Children.Append(added).Append(extras).Where(w => order.Contains(w.Name)).ToDictionary(w => w.Name);
         const double top = 0.1, bottom = 0.9;
         double height = buttons["ExitButton"].Position.Height, pitch = (bottom - top - height) / (order.Length - 1);
         var spaced = order.Select((name, i) => buttons[name] with { Position = buttons[name].Position with { Y = (float)(top + i * pitch) } }).ToList();

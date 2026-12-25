@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Meitou.Data;
 using Meitou.Data.Characters;
 using Meitou.Data.Fcs;
@@ -96,6 +97,11 @@ public sealed class SavedMember
     /// Whether it led its squad when its platoon left the world.
     /// </summary>
     public bool Leader { get; set; }
+    /// <summary>
+    /// The code mod (its manifest id) withholding it while its platoon is out of the world (<see cref="Population.WithheldResidents"/>); null for
+    /// none. Its platoon is made without it, and it stays withheld. Not saved: a save writes it as a member.
+    /// </summary>
+    public string? WithheldBy { get; set; }
 }
 
 /// <summary>
@@ -129,20 +135,26 @@ public sealed class SavedPlatoon
     /// </summary>
     public required SavePlatoon Source { get; init; }
     /// <summary>
-    /// Cached result of checking <see cref="Source"/>'s <c>separated</c> hand (0: unknown, 1: false, 2: true).
+    /// <see cref="Separated"/> as first read, boxed so that threads reading at once see it whole.
     /// </summary>
-    byte _splitOff;
+    StrongBox<Hand>? _separated;
     /// <summary>
-    /// Whether <see cref="Source"/>'s record holds a non-null <c>separated</c> hand (cached on first read).
+    /// The <c>separated</c> hand of <see cref="Source"/>'s record: the platoon it was split from (read once).
     /// </summary>
-    internal bool SplitOff
-    {
-        get
-        {
-            if (_splitOff == 0) _splitOff = Meitou.Data.Save.Hand.Read(Source.Record, "separated").IsNull ? (byte)1 : (byte)2;
-            return _splitOff == 2;
-        }
-    }
+    internal Hand Separated => (_separated ??= new StrongBox<Hand>(Hand.Read(Source.Record, "separated"))).Value;
+    /// <summary>
+    /// Whether <see cref="Source"/>'s record holds a non-null <c>separated</c> hand.
+    /// </summary>
+    internal bool SplitOff => !Separated.IsNull;
+    /// <summary>
+    /// <see cref="OwnPersistent"/> as first read (null: not yet), boxed so that threads reading at once see it whole.
+    /// </summary>
+    StrongBox<bool>? _ownPersistent;
+    /// <summary>
+    /// Whether <see cref="Source"/>'s record says <c>persistent</c> without an occupation having set it (<see cref="PackageSave.OwnPersistent"/>;
+    /// read once: a save is written to a copy of the records).
+    /// </summary>
+    internal bool OwnPersistent => (_ownPersistent ??= new StrongBox<bool>(PackageSave.OwnPersistentIn(Source.Record))).Value;
     /// <summary>
     /// The save's platoon name.
     /// </summary>
@@ -317,6 +329,16 @@ public sealed class SavedPopulation
     /// The characters made from the save by their handle's container and slot, for the memory keys that name them.
     /// </summary>
     public Dictionary<(int C, int I), CharacterId> Spawned { get; } = [];
+    /// <summary>
+    /// Cross-file carries by full character handle, including serials.
+    /// </summary>
+    public IReadOnlyDictionary<Hand, (Hand Partner, bool Carrier)>? ClanCarries { get; set; }
+
+    /// <summary>
+    /// The member who brought each tagged character when accepting a faction invite.
+    /// </summary>
+    internal IReadOnlyDictionary<Hand, string>? JoinedWith { get; set; }
+
     /// <summary>
     /// The clan-owned slaves the clans' sidecar names, by the slave's handle (container and slot): the owning clan's faction number and the owner
     /// character's handle (<see cref="ClanSave"/>; the original's files cannot name a clan).
@@ -615,7 +637,9 @@ internal static class SavedCharacters
             look = source.Create(sc.RecordId, kit, shaved);
         }
 
-        look ??= appearances?.Create(sc.RecordId, ownerId.Length > 0 ? ownerId : null, serial);
+        look ??= record.Type == FcsRecordType.AnimalCharacter && race is not null
+            ? appearances?.Create(sc.RecordId, ownerId.Length > 0 ? ownerId : null, serial, null, race.StringId)
+            : appearances?.Create(sc.RecordId, ownerId.Length > 0 ? ownerId : null, serial);
 
         // With no saved items the look's clothes (rolled, or none for an empty INVENTORY_STATE) go on the saved body and face (the
         // CHARACTER_APPEARANCE holds the whole look).
@@ -714,7 +738,7 @@ internal static class SavedCharacters
 
         // A look kept from before (a platoon back in the world) or rolled without a saved appearance shows the shave the character has.
         assembly.MatchShave(cold);
-        if (cold.HiddenSlots is { Count: > 0 }) assembly.RefreshLook(cold);
+        if (cold.HiddenSlots is { Count: > 0 } || cold.HeadgearHair != HeadgearHairMode.Default) assembly.RefreshLook(cold);
 
         // What it holds that was stolen (the save's `ownedby`).
         if (cold.Inventory is { } carried) context.NoteOwners(carried, faction, data);
@@ -770,9 +794,18 @@ internal static class SavedCharacters
         CrimeSave.Read(sc.GameState, cold);
         FormerVendorSave.Read(sc.GameState, cold);
         FormerUniqueSave.Read(sc.GameState, cold);
+        StrippedGearSave.Read(sc.GameState, cold);
+        NpcRecoverySave.Read(sc.GameState, cold);
         SlaveSave.Read(sc.GameState, cold, data);
         cold.SetHiddenSlots(SavedKit.ReadHiddenSlots(sc.GameState));
+        cold.HeadgearHair = SavedKit.ReadHeadgearHair(sc.GameState);
         context.ApplyClanSlave(sc, cold);
+
+        if (cold.IsPlayer && context.JoinedWith?.GetValueOrDefault(sc.Handle) is { } member
+            && Factions.ClanMembership.FactionOfSavedMember(world, member)?.Index == cold.Faction)
+        {
+            cold.JoinedWith = member;
+        }
 
         // Without a state record the shave is the CHARACTER's own, as a new character's (CharacterAssembly.Attach).
         if (sc.GameState is null && data.Db.Find(sc.RecordId) is { Type: FcsRecordType.Character } made)
@@ -811,6 +844,12 @@ internal static class SavedCharacters
         {
             cold.Save.CarryPartner = Hand.Read(carry, "carrying");
             cold.Save.CarryIsCarrier = carry.Bools.GetValueOrDefault("carrying");
+
+            if (cold.Save.CarryPartner.IsNull && context.ClanCarries?.TryGetValue(sc.Handle, out var savedCarry) == true)
+            {
+                cold.Save.CarryPartner = savedCarry.Partner;
+                cold.Save.CarryIsCarrier = savedCarry.Carrier;
+            }
         }
     }
 
@@ -928,6 +967,7 @@ internal static class SavedCharacters
             // a body that left the world after its platoon came back is not in the record any more; a dead one kept at the unload is made
             // again as a corpse
             if (m.Gone) continue;
+            if (m.WithheldBy is not null) continue;   // a code mod's withheld resident (WithheldResidents.Restore)
 
             var p = m.Position is null ? Read(m.Source, sp.Name, data, appearances, races, parts, context.Log) : Again(m, data, races);
             if (p is null) continue;
@@ -1129,7 +1169,7 @@ internal static class SavedCharacters
         {
             sp.SquadId = squad.Id;
             sp.Shop = squad.Shop;
-            sp.Ai = AiSave.Of(squad.Ai) ?? squad.SavedAi;
+            sp.Ai = AiSave.OfSquad(squad);
             if (world.Saved?.Memory is { } memory) (sp.Memory, sp.MemorySet) = (memory.Take(squad.Id), true);
         }
 

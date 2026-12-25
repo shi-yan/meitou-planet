@@ -48,7 +48,12 @@ static partial class TerrainShaders
     /// <summary>
     /// <see cref="HeightFunctions"/>' functions.
     /// </summary>
-    public const string HeightCode = """
+    public const string HeightCode = HeightReads + WetHollowFunction;
+
+    /// <summary>
+    /// The height, its spacing and its normal at a point.
+    /// </summary>
+    const string HeightReads = """
         float gridHeight(sampler2D s, vec2 p, vec4 rect, vec2 cells)
         {
             vec2 t = (p - rect.xy) / (rect.zw - rect.xy);
@@ -97,6 +102,13 @@ static partial class TerrainShaders
             float c = gridHeightExact(uHeightCoarse, p, uCoarseRect, uCoarseCells);
             return w <= 0.0 ? c : mix(c, gridHeightExact(uHeightFine, p, uFineRect, uFineCells), w);
         }
+        """;
+
+    /// <summary>
+    /// <c>wetHollow(p)</c>: the ground's hollow at a point, from <c>terrainHeightExact</c>.
+    /// </summary>
+    const string WetHollowFunction = """
+
         // How far the ground at p lies under the ground round it, for the wet world's puddles (AtmosphereShaders wetGround; WetPuddles.Hollow is this on
         // the CPU): the mean height of six points 1.2 m away and of six 4 m away, less the height here; 12 cm under the near ring or 40 cm under the far
         // one count as full (0.25 each), a rise as much the other way. An even slope gives 0.
@@ -112,6 +124,12 @@ static partial class TerrainShaders
             return 0.25 * clamp((near / 6.0 - h) / 1.2, -1.0, 1.0) + 0.25 * clamp((far / 6.0 - h) / 4.0, -1.0, 1.0);
         }
         """;
+
+    /// <summary>
+    /// <see cref="WetHollowFunction"/> under another <paramref name="name"/>, from the exact height function <paramref name="height"/>.
+    /// </summary>
+    internal static string WetHollow(string name, string height) =>
+        WetHollowFunction.Replace("wetHollow", name).Replace("terrainHeightExact", height);
 
     /// <summary>
     /// The puddle hollow read from <see cref="PuddleHollow"/>'s table where it covers the point (one texel instead of <c>wetHollow</c>'s thirteen
@@ -166,10 +184,12 @@ static partial class TerrainShaders
     /// Seamless world-space stratified rock ledges and fracture detail, Nyquist-attenuated by the tessellated segment length so distant cliffs do
     /// not shimmer. Shared by the terrain cliff evaluation, rock evaluation and fragment shading stages.
     /// </summary>
-    const string CliffStrataFunctions = """
+    internal const string CliffStrataFunctions = """
 
+        uniform vec4 uWorldOrigin;
         float cliffStrata(vec3 p, float segment)
         {
+            p.xz += uWorldOrigin.xy;
             float warp = sin(p.x * 0.011 + cos(p.z * 0.009) * 1.3) * 14.0
                        + cos(p.z * 0.013 - sin(p.x * 0.010) * 1.1) * 14.0;
             float yBed = (p.y + warp) * 0.068;
@@ -1359,8 +1379,9 @@ static partial class TerrainShaders
     /// under <c>TERRAIN_TRAILS</c>).
     /// </summary>
     public static readonly string Fragment = "#version 330 core\n#extension GL_ARB_derivative_control : require\n" + VariantDefaults + HeightFunctions + PuddleHollowFunctions
-        + ReliefDepth + "\n#ifdef TERRAIN_TRAILS\n" + TrailFunctions + "\n#endif\n#define ATMO_PUDDLE_FOG\n" + AtmosphereShaders.Functions
-        + FogVolumeShaders.Functions + Frame.GroundBandShaders.Functions + """
+        + ReliefDepth + "\n#ifdef TERRAIN_TRAILS\n" + TrailFunctions + "\n#endif\n#ifndef TERRAIN_NO_PUDDLES\n#define ATMO_PUDDLE_FOG\n#endif\n"
+        + AtmosphereShaders.Functions + "\n#ifdef ATMO_PUDDLE_FOG\n" + FogVolumeShaders.Functions + "\n#endif\n" + Frame.GroundBandShaders.Functions
+        + """
 
         in vec3 vWorld;
         in vec3 vNormal;
@@ -1777,7 +1798,7 @@ static partial class TerrainShaders
             #ifdef TERRAIN_TRAILS
             // The marks in the ground's march, whole also where the ground is displaced (the mesh leaves them to the march); both its moves are in the
             // unscaled coordinate (world / 5000). In the span's terms, so they fade with the distance as the relief does.
-            if (trailSpan > 0.0 && trailShown > 0.0) h = clamp(h + trailShown * trailHeightAt((r.base.p + o) * 5000.0) / trailSpan, 0.0, 1.0);
+            if (trailSpan > 0.0 && trailShown > 0.0) h = clamp(h + trailShown * trailHeightAt((r.base.p + o) * 5000.0 - uWorldOrigin.xy) / trailSpan, 0.0, 1.0);
             #endif
             return h;
         }
@@ -2027,7 +2048,11 @@ static partial class TerrainShaders
                 res.ground = o;
                 // The wet world's puddles: the trough the pixel shows, in world units (the relief's depth, the displacement's where it is on).
                 // Near the water line too: the game's wet edge there follows the same height.
+                #ifdef TERRAIN_NO_PUDDLES
+                if (vWorld.y < uWaterHeight + 6.0)
+                #else
                 if ((uWetWorld > 0.5 && uWeatherWet.x > 0.2) || vWorld.y < uWaterHeight + 6.0)
+                #endif
                 {
                     // Where the mesh is displaced the height is read at the fragment's own place, the march's move left out as far as the mesh
                     // carries the relief: that move is taken from the mesh's flat triangles, creased along their edges, and the water's edge
@@ -2209,8 +2234,11 @@ static partial class TerrainShaders
         }
 
         #ifdef TERRAIN_SIMPLE
-        // The simple material (TerrainSimpleShading): biome b's surface for weak GPUs: the base layer and the strongest of grass, slope and dirt,
-        // the road, the cliff's stronger projection; no normal maps.
+        // The simple material (TerrainSimpleShading): biome b's surface for weak GPUs: the base layer and the strongest of grass, slope and dirt
+        // (with those close to it), the road, the cliff's stronger projection (both where they are close); no normal maps.
+        // Engine choice: how far below the strongest a layer (or a cliff projection) still shows; a wider margin nears
+        // the full material and its cost.
+        const float SIMPLE_MARGIN = 0.25;
         Surface biomeSimple(int b, vec3 n, float slope, vec4 map, vec4 colour, float distance, ReliefOut relief)
         {
             vec4 layersA = P(b, 0), layersB = P(b, 1), nearA = P(b, 13), nearB = P(b, 14);
@@ -2225,21 +2253,25 @@ static partial class TerrainShaders
             base.p += relief.ground * sB.xy;
             s.albedo = layerDiffuse(base, nearA.x, layersA.x) * colour;
 
-            // The strongest of the three overlay-or-slope layers, at its own weight.
-            float wg = map.r, ws = w.x, wd = map.b;
-            if (far < 1.0 && max(wg, max(ws, wd)) > 0.0)
+            // The strongest of the three overlay-or-slope layers, at its own weight, and those close to it, each fading out over SIMPLE_MARGIN:
+            // with the strongest alone the ground jumped to another layer along a hard line where two of them are equally strong.
+            float strongest = max(map.r, max(w.x, map.b));
+            if (far < 1.0 && strongest > 0.0)
             {
-                if (wg >= ws && wg >= wd)
+                float wg = map.r * clamp((map.r - strongest) / SIMPLE_MARGIN + 1.0, 0.0, 1.0);
+                float ws = w.x * clamp((w.x - strongest) / SIMPLE_MARGIN + 1.0, 0.0, 1.0);
+                float wd = map.b * clamp((map.b - strongest) / SIMPLE_MARGIN + 1.0, 0.0, 1.0);
+                if (wg > 0.0)
                 {
                     GradCoord c = groundCoord(sB.zw); c.p += relief.ground * sB.zw;
                     s.albedo = mix(s.albedo, layerDiffuse(c, nearA.w, layersA.w) * mix(white, colour, omult.y), wg);
                 }
-                else if (ws >= wd)
+                if (ws > 0.0)
                 {
                     GradCoord c = groundCoord(sA.xy); c.p += relief.ground * sA.xy;
                     s.albedo = mix(s.albedo, layerDiffuse(c, nearA.y, layersA.y) * colour, ws);
                 }
-                else
+                if (wd > 0.0)
                 {
                     GradCoord c = groundCoord(sC.xy); c.p += relief.ground * sC.xy;
                     s.albedo = mix(s.albedo, layerDiffuse(c, nearB.x, layersB.x) * mix(white, colour, omult.z), wd);
@@ -2255,10 +2287,13 @@ static partial class TerrainShaders
             {
                 vec2 vd;
                 float vert = cliffVert(b, vd);
+                // The stronger projection, crossing over to the other within SIMPLE_MARGIN of equal shares (cb sums to 1).
                 vec2 cb = cliffBlend(n);
-                GradCoord cliff = cb.x >= cb.y ? cliffCoordX(vert, vd, sA.zw) : cliffCoordZ(vert, vd, sA.zw);
-                vec4 cliffAlbedo = layerDiffuse(cliff, nearA.z, layersA.z) * mix(vec4(1.0), colour, omult.x);
-                s.albedo = mix(s.albedo, cliffAlbedo, w.y);
+                float shareX = clamp((cb.x - cb.y) / (2.0 * SIMPLE_MARGIN) + 0.5, 0.0, 1.0);
+                vec4 cliffAlbedo = vec4(0.0);
+                if (shareX > 0.0) cliffAlbedo += layerDiffuse(cliffCoordX(vert, vd, sA.zw), nearA.z, layersA.z) * shareX;
+                if (shareX < 1.0) cliffAlbedo += layerDiffuse(cliffCoordZ(vert, vd, sA.zw), nearA.z, layersA.z) * (1.0 - shareX);
+                s.albedo = mix(s.albedo, cliffAlbedo * mix(white, colour, omult.x), w.y);
             }
             s.albedo.rgb *= layersB.z;
             s.shade = relief.shade;
@@ -2276,6 +2311,8 @@ static partial class TerrainShaders
         #endif
 
         uniform vec4 uGroundDisplace;
+        uniform vec4 uGroundReliefTune;
+""" + Frame.GroundDisplaceShaders.TerrainNames + Frame.GroundDisplaceShaders.Functions + """
 
         // Untextured: height tint (sand, olive, grey).
         vec3 heightTint(float y)
@@ -2299,9 +2336,10 @@ static partial class TerrainShaders
             float rockGroundBlend = 0.0, rockGroundShape = 0.0, rockBandRise = 0.0, rockIndirectShare = 0.0;
             float rockBandSun = 1.0;   // the sun left to the band on a face it grazes or misses (GroundBandShaders tobSunFace)
             vec3 rockBaseN = n;
-            vec2 rockFoldXz = vWorld.xz, rockFoldDx = texDx.xz, rockFoldDy = texDy.xz;
+            float rockFoldUp = 0.0, rockGroundAbsorb = 0.5;   // the height the ground is laid up the face to (tobUnder), its layers' absorbance
+            vec2 rockFoldRise = vec2(0.0);   // that height's derivatives
             vec3 rockGroundSmooth = n, rockGroundDispN = n;
-            #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS)
+            #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS) && !defined(TERRAIN_NO_FEATURES)
             #ifndef TOB_ROCK_BAND
             #define TOB_ROCK_BAND TOB_ROCK_HEIGHT
             #endif
@@ -2313,35 +2351,16 @@ static partial class TerrainShaders
                 float reachMax = tobReach(1.0, rockBandH);
                 float baseY = terrainHeight(vWorld.xz);
                 float roughAbove = vWorld.y - baseY;
-                if (roughAbove > -below - 2.0 && roughAbove < reachMax + 3.5)
+                if (roughAbove > -below - GROUND_DISPLACE_MOST && roughAbove < reachMax + GROUND_DISPLACE_MOST)
                 {
                     vec3 gSmooth = normalize(vec3(
                         terrainHeight(vWorld.xz - vec2(2.0, 0.0)) - terrainHeight(vWorld.xz + vec2(2.0, 0.0)),
                         4.0,
                         terrainHeight(vWorld.xz - vec2(0.0, 2.0)) - terrainHeight(vWorld.xz + vec2(0.0, 2.0))));
-                    float dispY = 0.0;
-                    if (uTextured && uGroundDisplace.x > 0.0 && distance < uGroundDisplace.y && uFeatureBiome >= 0)
-                    {
-                        float dispFade = 1.0 - smoothstep(0.6 * uGroundDisplace.y, uGroundDisplace.y, distance);
-                        if (dispFade > 0.0)
-                        {
-                            vec4 la = P(uFeatureBiome, 0), lb = P(uFeatureBiome, 1), sB = P(uFeatureBiome, 3);
-                            float rDepth = reliefDepth(la.x, sB.xy);
-                            if (rDepth > 0.0)
-                            {
-                                float seg = max(0.6, distance * 0.004) / max(uTessDetail, 0.1);
-                                float tpu = 0.5 * (sB.x + sB.y) * float(textureSize(uHeight, 0).x) / 5000.0;
-                                float level = max(0.0, log2(2.0 * seg * tpu));
-                                float broadLod = max(0.0, log2(0.5 * uGroundDisplace.w * tpu));
-                                float hbroad = uGroundDisplace.w > 0.0 ? textureLod(uHeight, vec3(vWorld.xz / 5000.0 * sB.xy, la.x), broadLod).r : 0.5;
-                                float scale = rDepth * lb.w * uGroundDisplace.x * dispFade;
-                                dispY = scale * (textureLod(uHeight, vec3(vWorld.xz / 5000.0 * sB.xy, la.x), level).r - hbroad);
-                            }
-                        }
-                    }
+                    float dispY = uTextured ? groundDisplaceOffset(vWorld.xz, baseY, gSmooth, distance) : 0.0;
                     float above = vWorld.y - (baseY + dispY);
                     // Natural rock formations blend across both steep faces and gently sloping shoulders emerging from dunes; only undersides drop out.
-                    float faceShare = smoothstep(-0.25, 0.05, rockBaseN.y);
+                    float faceShare = tobRockShare(rockBaseN.y);
                     // The band over the drawn ground, as the objects' (Shaders.MeshFragment groundBlendSurface; GroundBandShaders tobFade).
                     if (above > -below - 0.8 && above < reachMax && faceShare > 0.002)
                     {
@@ -2356,21 +2375,10 @@ static partial class TerrainShaders
                             rockBandRise = tobRise(above, bandNoise, rockBandH);
                             if (rockGroundBlend > 1.0 / 255.0)
                             {
-                                // The ground folded up the face, fixed in the world, from the exact height (Shaders.MeshFragment
-                                // groundBlendSurface); tobFoldOut smoothly tapers to zero on flat rock tops.
-                                vec2 foldOut = tobFoldOut(rockBaseN);
-                                float exactAbove = vWorld.y - terrainHeightExact(vWorld.xz);
+                                // The ground laid up the face from the exact height (GroundBandShaders tobUnder).
+                                rockFoldUp = vWorld.y - terrainHeightExact(vWorld.xz);
                                 float invGy = 1.0 / max(gSmooth.y, 0.25);
-                                float dhDx = texDx.y + dot(texDx.xz, gSmooth.xz) * invGy;
-                                float dhDy = texDy.y + dot(texDy.xz, gSmooth.xz) * invGy;
-                                rockFoldXz = vWorld.xz + foldOut * exactAbove;
-                                rockFoldDx = texDx.xz + foldOut * dhDx;
-                                rockFoldDy = texDy.xz + foldOut * dhDy;
-                                vec3 rockView = normalize(vWorld - uEye);
-                                float widen = tobGroundWiden(rockFoldDx, rockFoldDy, tobGroundFootprint(texDx, rockView, gSmooth).xz,
-                                    tobGroundFootprint(texDy, rockView, gSmooth).xz);
-                                rockFoldDx *= widen;
-                                rockFoldDy *= widen;
+                                rockFoldRise = vec2(texDx.y + dot(texDx.xz, gSmooth.xz) * invGy, texDy.y + dot(texDy.xz, gSmooth.xz) * invGy);
                                 // The ground's normal map on its smooth normal, as the terrain shades it (Shaders.MeshFragment groundBlendSurface).
                                 rockGroundSmooth = terrainNormal(vWorld.xz);
                                 rockGroundDispN = rockGroundSmooth;
@@ -2378,7 +2386,7 @@ static partial class TerrainShaders
                                 if (rockGroundBlend > 0.01)
                                 {
                                     atmoFillet = true;
-                                    atmoFilletDrop = max(above, 0.0) * (1.0 - tobCoord(above, bandNoise, rockBandH));
+                                    atmoFilletDrop = tobDrop(above, bandNoise, rockBandH, rockBaseN, gSmooth);
                                 }
                             }
                         }
@@ -2430,7 +2438,11 @@ static partial class TerrainShaders
             // (pixelRelief), which runs where no page holds the pixel, beyond uBakeReach, where the puddles' trough is read (pixelRelief finds it) and
             // on steep faces (n.y under BakeMinUp): an xz texel there spans 1 / n.y of the face.
             const float BakeMinUp = 0.5;
+            #ifdef TERRAIN_NO_PUDDLES
+            bool troughRead = vWorld.y < uWaterHeight + 6.0;
+            #else
             bool troughRead = (uWetWorld > 0.5 && uWeatherWet.x > 0.2) || vWorld.y < uWaterHeight + 6.0;
+            #endif
             if (uBakeLevels > 0 && !uFeature && uTextured && nearWeight > 0.0 && distance < uBakeReach && n.y > BakeMinUp && !troughRead
                 && uParallax > 0.0 && distance < uParallaxEnd)
             {
@@ -2645,55 +2657,74 @@ static partial class TerrainShaders
                         // A map feature has one biome for its whole surface (the game builds its material for the biome at its origin).
                         Surface s = biome(single, n, slope, map, colour, distance, relief);
                         sumA = s.albedo; sumN = s.normal; sumAbsorb = s.absorb; sumShade = s.shade; sumCliff = s.cliff; total = 1.0;
-                        #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS)
+                        #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS) && !defined(TERRAIN_NO_FEATURES)
                         if (uFeature && rockGroundBlend > 1.0 / 255.0)
                         {
                             vec3 savedWorld = texWorld, savedDx = texDx, savedDy = texDy;
-                            texWorld.xz = rockFoldXz;
-                            texDx.xz = rockFoldDx;
-                            texDy.xz = rockFoldDy;
+                            vec3 underShares = tobUnderShares(rockBaseN);
+                            vec3 rockView = normalize(vWorld - uEye);
+                            vec2 besideDx = tobGroundFootprint(savedDx, rockView, rockGroundSmooth).xz;
+                            vec2 besideDy = tobGroundFootprint(savedDy, rockView, rockGroundSmooth).xz;
+                            float gSlope = 1.0 - rockGroundDispN.y;
+                            ReliefOut gRelief = ReliefOut(vec2(0.0), vec2(0.0), vec2(0.0), 1.0);
+                            vec4 gA = vec4(0.0), gN = vec4(0.0);
+                            float gAbs = 0.0, gSh = 0.0, gTot = 0.0;
+
+                            // The soil and its tint at the pixel's own place, not under the rock (Shaders.MeshFragment groundSampleMaterial).
                             vec2 savedPoint = layerPoint;
-                            vec3 fold = materialAddress(rockFoldXz, layerPoint);
+                            vec3 fold = materialAddress(vWorld.xz, layerPoint);
                             vec2 gWorld01 = (fold.xy + uHalfWorld) / (2.0 * uHalfWorld);
                             vec4 gMap = vec4(0.0), gColour = vec4(1.0);
-                            if (uHasMaps) groundMaps(fold, rockFoldDx, rockFoldDy, gMap, gColour);
+                            if (uHasMaps) groundMaps(fold, savedDx.xz, savedDy.xz, gMap, gColour);
                             ivec2 gCell = clamp(ivec2(floor(gWorld01 * uCellGrid)), ivec2(0), ivec2(uCellGrid) - 1);
                             uvec4 gSlots = texelFetch(uCells, ivec2(gCell.x * 2, gCell.y), 0);
                             uint gSlot4 = texelFetch(uCells, ivec2(gCell.x * 2 + 1, gCell.y), 0).r;
                             vec4 gWeights = textureLod(uBlendMap, gWorld01, 0.0);
                             float gRest = max(0.0, 1.0 - dot(gWeights, vec4(1.0)));
-                            float gSlope = 1.0 - rockGroundDispN.y;
-                            ReliefOut gRelief = ReliefOut(vec2(0.0), vec2(0.0), vec2(0.0), 1.0);
-                            vec4 gA = vec4(0.0), gN = vec4(0.0);
-                            float gAbs = 0.0, gSh = 0.0, gTot = 0.0;
-                            #ifdef TERRAIN_SIMPLE
-                            uint gBest = 255u;
-                            float gBestW = 0.0;
-                            for (int gk = 0; gk < 5; gk++)
+
+                            for (int read = 0; read < 3; read++)
                             {
-                                uint gb; float gwk;
-                                blendSlot(gk, gSlots, gSlot4, gWeights, gRest, gb, gwk);
-                                if (gb < 254u && gwk > gBestW) { gBest = gb; gBestW = gwk; }
+                                float share = underShares[read];
+                                if (share <= 0.0) continue;
+
+                                vec2 under = tobUnder(rockBaseN, read);
+                                texWorld.xz = vWorld.xz + under * rockFoldUp;
+                                materialAddress(texWorld.xz, layerPoint);
+                                texDx.xz = savedDx.xz + under * rockFoldRise.x;
+                                texDy.xz = savedDy.xz + under * rockFoldRise.y;
+                                float widen = tobGroundWiden(texDx.xz, texDy.xz, besideDx, besideDy);
+                                texDx.xz *= widen;
+                                texDy.xz *= widen;
+                                #ifdef TERRAIN_SIMPLE
+                                uint gBest = 255u;
+                                float gBestW = 0.0;
+                                for (int gk = 0; gk < 5; gk++)
+                                {
+                                    uint gb; float gwk;
+                                    blendSlot(gk, gSlots, gSlot4, gWeights, gRest, gb, gwk);
+                                    if (gb < 254u && gwk > gBestW) { gBest = gb; gBestW = gwk; }
+                                }
+                                if (gBest < 254u)
+                                {
+                                    Surface gs = biomeSimple(int(gBest), rockGroundDispN, gSlope, gMap, gColour, distance, gRelief);
+                                    gA += gs.albedo * share; gN += gs.normal * share; gAbs += gs.absorb * share; gSh += gs.shade * share; gTot += share;
+                                }
+                                #else
+                                for (int gk = 0; gk < 5; gk++)
+                                {
+                                    uint gb; float gwk;
+                                    blendSlot(gk, gSlots, gSlot4, gWeights, gRest, gb, gwk);
+                                    if (gb >= 254u || gwk <= 0.0) continue;
+                                    gwk *= share;
+                                    Surface gs = biome(int(gb), rockGroundDispN, gSlope, gMap, gColour, distance, gRelief);
+                                    gA += gs.albedo * gwk;
+                                    gN += gs.normal * gwk;
+                                    gAbs += gs.absorb * gwk;
+                                    gSh += gs.shade * gwk;
+                                    gTot += gwk;
+                                }
+                                #endif
                             }
-                            if (gBest < 254u)
-                            {
-                                Surface gs = biomeSimple(int(gBest), rockGroundDispN, gSlope, gMap, gColour, distance, gRelief);
-                                gA = gs.albedo; gN = gs.normal; gAbs = gs.absorb; gSh = gs.shade; gTot = 1.0;
-                            }
-                            #else
-                            for (int gk = 0; gk < 5; gk++)
-                            {
-                                uint gb; float gwk;
-                                blendSlot(gk, gSlots, gSlot4, gWeights, gRest, gb, gwk);
-                                if (gb >= 254u || gwk <= 0.0) continue;
-                                Surface gs = biome(int(gb), rockGroundDispN, gSlope, gMap, gColour, distance, gRelief);
-                                gA += gs.albedo * gwk;
-                                gN += gs.normal * gwk;
-                                gAbs += gs.absorb * gwk;
-                                gSh += gs.shade * gwk;
-                                gTot += gwk;
-                            }
-                            #endif
                             layerPoint = savedPoint;
                             texWorld = savedWorld;
                             texDx = savedDx;
@@ -2703,7 +2734,8 @@ static partial class TerrainShaders
                                 rockIndirectShare = tobIndirectShare(rockGroundBlend, sumA.rgb, gA.rgb / gTot);
                                 sumA = mix(sumA, gA / gTot, rockGroundBlend);
                                 rockGroundTangentN = gN / gTot;
-                                sumAbsorb = mix(sumAbsorb, gAbs / gTot, rockGroundBlend);
+                                rockGroundAbsorb = gAbs / gTot;
+                                sumAbsorb = mix(sumAbsorb, rockGroundAbsorb, rockGroundBlend);
                                 sumShade = mix(sumShade, gSh / gTot, rockGroundBlend);
                             }
                         }
@@ -2775,7 +2807,7 @@ static partial class TerrainShaders
                         vec3 tn = sumN.rgb * 2.0 - 1.0;
                         shadingNormal = normalize(mix(n, normalize(t * tn.x + bn * tn.y + n * tn.z), nearWeight));
                     }
-                    #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS)
+                    #if !defined(MATERIAL_BAKE) && !defined(RELIEF_PASS) && !defined(TERRAIN_NO_FEATURES)
                     if (uFeature && rockGroundBlend > 1.0 / 255.0)
                     {
                         bool haveSun = uAtmoParams.x > 0.5
@@ -2844,21 +2876,30 @@ static partial class TerrainShaders
             }
 
             // The game's wetness (common/wet.hlsl, terrainfp4.hlsl): the rain's wetness plus the water line (a 2-unit edge) on an absorbance of 1 - gloss plus
-            // the layers'. A rock bake (uWaterHeight far below the world) is without weather, so its impostor does not keep a rain.
+            // the layers'. A rock bake (ROCK_BAKE) skips makeWet entirely: makeWet brightens dry matte albedo by 1 + 0.2143 * absorbance even at wet = 0,
+            // and ImpostorShaders.RockFragmentNative applies makeWet at draw time.
             float wetAmount = uWaterHeight > -1.0e5 ? uWeatherWet.x : 0.0;
             // The ground's height for the water line: the relief's own at the pixel where it was read (reliefUnder), not the displaced mesh's, whose
             // triangles drew the wet edge along the shore in straight steps.
             float shoreY = wetKnown ? terrainHeightExact(vWorld.xz) - wetUnder : vWorld.y;
-            #if !defined(MATERIAL_BAKE)
+            #if !defined(MATERIAL_BAKE) && !defined(ROCK_BAKE)
             makeWet(albedo, wetAmount, 1.0 - albedo.a + absorbance, uWaterHeight - shoreY, 2.0);
             #endif
             // The wet world's puddles (Meitou, the "Rain drops and puddles" row), above the water line only.
             // The hollow's thirteen heights are read only where wetGround goes on to use them.
-            float puddlesShown = 1.0 - smoothstep(1200.0, 3000.0, distance);
             float puddleWater = 0.0;
+            #ifndef TERRAIN_NO_PUDDLES
+            float puddlesShown = 1.0 - smoothstep(1200.0, 3000.0, distance);
             if (uWetWorld > 0.5 && wetAmount > 0.2 && shoreY > uWaterHeight + 2.0 && wetGroundShows(n, wetAmount, puddlesShown))
                 puddleWater = wetGround(vWorld, n, absorbance, wetAmount, uWeatherWet.y, max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz))),
                     puddleHollow(vWorld.xz) + clamp(wetUnder / 1.5, -0.3, 0.3), puddlesShown, shadingNormal, albedo);
+            #ifndef TERRAIN_NO_FEATURES
+            // The soaked soil round a puddle at a rock's foot goes on into its band (Shaders.MeshFragment wetGroundBand).
+            float soakShown = rockGroundBlend * (1.0 - rockBandRise) * puddlesShown;
+            if (soakShown > 0.0 && uWetWorld > 0.5 && vWorld.y > uWaterHeight + 2.0 && wetGroundShows(rockGroundSmooth, wetAmount, soakShown))
+                wetGroundSoak(albedo, wetPuddleOver(vWorld.xz, rockGroundSmooth, rockGroundAbsorb, wetAmount, puddleHollow(vWorld.xz), 0.0), 0.0, soakShown);
+            #endif
+            #endif
 
             #if !defined(RELIEF_PASS) && !defined(MATERIAL_BAKE)
             if (!uFeature && uCliffDisplace.x > 0.0 && cliffWeight > 0.0 && distance < uCliffDisplace.y)
@@ -3252,9 +3293,14 @@ static partial class TerrainShaders
 
     /// <summary>
     /// <paramref name="native"/> with <c>uFeature</c> fixed: the patches are never a map feature, the TERRAIN-mode meshes always are
-    /// (<c>TerrainRenderer.PrepareConstants</c>). Read at run time, the features' ground band kept its registers in the ground's programs.
+    /// (<c>TerrainRenderer.PrepareConstants</c>). Read at run time, the features' ground band kept its registers in the ground's programs, which leave it out
+    /// (<c>TERRAIN_NO_FEATURES</c>).
     /// </summary>
-    static string OfFeature(string native, bool feature) => Regex.Replace(native, @"\bterrain\.feature\b", feature ? "true" : "false");
+    static string OfFeature(string native, bool feature)
+    {
+        string text = Regex.Replace(native, @"\bterrain\.feature\b", feature ? "true" : "false");
+        return feature ? text : Defined(text, "TERRAIN_NO_FEATURES");
+    }
 
     /// <summary>
     /// A native terrain text with the normal-map switch or the relief quality fixed. Null leaves the runtime uniform in place; a value emits a
@@ -3305,6 +3351,7 @@ static partial class TerrainShaders
             return text.Remove(at, from.Length).Insert(at, to);
         }
         string f = MeshFragment;
+        f = f.Insert(f.IndexOf('\n') + 1, "#define ROCK_BAKE\n");
         f = Patch(f, "float distance = length(vWorld - uEye);", "float distance = pc.bakeDir.w;");
         f = Patch(f, "nearWeight *= 1.0 - smoothstep(uFarStart, uFarEnd, distance);", "nearWeight = 1.0;");
         f = Patch(f, "vec3 l = normalize(uLightDir);", """
@@ -3353,9 +3400,16 @@ static partial class TerrainShaders
     /// the uniforms); <paramref name="trails"/> adds the ground trails (<see cref="FragmentTrails"/>).
     /// </summary>
     public static string FragmentNative(bool interiorCut = false, bool march = true, bool? normalMaps = null, int? reliefQuality = null,
-        bool trails = false, bool simple = false, bool lean = false)
+        bool trails = false, bool simple = false, bool lean = false) =>
+        FragmentNative(interiorCut, march, normalMaps, reliefQuality, trails, simple, lean ? Frame.LightingMode.Lean : Frame.LightingMode.Full);
+
+    /// <summary>
+    /// <see cref="FragmentNative(bool, bool, bool?, int?, bool, bool, bool)"/> with an explicit <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string FragmentNative(bool interiorCut, bool march, bool? normalMaps, int? reliefQuality,
+        bool trails, bool simple, Frame.LightingMode lighting)
     {
-        string shaded = Leaned(Simplified(Marched(Fragment, march), simple), lean);
+        string shaded = Leaned(Simplified(Marched(Fragment, march), simple), lighting);
         string marched = interiorCut ? InteriorMaskRenderer.WithCut(shaded) : shaded;
         return Gi.GiResolveShaders.WithAlbedo(Variant(OfFeature(Native(Trailed(Baked(marched), trails)), false), normalMaps, reliefQuality));
     }
@@ -3365,6 +3419,12 @@ static partial class TerrainShaders
     /// </summary>
     public static string FragmentTrails(bool interiorCut, bool march, bool normalMaps, int reliefQuality, bool simple = false, bool lean = false) =>
         FragmentNative(interiorCut, march, normalMaps, reliefQuality, trails: true, simple, lean);
+
+    /// <summary>
+    /// <see cref="FragmentTrails(bool, bool, bool, int, bool, bool)"/> with an explicit <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string FragmentTrails(bool interiorCut, bool march, bool normalMaps, int reliefQuality, bool simple, Frame.LightingMode lighting) =>
+        FragmentNative(interiorCut, march, normalMaps, reliefQuality, trails: true, simple, lighting);
 
     /// <summary>
     /// <paramref name="fragment"/> with <c>TERRAIN_BAKED</c> defined (the material cache's reads).
@@ -3512,15 +3572,25 @@ static partial class TerrainShaders
     /// <see cref="IGpuContext.RenderTargetsBottomUp"/> false), so a pixel's clip y is turned round.
     /// </summary>
     internal static string ResolveFragmentNative(bool march, bool? normalMaps, int? reliefQuality, bool trails, ResolvePart part, bool simple,
-        bool lean, bool reliefRead, bool rowsDown, bool feedback = false)
+        bool lean, bool reliefRead, bool rowsDown, bool feedback = false) =>
+        ResolveFragmentNative(march, normalMaps, reliefQuality, trails, part, simple,
+            lean ? Frame.LightingMode.Lean : Frame.LightingMode.Full, reliefRead, rowsDown, feedback);
+
+    /// <summary>
+    /// <see cref="ResolveFragmentNative(bool, bool?, int?, bool, ResolvePart, bool, bool, bool, bool, bool)"/> with an explicit
+    /// <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string ResolveFragmentNative(bool march, bool? normalMaps, int? reliefQuality, bool trails, ResolvePart part, bool simple,
+        Frame.LightingMode lighting, bool reliefRead, bool rowsDown, bool feedback = false, bool puddles = true)
     {
         bool far = part == ResolvePart.Far;
-        string f = ResolvedFragment(simple, lean);
+        string f = ResolvedFragment(simple, lighting);
         if (part != ResolvePart.Whole) f = ResolvePatch(f, "// RESOLVE_PART", ResolvePartTest(far));
         string native = Variant(OfFeature(Native(Trailed(Baked(Marched(f, march && !far)), trails)), false), normalMaps, reliefQuality);
         if (reliefRead && march && !far) native = Defined(native, "RELIEF_READ");
         if (rowsDown) native = Defined(native, "RESOLVE_ROWS_DOWN");
         if (feedback) native = Defined(native, "TERRAIN_FEEDBACK");
+        if (!puddles) native = Defined(native, "TERRAIN_NO_PUDDLES");
 
         return Gi.GiResolveShaders.WithAlbedo(native);
     }
@@ -3530,9 +3600,15 @@ static partial class TerrainShaders
     /// shade, the puddles' trough) into two targets and stops; a pixel the march does not reach is discarded. The resolve built with <c>reliefRead</c>
     /// takes the result from there. Without normal maps: the march does not read them. <paramref name="rowsDown"/> as the resolve's.
     /// </summary>
-    internal static string ReliefFragmentNative(int reliefQuality, bool trails, bool simple, bool lean, bool rowsDown)
+    internal static string ReliefFragmentNative(int reliefQuality, bool trails, bool simple, bool lean, bool rowsDown) =>
+        ReliefFragmentNative(reliefQuality, trails, simple, lean ? Frame.LightingMode.Lean : Frame.LightingMode.Full, rowsDown);
+
+    /// <summary>
+    /// <see cref="ReliefFragmentNative(int, bool, bool, bool, bool)"/> with an explicit <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string ReliefFragmentNative(int reliefQuality, bool trails, bool simple, Frame.LightingMode lighting, bool rowsDown)
     {
-        string f = ResolvedFragment(simple, lean);
+        string f = ResolvedFragment(simple, lighting);
         f = ResolvePatch(f, "out vec4 fragColour;", "layout(location = 0) out vec4 fragColour;\n        layout(location = 1) out vec4 reliefSecond;");
         f = ResolvePatch(f, "// RESOLVE_PART", ReliefReachTest);
         string feature = OfFeature(Native(Trailed(Baked(Marched(f, true)), trails)), false);
@@ -3550,7 +3626,8 @@ static partial class TerrainShaders
     /// <summary>
     /// <see cref="Fragment"/> with its point rebuilt per pixel (<see cref="ResolveFragmentNative(bool, bool?, int?, bool, ResolvePart, bool, bool)"/>).
     /// </summary>
-    static string ResolvedFragment(bool simple, bool lean) => ResolvedLookupPatches(ResolvedPointPatches(Leaned(Simplified(Fragment, simple), lean)));
+    static string ResolvedFragment(bool simple, Frame.LightingMode lighting) =>
+        ResolvedLookupPatches(ResolvedPointPatches(Leaned(Simplified(Fragment, simple), lighting)));
 
     /// <summary>
     /// <paramref name="native"/> with <paramref name="name"/> defined after its version line.
@@ -3824,10 +3901,9 @@ static partial class TerrainShaders
     static string Marched(string fragment, bool march) => march ? fragment : fragment.Insert(fragment.IndexOf('\n') + 1, "#define NO_MARCH\n");
 
     /// <summary>
-    /// <paramref name="fragment"/> with <c>LIGHTING_LEAN</c> defined when <paramref name="lean"/> (<see cref="Frame.LeanLighting"/>): lit without
-    /// the sun shadows and probe GI.
+    /// <paramref name="fragment"/> with <see cref="Frame.LeanLighting"/>'s macro for <paramref name="lighting"/> defined.
     /// </summary>
-    static string Leaned(string fragment, bool lean) => lean ? Frame.LeanLighting.Define(fragment) : fragment;
+    static string Leaned(string fragment, Frame.LightingMode lighting) => Frame.LeanLighting.Define(fragment, lighting);
 
     /// <summary>
     /// <paramref name="fragment"/> with <c>TERRAIN_SIMPLE</c> defined when <paramref name="simple"/> (<see cref="TerrainSimpleShading"/>): the
@@ -3856,9 +3932,15 @@ static partial class TerrainShaders
     /// The TERRAIN-mode meshes' colour program, with the interior cut (on per draw: <see cref="TerrainConstants.InteriorCut"/>; the cross-fade
     /// already discards).
     /// </summary>
-    public static string MeshFragmentNative(bool march = true, bool? normalMaps = null, int? reliefQuality = null, bool lean = false)
+    public static string MeshFragmentNative(bool march = true, bool? normalMaps = null, int? reliefQuality = null, bool lean = false) =>
+        MeshFragmentNative(march, normalMaps, reliefQuality, lean ? Frame.LightingMode.Lean : Frame.LightingMode.Full);
+
+    /// <summary>
+    /// <see cref="MeshFragmentNative(bool, bool?, int?, bool)"/> with an explicit <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string MeshFragmentNative(bool march, bool? normalMaps, int? reliefQuality, Frame.LightingMode lighting)
     {
-        string cut = InteriorMaskRenderer.WithCut(Leaned(Marched(MeshFragment, march), lean));
+        string cut = InteriorMaskRenderer.WithCut(Leaned(Marched(MeshFragment, march), lighting));
         return Gi.GiResolveShaders.WithAlbedo(Variant(OfFeature(Native(cut), true), normalMaps, reliefQuality));
     }
 
@@ -3866,7 +3948,14 @@ static partial class TerrainShaders
     /// <see cref="MeshFragmentSolid"/>, native: the placements not mid-fade (no <c>discard</c>, no interior cut).
     /// </summary>
     public static string MeshFragmentSolidNative(bool march = true, bool? normalMaps = null, int? reliefQuality = null, bool lean = false) =>
-        Gi.GiResolveShaders.WithAlbedo(Variant(OfFeature(Native(Leaned(Marched(MeshFragmentSolid, march), lean)), true), normalMaps, reliefQuality));
+        MeshFragmentSolidNative(march, normalMaps, reliefQuality, lean ? Frame.LightingMode.Lean : Frame.LightingMode.Full);
+
+    /// <summary>
+    /// <see cref="MeshFragmentSolidNative(bool, bool?, int?, bool)"/> with an explicit <see cref="Frame.LightingMode"/>.
+    /// </summary>
+    internal static string MeshFragmentSolidNative(bool march, bool? normalMaps, int? reliefQuality, Frame.LightingMode lighting) =>
+        Gi.GiResolveShaders.WithAlbedo(Variant(OfFeature(Native(Leaned(Marched(MeshFragmentSolid, march), lighting)), true), normalMaps,
+            reliefQuality));
 
     /// <summary>
     /// The TERRAIN-mode meshes' instanced caster vertex stage, native.

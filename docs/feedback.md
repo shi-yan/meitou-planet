@@ -41,7 +41,7 @@ legacy, data jsonb, summary). A session is one scenario at one tier benchmarked 
   id, the same in every scenario, tier and segment. The fingerprint is stored but not shown. Its machine table filters, pages 20 rows and draws only the checked rows when any are.
   A click on a dot opens that session in a dialog: both runs' metrics, the selected group's stage times of run 2 or run 1 (CPU and GPU
   p50/p99, costliest first, the stages that took no time left out; the old kit's `cpu_<stage>_p50_ms` columns alike) and the machine.
-- The GETs send `Access-Control-Allow-Origin` for `https://meitou.kenshi.wiki` and `http://localhost:4321` (`Vary: Origin`).
+- The GETs send `Access-Control-Allow-Origin` for `https://meitou.martinvlcek.sk` and `http://localhost:4321` (`Vary: Origin`).
 - Admin `POST /admin/bench/legacy` `{sessions: [...]}` (the `/bench/data` fields plus `fingerprint`, `data` whole; the id ignored; at most 64 MB) replaces every
   legacy session in one transaction → `{imported}`. `meitou-tools bench-import [--commit 1e317e343~1] (--url <service> --token <admin>
   | --dry)`, run in the repo, builds them from the old Python kit's files in git history: one session per machine, 8-digit commit
@@ -71,9 +71,11 @@ the window, a wrapped text taller than its box widens it too and, once the windo
 size only grows, is kept for that viewport and interface scale, and starts again from the layout's (0.36 × 0.84 of the screen) when the form
 opens (Meitou's choice, as `MessageBoxFit` for the message box). **Observed** (the Faithful form's pictures at 1920 × 1080 and 1280 × 720 in English,
 German and Russian, the Meitou form's in German): the logs line does not fit on one line of the window in any of them.
-In multiplayer (host or client) the camera's location and the navmesh screenshot are sent as in singleplayer, and the save is the server's: once the
+In multiplayer (host or client) the camera's location and the navmesh screenshot are sent as in singleplayer. Only the player hosting can attach a
+save (`ReplicaConnection.IsHost`): writing the world stalls the game for everyone on it, so a client's save tick is greyed ("not on this server",
+`FeedbackCapture.SaveMissing`). The host's save is the server's: once the
 report has its upload token and the other attachments are up, the game asks the server with the host request `FeedbackSave` (the token as its
-text; `ReplicaConnection.AskHost`). Any seated player may ask, at most once a minute (`HubSettings.FeedbackSaveInterval`); the server
+text; `ReplicaConnection.AskHost`). The server takes the request from any seated player (older clients still send it), at most once a minute (`HubSettings.FeedbackSaveInterval`); the server
 (`ServerHostActions.FeedbackSave`, one at a time, refused as `Busy` while a save or load is under way or asked for) writes a feedback save on its
 next loop frame (`GameSaves.FeedbackSaveRequested`), zips it and uploads it to the report itself (`FeedbackSender.SendServerSave`), then answers
 `Ok`, or `Failed`, `TooLarge` (over 95 MB zipped) or `Busy`. A feedback save names no player: every player id in it (the clans' bindings and
@@ -85,8 +87,8 @@ only after `Ok`; any other answer stops the send with a message to untick the sa
 panel, debug overlays and pointer (the classic screens and Meitou UI's own windows alike ask `FeedbackPanel.HiddenInShot`); PNG (rows filtered), scaled to at most 2560 × 1440 and then by 0.75 until under 4.5 MB: GitHub's image proxy refuses images over 5 MB (**Verified** on a feedback issue: a 7.7 MB screenshot showed "Content length exceeded"; that 1440p frame is 5.6 MB filtered, 3.3 MB at 1080p), so the service links a picture over 5,000,000 bytes (from older games) instead of embedding it. The save is made only when Send is pressed (in multiplayer by the server, above), into a temporary folder, zipped and deleted after; over 95 MB zipped it is refused before anything is sent. The logs go as the
 service's one log attachment, gzipped: a single file as it is, several one after another, each after a `======== <file> ========` line
 (each is kept under 10 MiB, `GameLog`; [`MEITOU_LOG_CAP_MB`](launch-options.md#environment-variables)). The logs are written with the player's home folder (`Environment.SpecialFolder.UserProfile`)
-shown with its last part, the user name, as `<username>` (`C:\Users\<username>`, either slash, any case; `UserName`), and the automatic
-multiplayer name (`player-` and the user name, `MultiplayerSettings.DefaultPlayerName`) as `player-<username>`, since players share the
+shown with its last part, the user name, as `<username>` (`C:\Users\<username>`, either slash, any case; `UserName`), and the legacy automatic
+multiplayer name (`player-` and the user name) as `player-<username>`, since players share the
 files by hand too; lines an older game wrote are rewritten so when the log opens, and the sent copy is hidden the same way.
 What is uploaded also hides the save names the player chose (`SaveNames`, the one step for the logs, the `meitou.user.json` copy and the form's
 title and body; the files on disk keep them). Each part of a save path under a save root (Meitou's `save`, the install's `save`, the original's
@@ -116,10 +118,11 @@ takes 100 MB a request); `POST /feedback/{token}/send` opens the issue on `GITHU
 per day, 60 requests per IP per 10 minutes; forms never sent are deleted after a day. Env: `GITHUB_APP_ID` and
 `GITHUB_APP_PRIVATE_KEY` (PEM; `\n` escapes allowed) of the GitHub App "Sane Cat-Lon" (Issues read/write, installed on the repo), so issues are
 authored by its bot (`GithubAuth.cs`: JWT → installation token, cached for its hour); else `GITHUB_TOKEN` (fine-grained, Issues read/write;
-issues then show its owner); with neither, sends are refused. `FEEDBACK_DIR` (default `/data/feedback`, a persistent volume: the image creates it
+issues then show its owner); with neither, GitHub sends are refused. `FEEDBACK_DIR` (default `/data/feedback`, a persistent volume: the image creates it
 owned by the app user), `PUBLIC_URL` (the links' base, default the Cloudovna address).
 
-A crash .NET cannot catch (a native access violation, a stack overflow, a fail-fast) cuts log.txt off with no line. On Windows the next
+A crash .NET cannot catch (a native access violation, a stack overflow, a fail-fast) cuts log.txt off with no line. The lines before it are in the file (each is handed to the system at once; only a power cut or a
+system crash can lose the last 250 ms, `GameLog.FlushGapMs`). On Windows the next
 start (`PreviousCrash`, after the log's header) reads the Application event log's Windows Error Reporting record (Application Error 1000) and the
 .NET Runtime's (1023, 1025, 1026) of this executable since the previous run's header into `crash` lines: the exception code, the faulting module,
 its version and offset, and the runtime's text. A crashed run's own lines therefore end abruptly, and its cause is in the next run's start (#1619).

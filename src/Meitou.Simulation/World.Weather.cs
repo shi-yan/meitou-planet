@@ -54,4 +54,19 @@ public sealed partial class World
         var affect = local.Rain > 0 ? WeatherAffecting.Rain : WeatherAffecting.None;
         return new WeatherHere(affect, local.Rain, 0, 0, local.WindSpeed, local.Rain);
     }
+
+    /// <summary>
+    /// The WEATHER record id forced by an admin (<see cref="DebugSetWeather"/>), or null when each region follows its own schedule.
+    /// </summary>
+    public string? ForcedWeatherId { get; internal set; }
+
+    /// <summary>
+    /// How often <see cref="ForcedWeatherId"/> was changed by <see cref="DebugSetWeather"/>.
+    /// </summary>
+    public long ForcedWeatherRevision { get; internal set; }
+
+    /// <summary>
+    /// The systems that shelter places no building covers (<see cref="IShelterSource"/>).
+    /// </summary>
+    internal ShelterSources Shelters { get; } = new();
 }

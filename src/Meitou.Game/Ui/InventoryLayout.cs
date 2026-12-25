@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Ui;
+using Meitou.Game.Rendering.Characters;
 using Meitou.Localisation;
 using Meitou.Simulation;
 using Meitou.Simulation.Items;
@@ -44,21 +45,24 @@ sealed class InventoryLayout(PlayerInterface player)
         if (InventoryWindows.ScreenKind(id) is "inventory" or "loot"
             && player.InventoryWindows.WindowCharacter(id) is { ItemGrid: { } grid } character)
         {
-            BindCharacterGeometry(id, b, grid, TradeWindows.IsAnimal(character));
+            BindCharacterGeometry(id, b, grid, TradeWindows.IsAnimal(character), LeavesMainOut(character));
         }
 
         if (id == "trader") player.TradeWindows.BindTraderGeometry(b);
     }
 
     /// <summary>
-    /// Keeps room for the height-scaled equipment cells when a narrow viewport compresses the layout's horizontal fractions.
+    /// Keeps room for the height-scaled equipment cells when a narrow viewport compresses the layout's horizontal fractions, and grows animal
+    /// windows whose open <c>main</c> grid exceeds the stock slot (e.g. Cleanser Unit's 18 x 18 grid).
     /// </summary>
-    void BindCharacterGeometry(string id, UiBindings bindings, InventoryView grid, bool animal)
+    void BindCharacterGeometry(string id, UiBindings bindings, InventoryView grid, bool animal, bool mainClosed)
     {
         // The stock human and animal layouts expect different widths for their equipment columns at the same cell size.
         int layoutWidth = WidthAtReferenceAspect(animal ? 1920 : 2048);
         var geometry = new InventoryGeometry(player.FaithfulScreens.Layout(id), layoutWidth, player.Height, player.InterfaceScale, player.UiScale);
-        if (!animal) geometry.FitCharacter(new(grid.Width * player.InventoryCell, grid.Height * player.InventoryCellHeight));
+        var mainSize = new System.Numerics.Vector2(grid.Width * player.InventoryCell, grid.Height * player.InventoryCellHeight);
+        if (!animal) geometry.FitCharacter(mainSize);
+        else if (!mainClosed) geometry.FitAnimal(mainSize);
 
         geometry.Bind(bindings);
     }
@@ -103,12 +107,17 @@ sealed class InventoryLayout(PlayerInterface player)
     }
 
     /// <summary>
-    /// Places a newly opened independent character inventory after the other inventory windows, using another row when necessary.
+    /// Places a newly opened independent character inventory after the other inventory windows, using another row when necessary. One that keeps its
+    /// place comes back onto the screen if it was left off it.
     /// </summary>
     internal void PlaceCharacterWindow(bool newCharacter = false, string screen = "inventory")
     {
         if (QueueInventoryRow(screen)) return;
-        if (_inventoryPlaced && !newCharacter) return;
+        if (_inventoryPlaced && !newCharacter)
+        {
+            BringOntoScreen(screen);
+            return;
+        }
 
         var roots = WindowRoots();
         if (!roots.TryGetValue(screen, out var own)) return;
@@ -125,8 +134,28 @@ sealed class InventoryLayout(PlayerInterface player)
             if (roots.TryGetValue(machine, out var r)) position.X = Math.Max(position.X, r.X + r.Width);
         }
 
-        MoveWindow(screen, own, position);
+        // Beside a wide machine window there may be no room left: it overlaps that window rather than leave the screen.
+        MoveWindow(screen, own, OnScreen(own, position));
     }
+
+    /// <summary>
+    /// Moves <paramref name="screen"/>'s window back inside the screen when a part of it is outside (<b>Engine</b>: its caption, which drags it, could
+    /// be out of reach).
+    /// </summary>
+    void BringOntoScreen(string screen)
+    {
+        if (!WindowRoots().TryGetValue(screen, out var own)) return;
+
+        var at = new Vector2(own.X, own.Y);
+        var inside = OnScreen(own, at);
+        if (inside != at) MoveWindow(screen, own, inside);
+    }
+
+    /// <summary>
+    /// <paramref name="position"/> moved so <paramref name="window"/> lies inside the screen; one larger than the screen keeps its top left on it.
+    /// </summary>
+    Vector2 OnScreen(UiRect window, Vector2 position) =>
+        new(Math.Clamp(position.X, 0, Math.Max(0, player.Width - window.Width)), Math.Clamp(position.Y, 0, Math.Max(0, player.Height - window.Height)));
 
     /// <summary>
     /// Wait until both the main and pinned bags have synced before measuring independent Meitou inventories. Linked screens keep their own layout.
@@ -209,7 +238,7 @@ sealed class InventoryLayout(PlayerInterface player)
     /// partner's right edge and top, nothing held on the screen): limbs, own bag, own inventory, the linked machine or container, looted bag, looted
     /// character. <paramref name="opening"/>, an order opening the pair: from the opening margin with its top at the margin, where the original's
     /// looter window opens once the order has closed every inventory window (<c>FUN_1407918a0</c>, <b>Verified</b>); otherwise from the inventory
-    /// where it is, at the margin at the least.
+    /// where it is, at the margin at the least, and further left when the row would leave the screen (<b>Engine</b>).
     /// </summary>
     internal void PlaceWindowRow(bool opening = false)
     {
@@ -221,7 +250,9 @@ sealed class InventoryLayout(PlayerInterface player)
         var own = roots.GetValueOrDefault("inventory", new(margin, margin, 0, 0));
         if (opening) own = own with { X = margin + before, Y = margin };
 
-        float x = Math.Max(margin, own.X - before), y = own.Y;
+        float x = own.X - before, y = own.Y;
+        if (!opening) x = Math.Min(x, player.Width - row.Sum(s => roots[s].Width));
+        x = Math.Max(margin, x);
         foreach (string screen in row)
         {
             var r = roots[screen];
@@ -394,8 +425,8 @@ sealed class InventoryLayout(PlayerInterface player)
     /// <summary>
     /// Control name prefixes and property keys for per-character equipment slot visibility toggles.
     /// </summary>
-    internal const string DyeAction = "slot-dye:", SlotTogglePrefix = "slot-vis-", SlotVeilPrefix = "slot-hidden-veil-",
-        SlotToggleActionPrefix = "slot-vis:", SlotHiddenProp = "SlotHidden";
+    internal const string DyeAction = "slot-dye:", HeadHairAction = "head-hair:", SlotTogglePrefix = "slot-vis-",
+        SlotVeilPrefix = "slot-hidden-veil-", SlotToggleActionPrefix = "slot-vis:", SlotHiddenProp = "SlotHidden";
 
     /// <summary>
     /// Adds a small corner visibility toggle button (and a subtle dimming veil when hidden) to every enabled, hideable worn equipment slot of
@@ -426,6 +457,7 @@ sealed class InventoryLayout(PlayerInterface player)
                 size,
                 size);
             AddEyeToggle(controls, slot, btnRect, hidden);
+            if (slot.Name == "head" && !hidden) AddHeadHairToggle(controls, lead, slot, btnRect, pad);
             AddDyeToggle(controls, lead, slot, btnRect, pad);
         }
     }
@@ -454,14 +486,64 @@ sealed class InventoryLayout(PlayerInterface player)
     /// </summary>
     void AddEyeToggle(List<UiControl> controls, UiControl slot, UiRect btnRect, bool hidden)
     {
-        var rules = player.Session.CurrentSnapshot.Rules;
         string tip = hidden ? Loc.Tr("Show slot") : Loc.Tr("Hide slot");
+        var props = VisibilityToggleProps(tip, hidden);
 
+        controls.Add(new UiControl(
+            SlotTogglePrefix + slot.Name,
+            "Button",
+            btnRect,
+            hidden ? "X" : "o",
+            SlotToggleActionPrefix + slot.Name,
+            "Kenshi_Button1Skin",
+            true,
+            props,
+            default,
+            Clip: slot.Clip));
+    }
+
+    /// <summary>
+    /// Places the head-slot hair toggle beside the slot eye (or below it if the slot is too narrow) when headgear is equipped on a character with
+    /// hair.
+    /// </summary>
+    void AddHeadHairToggle(List<UiControl> controls, CharacterSnapshot lead, UiControl slot, UiRect eye, float pad)
+    {
+        if (lead.ItemGrid?.Items.Any(i => i.Section == "head") != true) return;
+        if (lead.DrawnLook() is not { Animal: null, Headless: false, HidesHead: false } look) return;
+        if (look.Hair is null && look.HiddenHair is null) return;
+
+        bool shown = HairFit.ShowsHair(look, lead.HeadgearHair);
+        float leftX = eye.X - eye.Width - pad;
+        var bounds = leftX >= slot.Bounds.X + pad
+            ? eye with { X = leftX }
+            : eye with { Y = eye.Y + eye.Height + pad };
+        string tip = shown ? Loc.Tr("Hide hair") : Loc.Tr("Show hair");
+        var props = VisibilityToggleProps(tip, !shown);
+
+        controls.Add(new UiControl(
+            SlotTogglePrefix + "hair-" + slot.Name,
+            "Button",
+            bounds,
+            shown ? "H" : "-",
+            HeadHairAction + slot.Name,
+            "Kenshi_Button1Skin",
+            true,
+            props,
+            default,
+            Clip: slot.Clip));
+    }
+
+    /// <summary>
+    /// Builds standard toggle button properties and applies server visibility warnings when hidden-slot overrides are local or PvP-scoped.
+    /// </summary>
+    Dictionary<string, string> VisibilityToggleProps(string tip, bool selected)
+    {
+        var rules = player.Session.CurrentSnapshot.Rules;
         var props = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["NeedMouse"] = "true",
-            ["StateSelected"] = hidden ? "true" : "false",
-            [SlotHiddenProp] = hidden ? "true" : "false",
+            ["StateSelected"] = selected ? "true" : "false",
+            [SlotHiddenProp] = selected ? "true" : "false",
             ["TextAlign"] = "Center",
         };
 
@@ -481,17 +563,7 @@ sealed class InventoryLayout(PlayerInterface player)
             props[UiTooltips.Text] = tip;
         }
 
-        controls.Add(new UiControl(
-            SlotTogglePrefix + slot.Name,
-            "Button",
-            btnRect,
-            hidden ? "X" : "o",
-            SlotToggleActionPrefix + slot.Name,
-            "Kenshi_Button1Skin",
-            true,
-            props,
-            default,
-            Clip: slot.Clip));
+        return props;
     }
 
     /// <summary>
@@ -615,6 +687,13 @@ sealed class InventoryLayout(PlayerInterface player)
         if (i < belt) belt--;
         return at;
     }
+
+    /// <summary>
+    /// Whether the window leaves the main grid out: a shut one (<see cref="TrimAnimalWindow"/>) with nothing in it to take out. Goods that got into
+    /// an animal's grid (its published view holds no death items) stay in reach (Meitou, #3633).
+    /// </summary>
+    internal static bool LeavesMainOut(CharacterSnapshot character) =>
+        character.ClosedSlots.Contains("main") && character.ItemGrid?.Items.Any(i => i.Section == "main") != true;
 
     /// <summary>
     /// An inventory or loot window of an animal whose main grid is shut (<see cref="Simulation.Items.InventoryCommands.MainClosed"/>: alive, and

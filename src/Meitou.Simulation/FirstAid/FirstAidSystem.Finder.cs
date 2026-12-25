@@ -52,6 +52,10 @@ public sealed partial class FirstAidSystem
     /// null outside its proposals), whose finders read the state at the start of the look.
     /// </summary>
     List<int>? _unplacedInLook;
+    /// <summary>
+    /// A server's last answer of <see cref="_unplaced"/> and the tick and phase it was found in (<see cref="UnplacedNow"/>).
+    /// </summary>
+    (long Tick, TablePhase Phase, IReadOnlyList<int> Slots) _unplacedLast = (-1, default, []);
 
     // What one automatic sweep (SlowWorld) works out once instead of for every medic: nothing it reads changes while the sweep runs (a treatment only
     // sets a task).
@@ -430,7 +434,7 @@ public sealed partial class FirstAidSystem
     /// of another played faction (<see cref="SquadAi.HealPlayers"/>).</item>
     /// <item><b>The squad's chained slaves</b> in sight (<see cref="SquadSlave"/>), <b>carried</b> patients of the medic's faction (only while the medic is in no town), then
     /// <b>prisoners in the cages</b> of the medic's faction in its place at a flat 0.25. Meitou-only: a player medic with
-    /// <see cref="SquadAi.SkipCarried"/> skips a carried patient of a faction that is neither its own nor allied.</item>
+    /// <see cref="SquadAi.SkipCarried"/> skips a patient its own faction carries that is neither of its faction nor allied (in pass 2 too).</item>
     /// </list>
     /// </summary>
     internal (int Slot, float Score) FindPatient(World world, int i, SquadGoals taken, bool robotics, bool ordered = false)
@@ -469,7 +473,8 @@ public sealed partial class FirstAidSystem
 
         // Pass 2: strangers, prisoners, chained slaves.
         bool ownsCages = OwnsCages(world, cold);
-        if ((heals || ownsCages || organic || robotic) && Strangers(look, taken, heals, healAll, healNeutrals, healPlayers, ref best, ref bestScore))
+        if ((heals || ownsCages || organic || robotic) && Strangers(look, taken, heals, healAll, healNeutrals, healPlayers, healCarried, ref best,
+                ref bestScore))
             return (best, bestScore);
 
         if (best >= 0) return (best, bestScore);
@@ -558,7 +563,7 @@ public sealed partial class FirstAidSystem
 
         // What the snapshot cannot place: a character spawned, removed or moved farther than the margin allows since it was taken (spawns,
         // teleports into a cage or an interior) is added by its slot; every other one moved less than PatientGridJump, inside the margin.
-        candidates.AddRange(_unplacedInLook ?? _unplaced.Find(world, Unplaced));
+        candidates.AddRange(_unplacedInLook ?? UnplacedNow(world));
 
         candidates.Sort();
         for (int k = candidates.Count - 1; k > 0; k--)
@@ -568,12 +573,26 @@ public sealed partial class FirstAidSystem
     }
 
     /// <summary>
+    /// The slots the grid cannot place now, ascending (<see cref="Unplaced"/>). A server finds them once a phase, which holds dozens of looks: a
+    /// patient placed elsewhere in the middle of one is found at the medic's next look.
+    /// </summary>
+    IReadOnlyList<int> UnplacedNow(World world)
+    {
+        if (world.Settings.Server is null) return _unplaced.Find(world, Unplaced);
+
+        var phase = world.Characters.Phase;
+        if (_unplacedLast.Tick != world.Tick || _unplacedLast.Phase != phase) _unplacedLast = (world.Tick, phase, _unplaced.Find(world, Unplaced));
+
+        return _unplacedLast.Slots;
+    }
+
+    /// <summary>
     /// Readies a server's decision look round of the job finders on the tick thread (<see cref="MedicJobRound"/>): the slots the grid cannot place,
     /// and the cage list the finders read.
     /// </summary>
     internal void BeginJobRound(World world)
     {
-        _unplacedInLook = [.. _unplaced.Find(world, Unplaced)];
+        _unplacedInLook = [.. UnplacedNow(world)];
         _ = world.Fixtures.Cages;
     }
 
@@ -621,6 +640,19 @@ public sealed partial class FirstAidSystem
     bool CarriedByEnemy(in MedicLook look, CharacterCold other) =>
         !other.CarriedBy.IsNone && look.World.Characters.TryResolveNext(other.CarriedBy, out int c) && look.World.Characters.Cold(c) is { } carrier
             && EnemyOf(look.World, look.Slot, c);
+
+    /// <summary>
+    /// Whether a character is carried by one of the medic's faction.
+    /// </summary>
+    static bool CarriedByOwn(in MedicLook look, CharacterCold other) =>
+        look.World.Characters.TryResolveNext(other.CarriedBy, out int c) && look.World.Characters.Cold(c)?.Faction == look.Cold.Faction;
+
+    /// <summary>
+    /// Whether the medic's faction carries the character in <paramref name="slot"/>, of a faction neither its own nor allied: whom a player medic
+    /// without Heal Carried leaves alone in passes 2 and 4 (Meitou-only, <see cref="SquadAi.SkipCarried"/>), Heal Neutrals or not.
+    /// </summary>
+    bool CarriedStranger(in MedicLook look, int slot, CharacterCold other) =>
+        !other.CarriedBy.IsNone && other.Faction != look.Cold.Faction && CarriedByOwn(look, other) && !Allied(look.World, look.Slot, slot);
 
     /// <summary>
     /// Pass 1, the allies; true when the running pair was found, which is then the pick.
@@ -702,8 +734,8 @@ public sealed partial class FirstAidSystem
     /// <summary>
     /// Pass 2, the strangers, prisoners and chained slaves; true when the running pair was found, which is then the pick.
     /// </summary>
-    bool Strangers(in MedicLook look, SquadGoals taken, bool heals, bool healAll, bool healNeutrals, bool healPlayers, ref int best,
-        ref float bestScore)
+    bool Strangers(in MedicLook look, SquadGoals taken, bool heals, bool healAll, bool healNeutrals, bool healPlayers, bool healCarried,
+        ref int best, ref float bestScore)
     {
         var world = look.World;
         var table = world.Characters;
@@ -731,6 +763,7 @@ public sealed partial class FirstAidSystem
             if (Relations is { } r2 && r2.Knows(other.Faction) && r2.Record(other.Faction).NotReal) continue;
             bool down = other.Medical!.Incapacitated || !other.CarriedBy.IsNone;
             if (Allied(world, i, s) && !down && !other.IsImprisoned) continue;   // sensed as an ally only: pass 1's
+            if (!healCarried && CarriedStranger(look, s, other)) continue;
             bool ok;
 
             // Heal Neutrals / Heal All / Heal Players (Meitou-only): no faction, class or relation test; Heal Players only another player faction's
@@ -838,11 +871,9 @@ public sealed partial class FirstAidSystem
 
             if (KitNeed(cold, s, other, organic, robotic) <= 0) continue;
             if (other.Race!.IsRobot && !robotics) continue;
-            if (!table.TryResolveNext(other.CarriedBy, out int c) || table.Cold(c)?.Faction != cold.Faction)
-                continue;
-
+            if (!CarriedByOwn(look, other)) continue;
             if (!SeenOrHeard(world, i, s)) continue;   // :363-365
-            if (!healCarried && other.Faction != cold.Faction && !Allied(world, i, s)) continue;
+            if (!healCarried && CarriedStranger(look, s, other)) continue;
 
             float need = Need(world, i, s, organic, robotic);
             if (need <= 0) continue;

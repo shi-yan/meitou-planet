@@ -184,19 +184,23 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
     /// <summary>
     /// The Unlock Shackles row with its chance column (verb 201, <c>FUN_1407f65e0</c>, docs/game/ui-input.md "Context menu verbs"): the pick chance
-    /// of the worn shackles' lock for the selected character nearest the wearer, in per cent, as Pick Lock's without the building minimum.
+    /// of the worn shackles' lock for the selected character nearest the wearer, in per cent (0 at or below the minimum pick chance when
+    /// <see cref="PlayerInterface.FixLockpickLabel"/> is on, else bare as in the original).
     /// </summary>
     string UnlockShacklesCaption(CharacterSnapshot wearer, int level) =>
-        LockChance(wearer.Position, level) is { } chance ? WithChance("Unlock Shackles", chance * 100) : "Unlock Shackles";
+        ShownLockChance(wearer.Position, level, building: false) is { } chance ? WithChance("Unlock Shackles", chance * 100) : "Unlock Shackles";
 
     /// <summary>
-    /// The pick chance (0..1) the Pick Lock row shows: <see cref="LockChance"/>, 0 for a <paramref name="building"/>'s lock below the minimum pick
-    /// chance; null with nobody selected.
+    /// The pick chance (0..1) the Pick Lock row shows: <see cref="LockChance"/>, 0 at or below the minimum pick chance
+    /// (<see cref="Meitou.Simulation.Locks.Lockpicking.Allowed"/> uses strict <c>&gt;</c>) for a <paramref name="building"/>'s lock, and for
+    /// occupied cages and shackles too when <see cref="PlayerInterface.FixLockpickLabel"/> is on; null with nobody selected.
     /// </summary>
     internal float? ShownLockChance(Vector3 at, int level, bool building)
     {
         if (LockChance(at, level) is not { } chance) return null;
-        if (building && chance < (player.SquadWindows.SquadLimits?.Invoke()?.Constants.MinimumLockpickChance ?? 0.05f)) return 0;
+        if ((building || player.FixLockpickLabel)
+            && chance <= (player.SquadWindows.SquadLimits?.Invoke()?.Constants.MinimumLockpickChance ?? 0.05f))
+            return 0;
 
         return chance;
     }
@@ -580,12 +584,24 @@ sealed class ContextMenuWindow(PlayerInterface player)
     }
 
     /// <summary>
-    /// Whether the viewer can offer to pick up <paramref name="target"/>: another human faction's living, non-down, non-hostile, uncaged character
-    /// that is neither carried nor carrying someone.
+    /// Whether a downed character or prisoner needs a pick-up offer. Tactical allies and the cage owner can lift directly.
+    /// </summary>
+    internal bool NeedsPickUpOffer(CharacterSnapshot target) =>
+        OfferTarget(target) && !DiplomacySection.IsTacticalAlly(player.Session.CurrentSnapshot, player.Viewer.Faction, target.Faction);
+
+    /// <summary>
+    /// A living, uncarried character of another non-hostile player. A cage must be unlocked and belong to someone else.
+    /// </summary>
+    bool OfferTarget(CharacterSnapshot target) =>
+        target.IsPlayer && !player.IsViewers(target) && target.Body is not { Dead: true }
+        && target.CarriedBy.IsNone && !player.PointerPanel.Hostile(target)
+        && (target.Prison is null || target.Prison is { Locked: false } prison && prison.CageOwner != player.Viewer.Faction);
+
+    /// <summary>
+    /// Standing allies can receive offers too. Downed or imprisoned allies use direct Pick Up.
     /// </summary>
     bool CanOfferPickUp(CharacterSnapshot target) =>
-        target.IsPlayer && !player.IsViewers(target) && target.Body is not { Dead: true } && !target.Down
-        && target.Prison is null && target.CarriedBy.IsNone && target.Carrying.IsNone && !player.PointerPanel.Hostile(target);
+        target.Carrying.IsNone && (target.Down || target.Prison is not null ? NeedsPickUpOffer(target) : OfferTarget(target));
 
     /// <summary>
     /// Offer a match with exactly one selected fighter, or withdraw that fighter's pending challenge.
@@ -593,7 +609,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
     (string Caption, Action Give)? SparVerb(CharacterSnapshot target)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        if (!snapshot.Viewer.SparringEnabled || target.Animal || !CanOfferPickUp(target)) return null;
+        if (!snapshot.Viewer.SparringEnabled || target.Animal || target.Down || !CanOfferPickUp(target)) return null;
         if (player.SelectedIds().Count != 1
             || player.Selected().FirstOrDefault() is not { Animal: false, Down: false, Prison: null } fighter
             || !fighter.CarriedBy.IsNone || !fighter.Carrying.IsNone)
@@ -608,7 +624,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
     /// <summary>
     /// The Offer to Pick Up (or Cancel Pick Up Offer while one is open) context-menu verb for another player's character, or null when not offered.
     /// </summary>
-    (string Caption, Action Give)? OfferPickUpVerb(CharacterSnapshot target)
+    internal (string Caption, Action Give)? OfferPickUpVerb(CharacterSnapshot target)
     {
         if (!CanOfferPickUp(target)) return null;
 
@@ -622,16 +638,10 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
     /// <summary>
     /// Whether the viewer's own carried character may ask its carrier to drop it (<see cref="Simulation.Factions.ReleaseCarriedCommand"/>): carried
-    /// by consent or under mutual war by another peaceful human faction.
+    /// by consent, by a tactical ally, or under mutual war by another peaceful human faction.
     /// </summary>
-    bool CanGetDropped(CharacterSnapshot target)
-    {
-        if (!player.IsViewers(target)) return false;
-        if (target.CarriedByConsent) return true;
-
-        var snapshot = player.Session.CurrentSnapshot;
-        return snapshot.Rules.MutualWar && DiplomacySection.CarriedByOtherPeacefulPlayer(snapshot, target);
-    }
+    bool CanGetDropped(CharacterSnapshot target) =>
+        player.IsViewers(target) && DiplomacySection.CanGetDropped(player.Session.CurrentSnapshot, target, out _, out _);
 
     /// <summary>
     /// A row's caption colour: greyed when unavailable, its own (<see cref="Inked"/>), else <paramref name="ink"/>.
@@ -653,8 +663,8 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
     /// <summary>
     /// A caged character's own rows (<c>FUN_1407a6bc0</c>'s imprisoned branch; the cage's lock, pick, force and site rows are its cage's menu beside
-    /// these, <see cref="CharacterMenu"/>): Talk To (12) and Loot (26); once the cage is open Escape (207, the selected prisoner), else Set Free (110)
-    /// out of the player's own cage (locked too) and Pick Up (225, a mate lifts it out; out of another faction's cage a crime, locks.md "Cages and
+    /// these, <see cref="CharacterMenu"/>): Talk To (12) and Loot (26); in an open cage or the player's own Escape (207, the selected prisoner), else
+    /// Set Free (110) out of the player's own cage (locked too) and Pick Up (225, a mate lifts it out; out of another faction's cage a crime, locks.md "Cages and
     /// beds"); Stealth KO (228) out of any cage but the player's.
     /// </summary>
     void PrisonerVerbs(List<(string, Action)> verbs, CharacterSnapshot target, PrisonView prison, IReadOnlyList<CharacterId> selection, bool down)
@@ -673,11 +683,18 @@ sealed class ContextMenuWindow(PlayerInterface player)
         if (ownCage && !selected && !down && target.CarriedBy.IsNone)
             verbs.Add(("Set Free", () => player.Say(new SetFreeOrder([], id) { Tick = player.Session.CommandTick })));
 
-        // Once the cage is open: Escape for the selected prisoner (every selected one, FUN_1407f9e20). Pick Up out of an unlocked cage or the
-        // player's own cage, locked too (lifting out unlocks it, locks.md "Cages and beds", #2670).
-        if (!prison.Locked && selected && !down)
+        // Escape for the selected prisoner (every selected one, FUN_1407f9e20) once the cage is open, and in the player's own cage locked too (it
+        // unlocks it first, CageEscape). Pick Up out of an unlocked cage or the player's own cage, locked too (lifting out unlocks it, locks.md
+        // "Cages and beds", #2670). A prisoner whose cage is gone (a save from before it was let out with the cage) has no lock to hold it.
+        bool cageGone = prison is { Locked: true, LockLevel: < 0 };
+        if ((ownCage || cageGone || !prison.Locked) && selected && !down)
             verbs.Add(("Escape", () => player.Say(new GetOutOrder(player.SelectedIds()) { Tick = player.Session.CommandTick })));
-        if ((ownCage || !prison.Locked) && !selected && target.CarriedBy.IsNone) verbs.Add(PickUpVerb(target));
+
+        if ((ownCage || !prison.Locked) && !selected && target.CarriedBy.IsNone)
+        {
+            if (OfferPickUpVerb(target) is { } offer) verbs.Add(offer);
+            else verbs.Add(PickUpVerb(target));
+        }
 
         // 228 when neither the prisoner nor its cage is the player's (FUN_1407a6bc0's imprisoned row), so a Rebirth pole's slave too (#757).
         if (!ownCage) AddStealthKoVerb(verbs, target, selection);
@@ -815,11 +832,12 @@ sealed class ContextMenuWindow(PlayerInterface player)
         if (target.CanOpenInventory) verbs.Add(InventoryVerb(target));
         if (!target.CarriedBy.IsNone) return;   // no pick-up verb or Throw out of home for a carried body
 
-        verbs.Add(PickUpVerb(target));
+        bool needsOffer = NeedsPickUpOffer(target);
+        if (!needsOffer) verbs.Add(PickUpVerb(target));
         // 228 on a down character too (FUN_1407a6bc0:583-594).
         AddStealthKoVerb(verbs, target, selection);
 
-        ThrowOutVerb(verbs, target, selection);
+        if (!needsOffer) ThrowOutVerb(verbs, target, selection);
     }
 
     /// <summary>
@@ -831,8 +849,12 @@ sealed class ContextMenuWindow(PlayerInterface player)
         var id = target.Id;
         if (target.CanOpenInventory) verbs.Add(InventoryVerb(target));
 
-        verbs.Add(PickUpVerb(target));
-        ThrowOutVerb(verbs, target, selection);
+        if (!target.IsPlayer || player.PointerPanel.Hostile(target))
+        {
+            verbs.Add(PickUpVerb(target));
+            ThrowOutVerb(verbs, target, selection);
+        }
+
         AddStealthKoVerb(verbs, target, selection);
 
         if (player.PointerPanel.Hostile(target)) return;
@@ -855,7 +877,8 @@ sealed class ContextMenuWindow(PlayerInterface player)
         AddTalkVerb(verbs, target);
 
         // The customer is the selected character nearest the trader that stands (as the quick order's lead), not the first selected.
-        if (target.IsTrader && !hostile && Customer(target) is { } customer)
+        // A trader with Trade lines trades only while it has something to say to that customer (#3277).
+        if (target.IsTrader && (target.TradesWithoutTalk || target.CanTalkAsCustomer) && !hostile && Customer(target) is { } customer)
             verbs.Add(("Trade", () => player.Say(new Simulation.Trading.OpenTrade(customer.Id, id) { Tick = player.Session.CommandTick })));
 
         // A standing character only a mod's inventory access filter opens (a slave or resident the player manages, a pickpocket target).
@@ -976,7 +999,8 @@ sealed class ContextMenuWindow(PlayerInterface player)
     /// A container (the original's building branch for a storage with an inventory): unlocked, Inventory (the player's) or Loot (26); one not the
     /// player's (an unowned one too) locked, Pick Lock (76). The menu's orders skip the quick click's Alt test (<c>FUN_1407fa650</c>), so Loot on
     /// another faction's container takes from it at once (a shop container's stock is stolen from); a locked one also has Use Tools and Use
-    /// Strength (285, 286). Not built: Auto-Haul (124) on an interior container.
+    /// Strength (285, 286). A town's research bench, a container by its books, also has Use (87). Not built: Auto-Haul (124) on an interior
+    /// container.
     /// </summary>
     internal List<(string Caption, Action Give)> ContainerVerbs(ContainerSpot container)
     {
@@ -995,6 +1019,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
         if (player.SelectedIds().Count == 0) return verbs;
 
         bool own = container.Owner == player.Viewer.Faction;
+        if (player.TownMachines.IsBench(container)) verbs.Add(("Use", () => player.TownMachines.UseBench(container)));
 
         if (!container.Locked) verbs.Add((own ? "Inventory" : "Loot", () => OpenContainer(container.Id, true)));
         else
@@ -1045,11 +1070,12 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         var door = pick.Door;
         bool own = door.Owner == player.Viewer.Faction;
+        bool canRepair = own || DiplomacySection.CanRepair(player.Session.CurrentSnapshot, door.Owner);
 
         // A broken door is repaired (95, the building branch of FUN_1407fc6e0); with Shift the Engineer job (125) too.
         if (player.Furniture.DoorBroken(door))
         {
-            if (own)
+            if (canRepair)
                 verbs.Add(("Repair", () => player.Furniture.RepairDoor(door)));
 
             return verbs;
@@ -1057,7 +1083,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         // A damaged one (below its whole progress) is repaired too, before the door's own verbs, locked or not (FUN_1407a6bc0: 95 when damaged,
         // then the door's rows; #1571).
-        if (own && player.Furniture.DoorDamaged(door))
+        if (canRepair && player.Furniture.DoorDamaged(door))
             verbs.Add(("Repair", () => player.Furniture.RepairDoor(door)));
 
         if (pick.Locked)
@@ -1117,12 +1143,15 @@ sealed class ContextMenuWindow(PlayerInterface player)
     }
 
     /// <summary>
-    /// Once a frame: a press held long enough opens the menu.
+    /// Once a frame: a press held long enough opens the menu. When <paramref name="now"/> is true, opens any pending menu immediately.
     /// </summary>
-    internal void UpdateContextMenu()
+    internal void UpdateContextMenu(bool now = false)
     {
-        if (_contextPending is not { } pending || System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < pending.Hold)
+        if (_contextPending is not { } pending
+            || !now && System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < pending.Hold)
+        {
             return;
+        }
 
         _contextPending = null;
         OpenMenu = pending.Menu(pending.At);

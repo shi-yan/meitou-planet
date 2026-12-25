@@ -101,13 +101,19 @@ static class LightShaftShaders
             if (uShadowOrigin.w < 0.5) return 1.0;
             bool meitou = uShadowAtlas.w > 0.5;
             float depth = dot(world - uShadowOrigin.xyz, uShadowForward.xyz);
+            float mapDepth = depth;
             float lit = 1.0;
             int count = int(uShadowForward.w);
             if (!meitou || depth < uMsParams.y)
             {
                 // The traced sun's map where it serves (no cascades, or nearer than they start), else the cascades.
                 bool sunMap = meitou && msVolumeOn();
-                if (sunMap) lit = msVolumeAt(world);
+                if (sunMap)
+                {
+                    float v = msVolumeLookup(world);
+                    if (v >= 0.0) lit = v;
+                    else mapDepth = max(depth, uMsFlags.y);
+                }
                 for (int c = 0; c < {{ShadowSettings.MaxCascades}}; c++)
                 {
                     if (sunMap || c >= count) break;
@@ -120,7 +126,7 @@ static class LightShaftShaders
             }
             if (!meitou) return lit;
             lit = mix(lit, 1.0, smoothstep(uMsParams.z, uMsParams.y, depth));
-            return min(lit, min(msTerrain(world, depth), msLandmark(world, vec3(0.0), depth, noise)));
+            return min(lit, min(msTerrain(world, mapDepth), msLandmark(world, vec3(0.0), mapDepth, noise)));
         }
         """;
 
@@ -430,6 +436,9 @@ static class LightShaftShaders
 
         uniform sampler2D uShaftInjected;
         uniform vec4 uShaftFog;   // x darkening (0: no shadow), yz the atlas's size in texels
+        // Where along the ray the path stops being shadowed: the pixel's water plane. The volumes run on under it to the ground, or where the ground
+        // is cut away to the far clip, a path the grid holds as dark but the game lights in full. Set per pixel by the passes.
+        float fogShadowEnd = 1e9;
 
         // The sun's share over slice k of the cell's ray (bilinear across the cells).
         float fogVolumeShare(vec2 cell, int k)
@@ -440,13 +449,14 @@ static class LightShaftShaders
         }
 
         // The sun's share averaged over the path from near to seen: every slice it crosses, weighted by the length inside it (the part before
-        // the first slice counts as the first, the part past the grid as lit). A few fixed depths instead stamped one copy of a shadow's
-        // outline per depth across the volume (docs/render-shafts.md).
+        // the first slice counts as the first, the part past the grid or fogShadowEnd as lit). A few fixed depths instead stamped one copy
+        // of a shadow's outline per depth across the volume (docs/render-shafts.md).
         float fogVolumePathShare(vec2 cell, float near, float seen)
         {
             int last = int(uShaftGrid.z) - 1;
-            float a = max(near, uShaftRange.x), b = min(seen, uShaftRange.y);
-            float lit = max(seen - max(near, uShaftRange.y), 0.0);
+            float end = min(uShaftRange.y, fogShadowEnd);
+            float a = max(near, uShaftRange.x), b = min(seen, end);
+            float lit = max(seen - max(near, end), 0.0);
             if (b > a)
             {
                 lit += fogVolumeShare(cell, 0) * max(uShaftRange.x - near, 0.0);
@@ -457,7 +467,7 @@ static class LightShaftShaders
                     lit += fogVolumeShare(cell, k) * max(to - from, 0.0);
                 }
             }
-            else lit += fogVolumeShare(cell, 0) * max(min(seen, uShaftRange.x) - near, 0.0);
+            else lit += fogVolumeShare(cell, 0) * max(min(b, uShaftRange.x) - near, 0.0);
             return lit / (seen - near);
         }
 

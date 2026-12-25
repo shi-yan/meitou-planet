@@ -35,6 +35,11 @@ internal abstract class ElementShape
     public abstract bool IdentifiesElements { get; }
 
     /// <summary>
+    /// Machine lists retain the wire bytes of each element for sparse changes.
+    /// </summary>
+    public bool IsMachineList => this is ListShape<Production.MachineSnapshot>;
+
+    /// <summary>
     /// The elements of <paramref name="collection"/> in order (none for null).
     /// </summary>
     public abstract IReadOnlyList<object> Split(object? collection);
@@ -48,6 +53,17 @@ internal abstract class ElementShape
     /// Reads one element.
     /// </summary>
     public abstract object Read(WireReader r);
+
+    /// <summary>
+    /// Reads one element from a reader bounded to its bytes.
+    /// </summary>
+    internal object ReadExact(WireReader r)
+    {
+        var value = Read(r);
+        if (!r.IsAtEnd) throw new WireException("Trailing data after an element.");
+
+        return value;
+    }
 
     /// <summary>
     /// The collection the elements make.
@@ -106,6 +122,8 @@ internal abstract class ElementShape
         /// <inheritdoc/>
         public override IReadOnlyList<object> Split(object? collection)
         {
+            if (collection is null) return [];
+            if (!typeof(TElem).IsValueType && collection is IReadOnlyList<object> already) return already;
             if (collection is not IEnumerable<TElem> items) return [];
 
             var list = new List<object>(items.TryGetNonEnumeratedCount(out int count) ? count : 4);

@@ -140,7 +140,7 @@ public sealed partial class MedicalState
     /// </summary>
     (float Organic, float Robot) PartAidBase(RaceData race)
     {
-        int version = PartVersionSum();
+        int version = PartVersion();
         lock (_summaryLock)
         {
             if (_aidBaseKnown && _aidBaseCache.Version == version && ReferenceEquals(_aidBaseCache.Race, race))
@@ -307,6 +307,26 @@ public sealed partial class MedicalState
         float medicalTime = dt + MathF.Max(0, ctx.BudgetSeconds);
         LegKoPoint = KoPoint(c, ctx.Toughness);
 
+        if (ctx.RepairRate <= 0 && _wounds.Count == 0 && !Unconscious && !BloodKo && !Coma && !reassessed && PartsPristineAbove(LegKoPoint))
+        {
+            TickBloodPristine(medicalTime * ctx.BodyTimeScale, ctx);
+            TickHunger(hours, ctx);
+            CheckBlood(ctx, events);
+            if (Dead) return;
+
+            if (Hunger < 0 && EatenCountdown <= 0)
+            {
+                Die(DeathCause.Starvation, events);
+                return;
+            }
+
+            StarvationKo(hours, ctx, events);
+            if (Unconscious) TickUnconscious(medicalTime, vitalDown: false, freshStump: false, reassessed: false, ctx, events);
+            _legsWereDown = 0;
+            _posture = Standing ? PostureState.Normal : PostureState.Other;
+            return;
+        }
+
         var rates = PartTickRates(ctx, medicalTime);
         for (int i = 0; i < Parts.Count && !Dead; i++) TickPart(i, rates, ctx, events);
         if (Dead) return;
@@ -379,14 +399,14 @@ public sealed partial class MedicalState
 
         // R: M / 100 x the organic or robotic rate; a stump's is twice the organic rate, without M / 100.
         float r = p.Limb == LimbState.Stump ? rates.Organic * 2 : m / 100 * (isRobotic ? rates.Robotic : rates.Organic);
+        float recovery = dtb * 0.05f * c.HealRateMult * r;
 
         // The hit-focus multiplier (FUN_14064f5c0, Verified decompile): only while above 1, it falls 0.01 a second (no floor) while the flesh is not
         // negative, and is reset to 1 once it is. A part a blow left at 0 (flesh gone) stays out of the hit roll even after it heals.
         if (p.HitMult > 1) p.HitMult = p.Flesh < 0 ? 1 : p.HitMult - 0.01f * dtb;
 
         // Self healing (the race's): untreated damage becomes treated at 0.4 of the heal speed, in place of degenerating.
-        if (p.SelfHealing && rates.Conscious && p.Flesh - p.Stun < m - p.Bandage)
-            p.Bandage += dtb * 0.05f * c.HealRateMult * r * 0.4f;
+        if (p.SelfHealing && rates.Conscious && p.Flesh - p.Stun < m - p.Bandage) p.Bandage += recovery * 0.4f;
 
         // Degeneration of untreated damage; none for non-vital robotic parts.
         else if (p.Flesh < m && p.Flesh > -3 * m)
@@ -395,29 +415,46 @@ public sealed partial class MedicalState
             p.Flesh -= dtb * 0.05f * c.BodypartDegenerationRate * rates.Chance * dm * UntreatedDamage(m, p.Flesh, p.Bandage) * 1.2f;
         }
 
-        // Healing of treated damage, 250 times faster on robotic parts; a crushed limb does not heal.
+        // A crushed limb does not heal. A repair bed supplies treatment only after this tick's healing.
         if (p.Bandage > 0 && p.Flesh < m && p.Limb != LimbState.Crushed)
         {
-            float heal = MathF.Min(p.Bandage, dtb * 0.05f * c.HealRateMult * r * (isRobotic ? 250 : 1));
-            p.Bandage -= heal;
-            p.Flesh = MathF.Min(p.Flesh + heal, m);
+            // FUN_14064f5c0 compares the remaining gap in double precision after the transfer.
+            float flesh = p.Flesh + ConsumeTreatment(p, recovery, isRobotic);
+            p.Flesh = flesh > m - 0.01 ? m : flesh;
         }
 
-        // Repair in a repair bed: the amount comes off the wear and goes into the treated pool, which stays within the part's HP; with no wear
-        // left it treats the untreated damage (character-stats.md "Part tick").
-        if (ctx.RepairRate > 0)
-        {
-            float amount = dtb * 0.05f * c.RestingHealRateMult * ctx.RepairRate;
-            float full = p.MaxHp + p.Wear;
-            p.Wear = MathF.Max(0, p.Wear - amount);
-            p.Bandage = MathF.Min(p.Bandage + amount, MathF.Max(full - p.Wear - p.Flesh, 0));
-        }
+        if (ctx.RepairRate > 0) RepairPart(p, dtb * 0.05f * c.RestingHealRateMult * ctx.RepairRate);
 
         // The extra buffer is held under 50 - (h - s); stun recovers.
         if (p.Rig > 0) p.Rig = MathF.Max(0, MathF.Min(p.Rig, 50 - (p.Flesh - p.Stun)));
         if (p.Stun > 0) p.Stun = MathF.Max(0, p.Stun - dtb * 0.05f * c.StunRecoveryRate * c.HealRateMult * r);
 
         CheckPart(i, ctx, events, inHitPath: false, LimbCause.Wound);
+    }
+
+    /// <summary>
+    /// Takes the HP to heal from the treated pool, 250 times faster on robotic parts (character-stats.md "Part tick").
+    /// </summary>
+    static float ConsumeTreatment(HealthPart part, float recovery, bool robotic)
+    {
+        float healed = MathF.Min(part.Bandage, recovery * (robotic ? 250 : 1));
+        part.Bandage -= healed;
+
+        return healed;
+    }
+
+    /// <summary>
+    /// A repair bed treats damage even after wear runs out. The cap uses the wear before it is floored at zero, so a full part can retain
+    /// one step of treatment and flesh above the worn maximum can leave a negative balance (<c>FUN_14064f5c0</c>).
+    /// </summary>
+    static void RepairPart(HealthPart part, float amount)
+    {
+        float wear = part.Wear - amount;
+        float limit = part.MaxHp + part.Wear - wear;
+        float treated = part.Bandage + amount;
+
+        part.Bandage = part.Flesh + treated > limit ? limit - part.Flesh : treated;
+        part.Wear = MathF.Max(0, wear);
     }
 
     /// <summary>
@@ -520,6 +557,11 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
+    /// Counts down a knockout outside the active simulation. The next medical assessment decides whether the character can wake.
+    /// </summary>
+    internal void AdvanceKnockoutTimer(float seconds) => KoTimer = MathF.Max(0, KoTimer - seconds);
+
+    /// <summary>
     /// Catches up <paramref name="hours"/> game hours spent off screen in one step (Meitou; the original changes nothing off screen,
     /// docs/simulation.md "Off-screen tier"): the squad is taken to have tended itself, so every wound is treated, clotted and healing at the part's
     /// heal rate; stun is gone, blood recovers at the resting rate and a character whose vital parts, blood and hunger allow it wakes. The knockout
@@ -531,16 +573,16 @@ public sealed partial class MedicalState
         if (Dead || hours <= 0) return;
         var c = ctx.Constants;
         float seconds = hours / GameHoursPerSecond;
-        KoTimer = MathF.Max(0, KoTimer - seconds);
+        AdvanceKnockoutTimer(seconds);
+
         foreach (var p in _parts)
         {
             float m = MathF.Max(p.MaxHp, 0.01f);
             p.Bandage = MathF.Max(p.Bandage, MathF.Max(m - p.Flesh, 0));
-            bool robotic = p.IsRobotic(ctx.Race);
             float r = p.Limb == LimbState.Stump ? HealRate(ctx) * 2 : m / 100 * HealRate(ctx);
-            float heal = MathF.Min(p.Bandage, seconds * 0.05f * c.HealRateMult * r * (robotic ? 250 : 1));
-            p.Bandage -= heal;
-            p.Flesh = MathF.Min(p.Flesh + heal, m);
+            float healed = ConsumeTreatment(p, seconds * 0.05f * c.HealRateMult * r, p.IsRobotic(ctx.Race));
+            p.Flesh = MathF.Min(p.Flesh + healed, m);
+
             p.Stun = 0;
             p.Rig = 0;
             p.HitMult = 1;
@@ -560,6 +602,20 @@ public sealed partial class MedicalState
             KnockoutOver = false;
             KoTimer = 0;
         }
+    }
+
+    /// <summary>
+    /// Fast path of <see cref="TickBlood"/> when the character has no wounds and no stumps: skips wound and part loops while keeping blood cap and
+    /// recovery bit-identical.
+    /// </summary>
+    void TickBloodPristine(float dt, in MedicalContext ctx)
+    {
+        Bleeding = 0;
+        float cap = Capacity(ctx);
+        Blood = MathF.Min(Blood, cap);
+        if (Blood >= cap) return;
+
+        Blood = MathF.Min(cap, Blood + ctx.Constants.BloodRecoveryRate * dt * HealRate(ctx) * (ctx.Resting ? ctx.Constants.RestingHealRateMult : 1));
     }
 
     /// <summary>

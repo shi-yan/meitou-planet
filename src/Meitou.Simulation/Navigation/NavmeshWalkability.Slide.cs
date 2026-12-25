@@ -31,12 +31,15 @@ public sealed partial class NavmeshWalkability
     /// <summary>
     /// <see cref="NavLineOfSight"/> over the loaded zones; off them, the stand-in's answer.
     /// </summary>
-    public bool LineOfSight(Vector3 from, Vector3 to)
+    public bool LineOfSight(Vector3 from, Vector3 to) => LineOfSight(from, to, 0);
+
+    /// <inheritdoc/>
+    public bool LineOfSight(Vector3 from, Vector3 to, float beside)
     {
         var w = _world;
         if (!w.Contains(WorldLayout.ZoneOf(from.X, from.Z)) || !w.Contains(WorldLayout.ZoneOf(to.X, to.Z))) return _fallback.LineOfSight(from, to);
 
-        return NavLineOfSight.Clear(w, Doors, from, to);
+        return NavLineOfSight.Clear(w, Doors, from, to, beside);
     }
 
     /// <summary>
@@ -189,7 +192,7 @@ public sealed partial class NavmeshWalkability
                 {
                     for (int cx = x0; cx <= x1; cx++)
                     {
-                        foreach (int p in ix.Cells[cz * ix.Columns + cx])
+                        foreach (int p in ix.CellAt(cz * ix.Columns + cx))
                         {
                             if (!m.Kept[p] || ClosedDoor(m, p, doors)) continue;
                             if (seen is not null)

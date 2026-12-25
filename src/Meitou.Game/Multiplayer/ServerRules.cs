@@ -142,6 +142,8 @@ static class ServerRules
     /// </summary>
     public static readonly IReadOnlyList<ServerRule> All =
     [
+        new("--spawn-towns", ServerRuleKind.Text, ServerRuleScope.Both, Loc.Mark("Extra starting towns"),
+            Loc.Mark("Separate town names or IDs with commas. Leave blank for the original start only.")),
         new("--motd", ServerRuleKind.Text, ServerRuleScope.Both, Loc.Mark("Message of the day"), Loc.Mark("Shown to every player who joins.")),
         Switch("--no-camera-leash", ServerRuleScope.Both, Loc.Mark("Free camera"),
             Loc.Mark("Every player's camera may leave their own characters. Off, only an admin's may.")),
@@ -154,11 +156,11 @@ static class ServerRules
         Switch("--vendor-respawn", ServerRuleScope.Both, Loc.Mark("Vendor respawn"),
             Loc.Mark("A town shop whose vendor is dead, caged or carried off for a game day gets a new one.")),
         Switch("--daily-restock", ServerRuleScope.Both, Loc.Mark("Daily restock"),
-            Loc.Mark("A trader restocks 24 game hours after the first trade since its last restock.")),
+            Loc.Mark("Traders restock at midnight each game day.")),
         Number("--boss-attack-slots", ServerRuleScope.Both, 1, Simulation.Combat.CombatSystem.MaxAttackSlots, "1", Loc.Mark("Attackers per boss"),
             Loc.Mark("Maximum number of melee attackers who can attack a boss at once.")) with { Whole = true },
         Hours("--boss-respawn", ServerRuleScope.Both, ServerScaling.MaxBossRespawnHours, "0", Loc.Mark("Boss respawn"),
-            Loc.Mark("A unique character dead or imprisoned for this many game hours is made again (0: never).")),
+            Loc.Mark("A unique character dead, imprisoned or unconscious for this many game hours is made again (0: never).")),
         Number("--boss-leash", ServerRuleScope.Both, 0, ServerScaling.MaxBossLeash, "500", Loc.Mark("Boss pursuit radius"),
             Loc.Mark("How far bosses and their guards chase enemies from home in metres (0 for unlimited).")),
         Number("--boss-guards", ServerRuleScope.Both, 1, ServerScaling.MaxBossGuardFactor, "1", Loc.Mark("Boss guards"),
@@ -167,6 +169,8 @@ static class ServerRules
             Loc.Mark("Boss guards under their number for this many game hours are made again (0: never).")),
         Hours("--nest-respawn", ServerRuleScope.Both, ServerScaling.MaxRespawnHours, "0", Loc.Mark("Nest respawn"),
             Loc.Mark("A wiped-out nest stands again after this many game hours (0: never).")),
+        Switch("--relocate-nests", ServerRuleScope.Both, Loc.Mark("Relocate nests"),
+            Loc.Mark("When nests respawn, try a new spot in the same zone.")),
         Hours("--loot-respawn", ServerRuleScope.Both, ServerScaling.MaxRespawnHours, "0", Loc.Mark("Loot respawn"),
             Loc.Mark("Camp loot is laid again and town containers are refilled after this many game hours (0: never).")),
         Hours("--unique-respawn", ServerRuleScope.Both, ServerScaling.MaxRespawnHours, "0", Loc.Mark("Unique item respawn"),
@@ -174,6 +178,12 @@ static class ServerRules
         Hours("--bar-recruit-respawn", ServerRuleScope.Both, ServerScaling.MaxRespawnHours,
             ServerScaling.Default.BarRecruitRespawnHours.ToString(CultureInfo.InvariantCulture), Loc.Mark("Bar recruit respawn"),
             Loc.Mark("Depleted generic bar recruit squads in living towns are replenished after this many game hours (0: never).")),
+        Hours("--npc-redress", ServerRuleScope.Both, ServerScaling.MaxRespawnHours,
+            ServerScaling.Default.NpcRedressHours.ToString(CultureInfo.InvariantCulture), Loc.Mark("NPC gear respawn"),
+            Loc.Mark("An NPC whose worn gear a player took gets clothes, armour and weapons again after this many game hours (0: never).")),
+        Hours("--boss-regear", ServerRuleScope.Both, ServerScaling.MaxRespawnHours,
+            ServerScaling.Default.BossRegearHours.ToString(CultureInfo.InvariantCulture), Loc.Mark("Boss gear respawn"),
+            Loc.Mark("A looted or partially looted unique boss re-gears emptied slots after this many game hours unless kidnapped (0: never).")),
         Number("--blueprint-recovery", ServerRuleScope.Both, 0, LootRecovery.MaxDelayDays, "0", Loc.Mark("Blueprint recovery"),
             Loc.Mark("A one-time blueprint whose last copy was destroyed comes back after this many game days, 1 to 60 (0: never).")) with
         {
@@ -187,6 +197,8 @@ static class ServerRules
             Loc.Mark("Fights and dialogue change the relations between NPC factions; off, they stay as they are.")),
         Switch("--no-boss-assassination", ServerRuleScope.Both, Loc.Mark("No boss assassination"),
             Loc.Mark("A unique character cannot be knocked out from behind or kidnapped in its sleep.")),
+        Switch("--no-road-building", ServerRuleScope.Both, Loc.Mark("No road building"),
+            Loc.Mark("Blocks placing exterior buildings within 25 m of a road.")),
         Switch("--release-normal-speed", ServerRuleScope.Both, Loc.Mark("Release idle 1x votes"),
             Loc.Mark("A player's vote for 1x speed is withdrawn after 30 seconds out of combat.")) with
         {
@@ -203,6 +215,12 @@ static class ServerRules
             Loc.Mark("Players carrying a Meitou weapon are not marked in chat.")),
         Switch("--no-feedback-saves", ServerRuleScope.Both, Loc.Mark("No feedback saves"),
             Loc.Mark("A player's feedback report never carries this game's save.")),
+        Switch("--player-quicksaves", ServerRuleScope.Both, Loc.Mark("Player quicksaves and quickloads"),
+            Loc.Mark("Any player may /quicksave and /quickload the players' own save slot, only an admin's in Clans, each at most once a minute.")),
+        Switch("--player-chat-channels", ServerRuleScope.Both, Loc.Mark("Player-created chat channels"),
+            Loc.Mark("Allow non-admin players to create, invite, kick, password-protect and delete their own custom chat channels.")),
+        Switch("--global-chat-opt-out", ServerRuleScope.Both, Loc.Mark("Allow leaving Global chat"),
+            Loc.Mark("Allow players to opt out of Global chat; server announcements still reach everyone.")),
         Switch("--freeze-offline", ServerRuleScope.Clans, Loc.Mark("Freeze offline clans"),
             Loc.Mark("A clan with no player online is suspended, its characters and buildings protected.")),
         Switch("--no-offline-raids", ServerRuleScope.Clans, Loc.Mark("No raids on offline clans"),

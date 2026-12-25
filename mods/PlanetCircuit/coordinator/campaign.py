@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import socket
 import subprocess
 import tempfile
 import time
@@ -75,26 +77,31 @@ class Session:
         self.control = Path(control)
         self.process = process
 
+    def endpoint(self):
+        if self.process and self.process.poll() is not None:
+            raise RuntimeError(f"Game exited ({self.process.returncode}), see {self.control}")
+        log = (self.control / "game.log").read_bytes()
+        match = re.search(rb"control +listening on 127\.0\.0\.1:(\d+)", log)
+        if match:
+            return "127.0.0.1", int(match[1])
+
     def command(self, command):
         n = time.time_ns()
-        path = self.control / "cmd"
-        output = self.control / "out"
-        check(not path.exists(), "Control channel busy")
-        temp = self.control / str(n)
-        temp.write_text(f"{n} {command}\n")
-        temp.rename(path)
-
-        def response():
-            if output.exists():
-                for line in reversed(output.read_bytes().split(b"\n")[:-1]):
-                    if line.startswith(f'{{"id":{n},'.encode()):
-                        return json.loads(line)
-            if self.process and self.process.poll() is not None:
-                raise RuntimeError(f"Game exited ({self.process.returncode}), see {self.control}")
-
-        reply = wait(response, command)
-        check(reply["ok"], str(reply))
-        return reply["data"].get("text", "")
+        loading = command.startswith("quickload ")
+        reply = None
+        with socket.create_connection(wait(self.endpoint, "Control socket unavailable"), 240) as sock:
+            sock.sendall(f"{n} {command}\n".encode())
+            with sock.makefile("rb") as stream:
+                for line in stream:
+                    message = json.loads(line)
+                    if message.get("event") == "loaded" and not message["data"]["loaded"]:
+                        loading = False
+                    if message.get("id") == n:
+                        check(message["ok"], str(message))
+                        reply = message
+                    if reply and not loading:
+                        return reply["data"].get("text", "")
+        raise RuntimeError(f"Disconnected during {command}, see {self.control}")
 
     def pause(self):
         self.command("wait-for screen=world timeout=220")
@@ -169,7 +176,7 @@ class Campaign:
         control = self.root / ("session-" + uuid.uuid4().hex)
         control.mkdir()
         self.commit(pending=face, session=None, pending_control=str(control))
-        args = ["bash", MOD / "face.sh", face, "--control-dir", control]
+        args = ["bash", MOD / "face.sh", face]
         if save:
             args.extend(["--load", save])
         if self.headless:
@@ -202,7 +209,6 @@ class Campaign:
                 arrival = merge(self.profile(face) / "save" / template["name"])
                 result = session.command("quickload " + arrival.name)
                 check(result == "load queued: " + str(arrival), result)
-                wait(lambda: b'"loaded":false' in (session.control / "out").read_bytes(), "Reload did not start")
 
             entry = self.checkpoint(session)
             if previous:

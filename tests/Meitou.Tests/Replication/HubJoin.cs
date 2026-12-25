@@ -39,6 +39,26 @@ static class HubJoin
         /// The answer to the admin login; null before it came.
         /// </summary>
         public AdminAnswer? AdminGrant { get; set; }
+
+        /// <summary>
+        /// The chat lines delivered, in order.
+        /// </summary>
+        public List<ChatLine> Chats { get; } = [];
+
+        /// <summary>
+        /// The chat refusals delivered, in order.
+        /// </summary>
+        public List<ChatRefusal> ChatRefusals { get; } = [];
+
+        /// <summary>
+        /// The latest custom chat channel roster received.
+        /// </summary>
+        public ChatChannelRoster? ChannelRoster { get; set; }
+
+        /// <summary>
+        /// The custom chat channel notices delivered, in order.
+        /// </summary>
+        public List<ChatChannelNotice> ChannelNotices { get; } = [];
     }
 
     /// <summary>
@@ -86,6 +106,26 @@ static class HubJoin
     }
 
     /// <summary>
+    /// Sends a chat message on <paramref name="channel"/> with <paramref name="text"/>.
+    /// </summary>
+    internal static void SendChat(IConnection connection, ChatChannel channel, string text, ushort customChannelId = 0)
+    {
+        using var writer = new WireWriter();
+        HubProtocol.WriteChat(writer, channel, text, customChannelId);
+        Assert.True(connection.TrySend(writer.Written));
+    }
+
+    /// <summary>
+    /// Sends a custom chat channel action (<see cref="ClientMessage.ChatChannelAction"/>).
+    /// </summary>
+    internal static void SendChannelAction(IConnection connection, ChatChannelActionKind kind, string channel, string arg = "", byte flags = 0)
+    {
+        using var writer = new WireWriter();
+        HubProtocol.WriteChatChannelAction(writer, kind, channel, arg, flags);
+        Assert.True(connection.TrySend(writer.Written));
+    }
+
+    /// <summary>
     /// Takes what <paramref name="connection"/> has received into <paramref name="answers"/>, answering a challenge with <paramref name="key"/>'s
     /// signature when one is given (frames are dropped).
     /// </summary>
@@ -127,6 +167,18 @@ static class HubJoin
                 break;
             case ServerMessage.AdminGrant:
                 answers.AdminGrant = (AdminAnswer)reader.ReadByte();
+                break;
+            case ServerMessage.Chat:
+                answers.Chats.Add(HubProtocol.ReadChatLine(reader));
+                break;
+            case ServerMessage.ChatRefused:
+                answers.ChatRefusals.Add((ChatRefusal)reader.ReadByte());
+                break;
+            case ServerMessage.ChatChannels:
+                answers.ChannelRoster = HubProtocol.ReadChatChannels(reader);
+                break;
+            case ServerMessage.ChatChannelNotice:
+                answers.ChannelNotices.Add(HubProtocol.ReadChatChannelNotice(reader));
                 break;
         }
     }

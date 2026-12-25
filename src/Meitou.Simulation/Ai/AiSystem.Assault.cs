@@ -17,6 +17,11 @@ public sealed partial class AiSystem
     CombatSystem? _combat;
 
     /// <summary>
+    /// Per-partition mailbox for slots asking to start an assault during parallel think.
+    /// </summary>
+    readonly SlotMailbox _assaultMailbox = new();
+
+    /// <summary>
     /// Set by a think that picked someone to assault (<see cref="AiMind.AssaultTarget"/>).
     /// </summary>
     int _assaulting;
@@ -25,8 +30,9 @@ public sealed partial class AiSystem
     /// The finder of DEFEAT_SQUAD 101 (<c>FUN_140793eb0</c>, docs/game/ai-tasks.md "Combat goals"): of the squad of the contract's mission target,
     /// the member it would attack, or <see cref="CharacterId.None"/> (the factor 0). A member counts when the AI knows it (<c>FUN_140855960</c>), it
     /// passes the area test (<c>FUN_140599f30</c>), is not imprisoned (Character +0x2f8 != 2) and is standing (vfunc 0x368 == 0: not crawling or
-    /// ragdolled); the best by the target score (<c>FUN_14059e300</c>) wins, which drops the faction's allies (unless slaves) and members it found no
-    /// path to. Reads the last tick's state only (any thread in the think).
+    /// ragdolled); the best by the target score (<c>FUN_14059e300</c>) wins, which drops those down (carried ones too, awake or not:
+    /// <see cref="CharacterFacts.Down"/>, #3529), the faction's allies (unless slaves) and members it found no path to. Reads the last tick's state
+    /// only (any thread in the think).
     /// </summary>
     internal CharacterId AssaultTargetFor(World world, int slot, Blackboard? board, CharacterId? forcedMission = null)
     {
@@ -43,7 +49,7 @@ public sealed partial class AiSystem
         foreach (var m in squad.Members)
         {
             if (m.Slot == slot || !table.IsAlive(m)
-                || table.Cold(m.Slot) is not { IsImprisoned: false, Medical: { Incapacitated: false, Prone: false } } c)
+                || table.Cold(m.Slot) is not { IsImprisoned: false, Medical.Prone: false } c || CharacterFacts.Down(c))
                 continue;
 
             var fight = _combat?.StateOf(m) ?? CombatSlot.Fresh(m.Generation);
@@ -93,10 +99,13 @@ public sealed partial class AiSystem
     /// </summary>
     void SendAssaults(World world)
     {
+        if (!_assaultMailbox.Drain(_requestSlots)) return;
+
         var table = world.Characters;
-        foreach (int s in table.Slots(ColdColumn.Mind))
+        for (int k = 0; k < _requestSlots.Count; k++)
         {
-            if (table.Cold(s)?.Ai is not { } mind || mind.AssaultTarget.IsNone) continue;
+            int s = _requestSlots[k];
+            if ((uint)s >= (uint)table.HighWater || table.Cold(s)?.Ai is not { } mind || mind.AssaultTarget.IsNone) continue;
 
             var foe = mind.AssaultTarget;
             mind.AssaultTarget = CharacterId.None;

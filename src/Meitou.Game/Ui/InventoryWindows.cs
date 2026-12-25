@@ -5,6 +5,7 @@ using Meitou.Data.Ui;
 using Meitou.Localisation;
 using Meitou.Simulation;
 using Meitou.Simulation.Items;
+using Meitou.Simulation.Trading;
 
 namespace Meitou.Game.Ui;
 
@@ -88,6 +89,13 @@ sealed class InventoryWindows(PlayerInterface player)
     /// selected.
     /// </summary>
     CharacterId[] _pinnedSent = [];
+
+    /// <summary>
+    /// The world and the player's faction <see cref="_pinnedSent"/> was told to. The simulation forgets the pinned characters when the seat moves
+    /// to another faction (<see cref="Simulation.Player.PlayerSeat.Rehome"/>) and in a newly loaded world, so they are told again there: a
+    /// multiplayer client would keep showing the last grid it got, on which no move or arrange shows.
+    /// </summary>
+    (long Epoch, int Faction) _pinnedSentTo;
 
     /// <summary>
     /// The lead at pin time. Meitou tracks subsequent selections too so closing the second window lasts until selection changes.
@@ -259,14 +267,15 @@ sealed class InventoryWindows(PlayerInterface player)
     /// Once a frame: the inventory window's pin (its caption's "O") moves it to a pinned window of its own that stays on its character, and the
     /// inventory opens again beside it for the next character selected, so several inventories show at once (docs/game/ui-screens.md section 6).
     /// Unpinning a pinned window gives it back to the selection when the inventory is closed, else closes it. A pinned window whose character is gone
-    /// closes. A bag open when the window is pinned stays open as the pinned window's own bag; pinned windows have no limbs window.
+    /// closes. While a trade or loot window holds the inventory (<see cref="TradeWindows.HoldsInventory"/>) it keeps its place and only its pin shows
+    /// pressed. A bag open when the window is pinned stays open as the pinned window's own bag; pinned windows have no limbs window.
     /// </summary>
     internal void SyncPinnedInventories()
     {
         if (player.FaithfulScreens is null || player.TradeWindows.CharacterInventoryLayout is null) return;
 
         var lead = InventoryOwner();
-        if (player.FaithfulScreens.IsPinned("inventory") && lead is not null) PinInventory(lead);
+        if (player.FaithfulScreens.IsPinned("inventory") && lead is not null && !player.TradeWindows.HoldsInventory) PinInventory(lead);
 
         var snapshot = player.Session.CurrentSnapshot;
         foreach (var (slot, character) in PinnedInventories.ToArray())
@@ -285,8 +294,12 @@ sealed class InventoryWindows(PlayerInterface player)
         SyncSelection(lead);
 
         var shown = PinnedInventories.Values.ToArray();
-        if (!shown.SequenceEqual(_pinnedSent))
+        var to = (player.Session.Epoch, snapshot.Viewer.Faction);
+        if (!shown.SequenceEqual(_pinnedSent) || shown.Length > 0 && to != _pinnedSentTo)
+        {
+            _pinnedSentTo = to;
             player.Say(new ShowInventoryCommand(_pinnedSent = shown) { Tick = player.Session.CommandTick });
+        }
     }
 
     /// <summary>
@@ -737,6 +750,18 @@ sealed class InventoryWindows(PlayerInterface player)
     }
 
     /// <summary>
+    /// The sale a right click on <paramref name="control"/> of the machine window <paramref name="screen"/> makes while a trade is open: one unit of
+    /// its item, or the whole stack with <paramref name="all"/>, straight to the trader (the original's right click <c>FUN_140714a20</c> takes any
+    /// window's item to the partner window). Null for any other control.
+    /// </summary>
+    internal SellItem? MachineSale(string screen, UiControl control, bool all)
+    {
+        if (!control.Properties.TryGetValue("MachineItem", out var raw) || MachineLift(screen, raw) is not { } lift) return null;
+
+        return new SellItem(lift.Token, all ? lift.View.Quantity : 1) { Tick = player.Session.CommandTick, Site = lift.Window.Site };
+    }
+
+    /// <summary>
     /// An item of the shown machine (its storage, a bench's finished craft, its output or an input), taken by the inventory's or the selected
     /// character.
     /// </summary>
@@ -941,6 +966,25 @@ sealed class InventoryWindows(PlayerInterface player)
     };
 
     /// <summary>
+    /// Whether <paramref name="held"/> fits prosthetic section <paramref name="section"/> on <paramref name="wearer"/>: the held item is a
+    /// <see cref="Data.Fcs.FcsRecordType.LimbReplacement"/> whose <see cref="Data.Gameplay.Bodies.LimbReplacement.LimbSlotOf"/> matches the section
+    /// and whose race rules allow <paramref name="wearer"/>. True for non-limb sections.
+    /// </summary>
+    internal bool LimbSlotFits(HeldItemView held, CharacterSnapshot? wearer, string section)
+    {
+        int limbSlot = InventoryCommands.LimbSlotOf(section);
+        if (limbSlot < 0) return true;
+        if (held.Type != Data.Fcs.FcsRecordType.LimbReplacement) return false;
+        if (player.GameDb?.Invoke() is { } db
+            && (db.Find(held.Record) is not { } record || Data.Gameplay.Bodies.LimbReplacement.LimbSlotOf(record) != limbSlot))
+        {
+            return false;
+        }
+
+        return held.WearableBy(WearAskOf(wearer, section));
+    }
+
+    /// <summary>
     /// The drop in <paramref name="section"/> of <paramref name="window"/> at <paramref name="topLeft"/>: the snapped cell and its area, and whether
     /// the slot takes the item and it fits.
     /// </summary>
@@ -953,7 +997,8 @@ sealed class InventoryWindows(PlayerInterface player)
             : null;
         var ask = WearAskOf(wearer, section);
         bool takes = InventoryCommands.SlotRefusal(section, h.Type, h.AttachSlot, h.BagItems, h.WearableBy(ask)) is null
-            && (!RaceCloses(wearer, section) || Data.Gameplay.RaceLimiter.OpensClosed(ask with { Item = h.Record }));
+            && (!RaceCloses(wearer, section) || Data.Gameplay.RaceLimiter.OpensClosed(ask with { Item = h.Record }))
+            && LimbSlotFits(h, wearer, section);
 
         if (section is "in1" or "in2" or "out")
         {
@@ -1007,8 +1052,8 @@ sealed class InventoryWindows(PlayerInterface player)
 
     /// <summary>
     /// The held item let go (a release after a drag, or a press while holding it): over a window's section it is placed (a sale onto the stock of a
-    /// stolen item a shop may catch first asks, as the right click's); over a window elsewhere it goes back; over the world it is given to the
-    /// character under the pointer, else dropped on the ground (<c>FUN_1407136a0</c>).
+    /// stolen item a shop may catch first asks, as the right click's); over a window elsewhere it goes back; over a squad portrait it is given to
+    /// that member, else dropped on the ground, whoever stands or lies under the pointer (<c>FUN_1407136a0</c>).
     /// </summary>
     void PlaceHeldAt(Vector2 p)
     {
@@ -1017,7 +1062,7 @@ sealed class InventoryWindows(PlayerInterface player)
         player.ArrangeUi();
         var spot = DropAt(p);
 
-        // Meitou: let go over a squad portrait (bar or Meitou HUD dock), it is given to that character as one in the world would be.
+        // Let go over a squad portrait, it is given to that member (FUN_1407136a0 asks MainBarGUI::getPortrait); Meitou: the HUD dock's too.
         if (spot.Kind == DropKind.World && player.PortraitBar.PortraitMemberAt(p) is { } member)
         {
             if (h.From == ItemOwner.Of(member)) ReturnHeldItem();
@@ -1064,10 +1109,12 @@ sealed class InventoryWindows(PlayerInterface player)
 
                         SayHeld(place with { Tick = player.Session.CommandTick });
                         if (!exchange) player.InterfaceSounds.Sound("Item_Drop", item: h.Record);
+                        var swapped = player.Session.EchoedHeldItem;
                         Placed = player.Session.Predicts && !player.Session.EchoedLastInventory && spot.Shows && !exchange
                             ? new PlacedItem(h, spot.Area, spot.Clip)
                             : null;
-                        Held = null;
+                        Held = swapped;
+                        if (Held is { } nextHeld) _heldGrab = ClampGrab(_heldGrab, nextHeld);
                     }
 
                     if (sale && player.Session.CurrentSnapshot.Trade?.Held is { FenceOdds: { } odds })
@@ -1084,8 +1131,9 @@ sealed class InventoryWindows(PlayerInterface player)
                 ReturnHeldItem();
                 return;
             default:
-                // Given to a character: no sound; dropped on the ground: Character_Drop_Ground (FUN_1407136a0).
-                if (player.Picking.PickWhere(p, _ => true) is { } who && h.From != ItemOwner.Of(who))
+                // Meitou: an item made on the mouse (the debug menu's Items window) is given to the character under the pointer. Any other falls to
+                // the ground, over a character too, with Character_Drop_Ground (FUN_1407136a0): a body never takes it unseen.
+                if (h.From.Holder == ItemHolder.Nowhere && player.Picking.PickWhere(p, _ => true) is { } who)
                     SayHeld(new GiveHeld(who) { Tick = player.Session.CommandTick });
                 else
                 {

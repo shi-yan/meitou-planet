@@ -271,6 +271,20 @@ original's behaviour), or is to get one.
   `HungerRate > 0` to eat from inventory, backpacks and the ground (`FeedSystem.SlowWorld`, `FeedSystem.EatDesire`) and to fetch food from storage
   (`TownDutySystem.NpcFoodDesire`), while zero-hunger-rate robots still do not eat or fetch food. Off gates eating on `!race.IsRobot` alone.
 
+## Full bags cannot eat from a food store
+
+- **Original** (**Verified**, [state 82](game/ai-tasks.md#statetype-ids), [244](game/ai-tasks.md#perma-jobs),
+  [eating](game/character-stats.md#eating)): 243 starts only when the bag has room for the item 244 would take. Without room the plan ditches
+  cargo first (114, 93). Eating then bites from the character's own items or backpack, not from the store. Any item that fills the grid does
+  this: Greenfruit (`42309-changes_otto.mod` in `rebirth.mod`: `item function` 0, 3 x 3, `stackable` 1), Wheatstraw (`1913-gamedata.base`:
+  `item function` 0, 5 x 5, `stackable` 1), Raw Iron (`1866-gamedata.base`: `item function` 0, 3 x 4, `stackable` 1; `rebirth.mod` 2 x 3) and
+  Steel bars (`579-gamedata.base`: `item function` 0, 6 x 1, `stackable` 1) are not food, so they fill the grid and do not count as carried
+  food. A bag with no room for the take, and nowhere the ditch step will put the cargo, leaves the character idle and hungry.
+- **Fix** (Fixes setting "Eat from a food store with a full bag", `World.FullBagStoreEatFix`, on by default): when the take would not fit and
+  the character is hungry and the store holds a meal it would bite (`FeedSystem.StoreBite`), 243 still starts, with no ditch first (`TownDutySystem.FoodRoom`). At the store, if
+  the take still moves nothing, `FeedSystem.EatFromStore` takes one bite from the store's inventory and leaves the bag as it is. Off keeps
+  the original's room test and ditch-or-idle path.
+
 ## Colourable armour and backpacks marked `dont colorise`
 
 - **Original** (**Verified**, merged base data `gamedata.base`, `Newwworld.mod`, `Dialogue.mod`, `rebirth.mod`; [clothing colours](characters.md#clothing-colours)):
@@ -284,7 +298,8 @@ original's behaviour), or is to get one.
   The drop below the inventory eye toggles dye on that item. Its explicit choice (`meitou dye`) travels with it and overrides client defaults
   for everyone who sees it, including when PvP reveals hidden gear. The eye still controls whether the gear itself is visible.
   On servers, `--dye-all-gear <off|per-item|on>` (`dyeAllGear` in `meitou.server.json`, default `per-item`) overrides this setting for every
-  client (`WorldRules.DyeAllGear`, shown as "Overridden by host"), and `off` blocks enabling dye on `dont colorise` items server-side.
+  client (`WorldRules.DyeAllGear`, shown as "Overridden by host", to the host as "Set when hosting starts"), and `off` blocks enabling dye on
+  `dont colorise` items server-side.
   A config file from before 0.28.1 whose `fixColouriseAll` (the switch's earlier name, on by default) is on
   has the setting turned on when it is read (`UserConfig.MigrateDyeAllGear`, layout 9; #2690).
 

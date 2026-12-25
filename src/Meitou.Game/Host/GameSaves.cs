@@ -61,6 +61,12 @@ sealed class GameSaves(GameHost host)
     internal (string Folder, ImportOptions Options)? ImportRequested;
 
     /// <summary>
+    /// How many seconds before a scheduled autosave a dedicated server begins preparing <see cref="PreparedBase"/> on a worker rather than holding a
+    /// duplicate save tree in Gen2 between saves.
+    /// </summary>
+    const double ServerPrepareLeadSeconds = 15;
+
+    /// <summary>
     /// Once per frame, between ticks: the notices of the write worker, the requests of the keys, the autosave, a finished read. <paramref
     /// name="realDt"/>: the frame's real seconds. The feedback form's send is stepped by the loops themselves, a replica's too.
     /// </summary>
@@ -70,7 +76,7 @@ sealed class GameSaves(GameHost host)
         PrintSavedLog();
         PlayTime.Advance(realDt);
         Autosave(realDt);
-        if (QuickSaveRequested)
+        if (!Busy() && QuickSaveRequested && !WaitForServerBase())
         {
             QuickSaveRequested = false;
             QuickSaveNow();
@@ -80,17 +86,17 @@ sealed class GameSaves(GameHost host)
             QuickLoadRequested = false;
             BeginQuickLoad();
         }
-        if (SaveRequestedFolder is { } to)
+        if (!Busy() && SaveRequestedFolder is { } to && !WaitForServerBase())
         {
             SaveRequestedFolder = null;
             QuickSaveNow(to);
         }
-        if (FeedbackSaveRequested is { } feedback)
+        if (!Busy() && FeedbackSaveRequested is { } feedback && !WaitForServerBase())
         {
             FeedbackSaveRequested = null;
             feedback.Written(QuickSaveNow(feedback.Folder, feedback: true));
         }
-        if (HostSaveRequested is { } hosted)
+        if (!Busy() && HostSaveRequested is { } hosted && !WaitForServerBase())
         {
             HostSaveRequested = null;
             hosted.Written(QuickSaveNow(hosted.Folder));
@@ -108,12 +114,48 @@ sealed class GameSaves(GameHost host)
 
         // Once the loading screen is gone: a large save's copy is seconds of a worker, which the warm-up wants (nothing saves under the screen). Not
         // while a save is written either (no save starts then): the copy and the write would hold their memory and the cores at once.
-        if (PreparedBase is null && !Busy() && !host.Transitions.Warming && host.Transitions.ActiveSceneLoad is null && SavesAvailable(out _)
-            && host.LocalSession.World.Player.Exists)
-        {
-            var (data, from, options) = (host.PopData!, LoadedSave, CaptureOptions());
-            (PreparedBase, _preparedFor) = (Task.Run(() => SaveCapture.PrepareBase(data, from, options)), from);
-        }
+        if (PreparedBase is null && ShouldPrepareBase())
+            StartPreparedBase();
+    }
+
+    /// <summary>
+    /// On dedicated servers, ensures <see cref="PreparedBase"/> is built asynchronously on a worker before running a save capture on the tick thread;
+    /// returns true while the request should stay queued waiting for the worker to finish.
+    /// </summary>
+    bool WaitForServerBase()
+    {
+        if (!host.GameOptions.Server || Busy() || !SavesAvailable(out _) || !host.LocalSession.World.Player.Exists) return false;
+
+        if (PreparedBase is not null && !ReferenceEquals(_preparedFor, LoadedSave)) PreparedBase = null;
+        if (PreparedBase is null) StartPreparedBase();
+
+        return !PreparedBase!.IsCompleted;
+    }
+
+    /// <summary>
+    /// Whether <see cref="PreparedBase"/> should be started ahead of time now. Dedicated servers only pre-clone shortly before a scheduled autosave
+    /// (or on demand when a save is requested) so a second full save tree is not retained in Gen2 continuously.
+    /// </summary>
+    bool ShouldPrepareBase()
+    {
+        if (Busy() || host.Transitions.Warming || host.Transitions.ActiveSceneLoad is not null || !SavesAvailable(out _)
+            || !host.LocalSession.World.Player.Exists)
+            return false;
+
+        if (!host.GameOptions.Server) return true;
+
+        return Gameplay.AutoSave && !host.Session.Simulation.IsPaused
+            && _autosaveSeconds >= Math.Max(0, Gameplay.AutoSaveMinutes * 60 - ServerPrepareLeadSeconds);
+    }
+
+    /// <summary>
+    /// Starts cloning the loaded save and pre-building visited zone files on a background worker into <see cref="PreparedBase"/>.
+    /// </summary>
+    void StartPreparedBase()
+    {
+        var (data, from, options) = (host.PopData!, LoadedSave, CaptureOptions());
+        var visited = host.LocalSession.World.VisitedZones.ToArray();
+        (PreparedBase, _preparedFor) = (Task.Run(() => SaveCapture.PrepareBase(data, from, options, visited)), from);
     }
 
     /// <summary>
@@ -127,6 +169,8 @@ sealed class GameSaves(GameHost host)
 
         if (_autosaveDue)
         {
+            if (Busy() || WaitForServerBase()) return;
+
             _autosaveDue = false;
             host.Config.AutosaveIndex = (host.Config.AutosaveIndex + 1) % QuickSave.AutosaveSlots;
             host.Config.Save();
@@ -136,7 +180,7 @@ sealed class GameSaves(GameHost host)
         if (!Gameplay.AutoSave || host.Transitions.Covered || host.Session.Simulation.IsPaused || !SavesAvailable(out _) || !host.LocalSession.World.Player.Exists)
             return;
         _autosaveSeconds += realDt;
-        if (_autosaveSeconds < Gameplay.AutoSaveMinutes * 60 || Busy()) return;
+        if (_autosaveSeconds < Gameplay.AutoSaveMinutes * 60 || Busy() || RequestPending) return;
         _autosaveSeconds = 0;
         _autosaveDue = true;
         host.Player.Notice("Autosaving...");
@@ -527,6 +571,7 @@ sealed class GameSaves(GameHost host)
         LoadedSave = null;
         LoadedFolder = null;
         PreparedBase = null;
+        _autosaveDue = false;
         SaveInUse = null;
         WorldEpoch++;
     }
@@ -644,7 +689,7 @@ sealed class GameSaves(GameHost host)
         }
         ReadingFolder = folder;
         var settings = host.Player.AdvancedOptions.NewGameOptions;
-        var data = host.PopData!;
+        var data = host.LevelEditorHost.ForNextWorld(host.PopData!, save: null);
         Task<SaveGame>? read = null;
         PreparedSystems? prepared = null;
         NavRollback? rollback = null;
@@ -656,7 +701,7 @@ sealed class GameSaves(GameHost host)
                 var save = SaveGame.Load(SaveFolder.Open(folder), ReadArrivalHour);
                 // A save older than 0.90.0 imports without the reset, buildings, research and dead-NPC ticks (the window's rule).
                 options = SaveImport.AllowedFor(options, save.Camera.Version);
-                var game = SaveImport.Filter(save, options, data, host.TownPlacements, host.SaveLevels);
+                var game = SaveImport.Filter(save, options, data, [.. data.Placements], host.SaveLevels);
                 if (!host.GameOptions.Server) settings.Write(game.Camera);
                 return game;
             })),
@@ -682,7 +727,7 @@ sealed class GameSaves(GameHost host)
                     {
                         Appearances = data.Appearances,
                         ResetRelations = (options & ImportOptions.Relations) == 0,
-                        Placements = host.TownPlacements,
+                        Placements = [.. data.Placements],
                         Levels = host.SaveLevels,
                     },
                     prepared,
@@ -742,7 +787,7 @@ sealed class GameSaves(GameHost host)
             throw new SceneTransitions.SceneLoadFailed($"Load failed: {read.Exception?.GetBaseException().Message ?? "cancelled"}");
         }
         var nextDifficulty = NewGameSettings.Read(read.Result.Camera);
-        var nextData = nextDifficulty.Apply(host.PopData!, Gameplay.Dismemberment);
+        var nextData = nextDifficulty.Apply(host.LevelEditorHost.ForNextWorld(host.PopData!, read.Result), Gameplay.Dismemberment);
         try
         {
             return new(BuildSystems(interactive, nextData, nextDifficulty), nextData, nextDifficulty);
@@ -758,7 +803,7 @@ sealed class GameSaves(GameHost host)
     /// A plain load's options: the data's looks, and the town placements and levels a town the save lacks takes a fresh state from.
     /// </summary>
     SaveLoadOptions DefaultLoadOptions(PopulationData data) =>
-        new() { Appearances = data.Appearances, Placements = host.TownPlacements, Levels = host.SaveLevels };
+        new() { Appearances = data.Appearances, Placements = [.. data.Placements], Levels = host.SaveLevels };
 
     /// <summary>
     /// The full path of the folder a load reads (<see cref="ReadingFolder"/>) for <see cref="World.Start"/>; null when none is known.
@@ -817,14 +862,18 @@ sealed class GameSaves(GameHost host)
         LoadedSave = loaded;
         LoadedFolder = ReadingFolder;
         PreparedBase = null;
+        _autosaveDue = false;
         WorldEpoch++;
         host.Modding.NoticeModChanges(read.Result);
         if (Rendering.Display.SoftwareRendererNotice.Text is { } software) host.Player.Notice(software, true);
         host.LevelEditorHost.PendingLevelEdits = read.Result.LevelEdits;   // replayed once the host has met the new world (UpdateBuildings)
+        host.LevelEditorHost.PendingEditorFiles = read.Result.LevelEditorFiles;
         var world = host.LocalSession.World;
         host.BloodDecals.BloodForNewWorld(read.Result.Decals);
         host.BloodDecals.ReadWeaponBlood(read.Result);
         host.Session.Clock.SetTime(loaded!.Clock.Day, loaded.Clock.HourOfDay);
+        // KenshiLua's load event follows PlayerInterface::loadFromSerialise, which loadGame alone calls: not a new game, not an import.
+        if (start == WorldStartKind.Load) host.Modding.RestoreLuaData(world, read.Result);
 
         if (host.ActiveWeather is { } weather) StartWeather(weather, read.Result, loaded.Clock);
 
@@ -1216,7 +1265,12 @@ sealed class GameSaves(GameHost host)
             },
             Ai = new Simulation.Ai.AiSettings { TownAttacks = Gameplay.TownAttacks },
             Captives = new Simulation.Kidnap.CaptiveSettings { SpareOwnFaction = host.Config.CagesSpareOwn },
-            Arrest = new Simulation.Crime.ArrestSettings { LiftFix = host.Config.FixArrestLifts, LostFix = host.Config.FixArrestChases },
+            Arrest = new Simulation.Crime.ArrestSettings
+            {
+                LiftFix = host.Config.FixArrestLifts,
+                LostFix = host.Config.FixArrestChases,
+                ReleaseOutsideFix = host.Config.FixJailExit
+            },
             Construction = new Simulation.Construction.ConstructionSettings { BuildingSpeed = (settings ?? Difficulty)[5], EdgeGap = SiteEdgeGap },
             Production = new Simulation.Production.ProductionSettings { ProductionOption = (settings ?? Difficulty)[3],
                 ResearchOption = (settings ?? Difficulty)[4], EdgeGap = SiteEdgeGap, UnloadedProduction = host.Config.UnloadedProduction },
@@ -1224,7 +1278,7 @@ sealed class GameSaves(GameHost host)
             SynchronousPaths = !interactive || host.Duel.IsDuel,
             // The duel prints what its measured lap holds (MeasureLap).
             Combat = new Simulation.Combat.CombatOptions { SelfApproach = false, TickMedical = false, RecordLog = host.Duel.IsDuel,
-                AttackSlots = host.Config.AttackSlotsOption, StuckLimit = Gameplay.HarpoonLimit, LateDefences = host.Config.LateDefences,
+                AttackSlots = host.Config.AttackSlotsOption, StuckLimit = Gameplay.HarpoonLimit,
                 GunnerFacesBarrel = host.Config.FixGunnerFacing, PunchReachFix = host.Config.FixPunchReach,
                 AnimalMovesFix = host.Config.FixAnimalMoves, TurretAssault = host.Config.FixTurretAssault,
                 IndoorTargetsNeedSight = host.Config.FixIndoorShots, GatesStopShots = host.Config.FixGateShots,

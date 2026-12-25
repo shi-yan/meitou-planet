@@ -243,7 +243,9 @@ internal sealed class OverviewSquadsTab
         // Build filtered squad entries and measure dynamic card heights.
         var visible = new List<(SquadView Squad, int Index, List<CharacterId> Members, bool Collapsed, float Height)>(squads.Count);
         float totalH = 0f;
-        int controlled = ClanSection.ControlMembers(player.Session.CurrentSnapshot).Count;
+        var snapshot = player.Session.CurrentSnapshot;
+        bool owns = ClanSection.OwnsFaction(snapshot);
+        int controlled = ClanSection.ControlMembers(snapshot).Count;
         bool searching = query.Length > 0;
         for (int i = 0; i < squads.Count; i++)
         {
@@ -261,7 +263,8 @@ internal sealed class OverviewSquadsTab
             if (searching && !squadNameMatch && shownMembers.Count == 0) continue;
 
             bool collapsed = !searching && _collapsedSquads.Contains(sq.Id);
-            float strip = ControlStripHeight(controlled, innerR.Width - 8f * s, s);
+            int controlSlots = owns ? controlled + (sq.OfflineControllers > 0 ? 1 : 0) : 0;
+            float strip = ControlStripHeight(controlSlots, innerR.Width - 8f * s, s);
             float h;
             if (collapsed)
             {
@@ -331,10 +334,12 @@ internal sealed class OverviewSquadsTab
         if (collapsed) return;
 
         float gridY = headerR.Y + headerR.Height + 7f * s;
-        var others = ClanSection.ControlMembers(player.Session.CurrentSnapshot);
-        if (others.Count > 0)
+        var snapshot = player.Session.CurrentSnapshot;
+        var others = ClanSection.ControlMembers(snapshot);
+        int controlSlots = ClanSection.OwnsFaction(snapshot) ? others.Count + (squad.OfflineControllers > 0 ? 1 : 0) : 0;
+        if (controlSlots > 0)
         {
-            float stripH = ControlStripHeight(others.Count, headerR.Width, s);
+            float stripH = ControlStripHeight(controlSlots, headerR.Width, s);
             DrawControlStrip(canvas, player, squad, others, new UiRect(headerR.X, gridY - 3f * s, headerR.Width, stripH), s);
             gridY += stripH;
         }
@@ -376,7 +381,7 @@ internal sealed class OverviewSquadsTab
         float selW = 64f * s;
         var selR = new UiRect(countR.X - selW - 5f * s, by, selW, chevSz);
         var presentIds = squad.Members.Where(byId.ContainsKey).ToArray();
-        bool controlled = ViewerControls(player.Session.CurrentSnapshot, squad);
+        bool controlled = ClanSection.ViewerControls(player.Session.CurrentSnapshot, squad);
         string? selectTip = controlled ? null : Loc.Tr("The faction's owner has not let you control this squad.");
         if (canvas.ForgedButton(KitMotion.Id(0x7528u, squad.Id), selR, Loc.Tr("Select"), disabled: presentIds.Length == 0 || !controlled,
             fontSize: 10.5f, tooltip: selectTip))
@@ -427,16 +432,6 @@ internal sealed class OverviewSquadsTab
     }
 
     /// <summary>
-    /// Whether the viewer may control <paramref name="squad"/> (the server's test is <c>PlayerSeat.MayControl</c>): the host's seat and the owner
-    /// always, any other player when the squad is open to them.
-    /// </summary>
-    static bool ViewerControls(WorldSnapshot snapshot, SquadView squad)
-    {
-        int seat = snapshot.Viewer.SeatId;
-        return squad.ControlledBy(seat, seat == 0 || ClanSection.OwnsFaction(snapshot));
-    }
-
-    /// <summary>
     /// How many players a row of a control strip <paramref name="width"/> wide holds.
     /// </summary>
     static int ControlSlotsPerRow(float width, float s) => Math.Max(1, (int)((width - ControlCaptionW * s) / (ControlSlotW * s)));
@@ -473,12 +468,25 @@ internal sealed class OverviewSquadsTab
             bool allowed = squad.ControlledBy(member.Seat, false);
             var tickR = new UiRect(x, y + (rowH - tickSz) * 0.5f, tickSz, tickSz);
             string tip = Loc.Tr("Let {1} control this squad.", member.Name);
-            if (canvas.TickBox(KitMotion.Id(0x7590u, squad.Id * 256 + member.Seat), tickR, allowed, tip))
+            if (canvas.TickBox(KitMotion.Id(0x7590u, squad.Id, member.Seat), tickR, allowed, tip))
                 player.Say(new SquadControlCommand(squad.Id, member.Seat, !allowed) { Tick = player.Session.CommandTick });
 
             string name = canvas.Renderer.FitText(member.Name, ControlSlotW * s - tickSz - 14f * s, px);
             canvas.Renderer.DrawText(name, tickR.X + tickSz + 4f * s, y + textDy, px, allowed ? canvas.Tokens.Main : canvas.Tokens.GreyedBright);
         }
+
+        if (squad.OfflineControllers <= 0) return;
+
+        int slot = others.Count;
+        float ox = r.X + ControlCaptionW * s + slot % perRow * ControlSlotW * s;
+        float oy = r.Y + slot / perRow * rowH;
+        var offlineR = new UiRect(ox, oy + (rowH - tickSz) * 0.5f, tickSz, tickSz);
+        string offlineTip = Loc.Tr("Remove offline players from this squad's control list.");
+        if (canvas.TickBox(KitMotion.Id(0x7591u, squad.Id), offlineR, true, offlineTip))
+            player.Say(new SquadControlCommand(squad.Id, SquadControlCommand.OfflineMembers, false) { Tick = player.Session.CommandTick });
+
+        string offlineName = canvas.Renderer.FitText(Loc.Tr("Offline ({1})", squad.OfflineControllers), ControlSlotW * s - tickSz - 14f * s, px);
+        canvas.Renderer.DrawText(offlineName, offlineR.X + tickSz + 4f * s, oy + textDy, px, canvas.Tokens.Main);
     }
 
     /// <summary>

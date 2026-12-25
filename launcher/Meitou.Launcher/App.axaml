@@ -49,8 +49,6 @@
       <SolidColorBrush x:Key="ButtonRimHover" Color="#4ad9ceb8" />
       <SolidColorBrush x:Key="ButtonRimPressed" Color="#59d9ceb8" />
       <SolidColorBrush x:Key="ButtonRimActive" Color="#b8c4a062" />
-      <SolidColorBrush x:Key="BronzeWash" Color="#33785e38" />
-      <SolidColorBrush x:Key="FaithfulWash" Color="#3d6c7a88" />
 
       <!-- Fallback rust plate surface (replaced with the tiled mirrored Kenshi rust ImageBrush by MeitouSkin) -->
       <RadialGradientBrush x:Key="PlateGlowFallback" Center="22%,0%" GradientOrigin="22%,0%" RadiusX="80%" RadiusY="65%">
@@ -611,6 +609,76 @@
       <Setter Property="FontSize" Value="14" />
     </Style>
 
+    <!-- Graphics settings: compact rounded cards inside the recessed Graphics well, warmer umber-brass tint for foldable features -->
+    <Style Selector="Border.setting-card">
+      <Setter Property="Background" Value="#9915110e" />
+      <Setter Property="BorderBrush" Value="#1fafa68b" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="4,3.5,10,3.5" />
+    </Style>
+    <Style Selector="Border.setting-card:pointerover">
+      <Setter Property="Background" Value="#b31b1612" />
+      <Setter Property="BorderBrush" Value="{StaticResource PlateRim}" />
+    </Style>
+    <Style Selector="Border.setting-card.feature">
+      <Setter Property="Background" Value="#bd231c13" />
+      <Setter Property="BorderBrush" Value="#59c4a062" />
+    </Style>
+    <Style Selector="Border.setting-card.feature:pointerover">
+      <Setter Property="Background" Value="#cc2a2116" />
+      <Setter Property="BorderBrush" Value="#8cc4a062" />
+    </Style>
+    <Style Selector="Border.setting-card Border.row">
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="Border.setting-card Border.features">
+      <Setter Property="Margin" Value="16,4,0,1" />
+      <Setter Property="Padding" Value="8,2,8,2" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Border.setting-card Border.features Border.row">
+      <Setter Property="Padding" Value="0,2.5" />
+    </Style>
+    <Style Selector="Border.setting-card TextBlock.name">
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="Border.setting-card TextBlock.desc">
+      <Setter Property="FontSize" Value="11" />
+    </Style>
+
+    <!-- Graphics section tabs: compact underlined strip pinned above the settings well -->
+    <Style Selector="Border.tab-rule">
+      <Setter Property="BorderBrush" Value="{StaticResource PlateRimSoft}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="ToggleButton.underline-tab">
+      <Setter Property="Foreground" Value="{StaticResource Quiet}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Padding" Value="8,3,8,4" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border x:Name="PART_Line" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" CornerRadius="4,4,0,0">
+            <ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" Padding="{TemplateBinding Padding}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ToggleButton.underline-tab:pointerover">
+      <Setter Property="Foreground" Value="{StaticResource PaperLight}" />
+    </Style>
+    <Style Selector="ToggleButton.underline-tab:pointerover /template/ Border#PART_Line">
+      <Setter Property="Background" Value="#14afa68b" />
+    </Style>
+    <Style Selector="ToggleButton.underline-tab:checked">
+      <Setter Property="Foreground" Value="{StaticResource PaperLight}" />
+    </Style>
+    <Style Selector="ToggleButton.underline-tab:checked /template/ Border#PART_Line">
+      <Setter Property="BorderBrush" Value="{StaticResource BrassLight}" />
+    </Style>
+
     <!-- Dark recessed tab track (.mt-tabs) -->
     <Style Selector="Border.tab-track">
       <Setter Property="Background" Value="{StaticResource TabTrackFill}" />
@@ -1159,9 +1227,10 @@
 
     <!-- On/off segmented toggle halves (Faithful | Meitou, Off | On): authentic forged plates, sunken with crisp rim when active -->
     <Style Selector="ToggleButton.half">
-      <Setter Property="MinHeight" Value="30" />
-      <Setter Property="Padding" Value="12,4" />
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Padding" Value="8,1" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="CornerRadius" Value="2" />
     </Style>
     <Style Selector="ToggleButton.half:not(:checked)">
       <Setter Property="Foreground" Value="{StaticResource Quiet}" />
@@ -1171,23 +1240,13 @@
       <Setter Property="Opacity" Value="0.72" />
     </Style>
     <Style Selector="ToggleButton.half:checked, ToggleButton.half:checked:pointerover">
-      <Setter Property="BorderBrush" Value="{StaticResource BrassLight}" />
+      <Setter Property="BorderBrush" Value="{StaticResource PlateRim}" />
       <Setter Property="Foreground" Value="{StaticResource PaperLight}" />
     </Style>
     <Style Selector="ToggleButton.half:checked /template/ l|NineSliceSurface#PART_Surface, ToggleButton.half:checked:pointerover /template/ l|NineSliceSurface#PART_Surface">
-      <Setter Property="Source" Value="{DynamicResource ForgedSelectedBitmap}" />
-      <Setter Property="FallbackBrush" Value="{StaticResource PlateButtonSelected}" />
-      <Setter Property="TintOverlay" Value="{StaticResource BronzeWash}" />
-      <Setter Property="TopHighlightOpacity" Value="0" />
-    </Style>
-    <Style Selector="ToggleButton.half.faithful:checked, ToggleButton.half.faithful:checked:pointerover">
-      <Setter Property="BorderBrush" Value="#9ea8b3" />
-      <Setter Property="Foreground" Value="{StaticResource PaperLight}" />
-    </Style>
-    <Style Selector="ToggleButton.half.faithful:checked /template/ l|NineSliceSurface#PART_Surface, ToggleButton.half.faithful:checked:pointerover /template/ l|NineSliceSurface#PART_Surface">
       <Setter Property="Source" Value="{DynamicResource ForgedPressedBitmap}" />
-      <Setter Property="FallbackBrush" Value="#2e353d" />
-      <Setter Property="TintOverlay" Value="{StaticResource FaithfulWash}" />
+      <Setter Property="FallbackBrush" Value="#0e0b09" />
+      <Setter Property="TintOverlay" Value="#8c000000" />
       <Setter Property="TopHighlightOpacity" Value="0" />
     </Style>
 

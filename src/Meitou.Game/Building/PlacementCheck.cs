@@ -27,6 +27,17 @@ public sealed record QueuedGhost(
     internal Vector3? GizmoOriginPosition { get; init; }
 
     /// <summary>
+    /// Whether the gizmo's Y axis was used on this ghost in the current build session; while false, horizontal drags preserve its initial height
+    /// relative to the surface underneath.
+    /// </summary>
+    internal bool GizmoYAdjusted { get; init; }
+
+    /// <summary>
+    /// Initial height above the surface underneath recorded on this ghost's first gizmo drag in the current build session.
+    /// </summary>
+    internal float? GizmoSurfaceOffset { get; init; }
+
+    /// <summary>
     /// The signature before <c>Outside</c>, kept for code mods built against it (docs/modding.md "API compatibility").
     /// </summary>
     public QueuedGhost(BuildingBuildData building, Vector3 position, Quaternion rotation, int floor, Vector2[]? hull, string? parent)
@@ -56,6 +67,11 @@ public sealed record QueuedGhost(
 /// </summary>
 public sealed record GhostFloor(string Building, Vector2[] Footprint, int Floor, string? Level = null, bool Owned = false)
 {
+    /// <summary>
+    /// Horizontal reference of the supporting building for local snapping.
+    /// </summary>
+    internal BuildGrid Grid { get; init; } = BuildGrid.World;
+
     /// <summary>
     /// A level building that is a ruin now.
     /// </summary>
@@ -261,6 +277,11 @@ public sealed class PlacementServices
     /// The code mods' placement rules: the text of a mod's refusal of a ghost the game itself allows, else null. Null when no mod has a rule.
     /// </summary>
     public Func<PlacementQuery, string?>? Refuse { get; init; }
+
+    /// <summary>
+    /// Whether the server's <c>--no-road-building</c> rule blocks an exterior building at the X/Z point. Null when roads are unrestricted.
+    /// </summary>
+    public Func<Vector2, bool>? RoadBlocked { get; init; }
 }
 
 /// <summary>
@@ -313,6 +334,11 @@ public sealed record PlacementQuery(
     /// The ghost took its <c>snaps to</c> target's place and turn: like a wall piece, it is judged by its own pitch, not by the ground's margins.
     /// </summary>
     public bool Snapped { get; init; }
+    /// <summary>
+    /// The ghost stands joined to another building's snap socket (<see cref="SocketSnap"/>, engine extension): like a wall piece it is judged by its
+    /// own lean, and its height is the joint's, never settled on the ground.
+    /// </summary>
+    internal bool Joined { get; init; }
     /// <summary>
     /// The host building of the <c>is node</c> snap point this ghost snapped onto; null when not snapped to a building's node.
     /// </summary>
@@ -431,11 +457,14 @@ public static class PlacementCheck
     public static PlacementFailure Evaluate(PlacementQuery q) => Evaluate(q, out _);
 
     /// <summary>
-    /// Whether <paramref name="failure"/> keeps the ghost from standing: any reason but None, unless a mod's rule lifts it (never the town block).
+    /// Whether <paramref name="failure"/> keeps the ghost from standing: any reason but None, unless a mod's rule lifts it (never the town or road
+    /// block).
     /// </summary>
     static bool Refused(PlacementQuery q, PlacementFailure failure) =>
         failure != PlacementFailure.None
-        && (failure == PlacementFailure.TooCloseToTown || q.Services.Waive is not { } waive || !waive(q, failure));
+        && (failure is PlacementFailure.TooCloseToTown or PlacementFailure.TooCloseToRoad
+            || q.Services.Waive is not { } waive
+            || !waive(q, failure));
 
     /// <summary>
     /// The game's own first reason the ghost cannot stand, in the original's order (town, ownership, resources, incomplete site, the centre, inside
@@ -456,6 +485,9 @@ public static class PlacementCheck
         // A carrier's floor is the player's own wherever it stands (Meitou): no town's ground.
         var town = q.Carrier is null ? PlacementRules.TownBlock(b, at, q.Towns, q.PlayerFactionId, mayBuildIn) : PlacementFailure.None;
         if (Refused(q, town)) return town;
+
+        if (q.Carrier is null && PlacementRules.BlocksRoad(b, mayBuildIn) && q.Services.RoadBlocked?.Invoke(at) == true)
+            return PlacementFailure.TooCloseToRoad;
 
         var hull = Hull(q);
         // On a floor or a building's snap node: a level building we may build in, or a finished site.
@@ -523,6 +555,7 @@ public static class PlacementCheck
                 && !OtherFloor(q, parent, site.Parent, site.Floor)
                 && !q.Passes(site.Record, site.Position, site.Rotation)
                 && q.Services.Footprint(site.Record) is { } siteFootprint
+                && Near(at, site.Position, siteFootprint.Reach)
                 && (q.SnappedOn is null && !site.Outside || OverlapsHeight(q.Position.Y, ghostFootprint, q.Building.BuildingHeight, site.Position.Y, siteFootprint))
                 && Contains(siteFootprint.Place(site.Position, site.Rotation), at)
                 && UnderCentre(q, line, hull, siteFootprint, site.Position, site.Rotation))
@@ -536,6 +569,13 @@ public static class PlacementCheck
         }
         return PlacementFailure.None;
     }
+
+    /// <summary>
+    /// Whether <paramref name="position"/> lies within <paramref name="reach"/> of <paramref name="at"/> (X, Z): the coarse test before a site's
+    /// hull is placed.
+    /// </summary>
+    static bool Near(Vector2 at, Vector3 position, float reach) =>
+        Vector2.DistanceSquared(at, new Vector2(position.X, position.Z)) <= reach * reach;
 
     /// <summary>
     /// The ghost's upright centre line as a thin box (engine stand-in for the cursor's ray), from its footprint's bottom to its top (else from its
@@ -582,7 +622,7 @@ public static class PlacementCheck
         if (hull is not null && CutsStructure(q, hull)) return PlacementFailure.TooCloseToBuilding;
 
         var boxes = q.On is null ? FootprintBoxes(q) : null;
-        if (StaticBlocks(q, hull, boxes, at, parent) || SiteBlocks(q, hull, boxes, parent) || QueuedBlocks(q, hull, boxes, parent))
+        if (StaticBlocks(q, hull, boxes, at, parent) || SiteBlocks(q, hull, boxes, at, parent) || QueuedBlocks(q, hull, boxes, parent))
             return PlacementFailure.TooCloseToBuilding;
         if (boxes is { Length: > 0 } && PlantBlocks(q, boxes, at, parent)) return PlacementFailure.TooCloseToBuilding;
 
@@ -597,7 +637,7 @@ public static class PlacementCheck
     {
         foreach (var site in q.Sites)
         {
-            if (site.Id == parent || q.Passes(site.Record, site.Position, site.Rotation)) continue;
+            if (!q.Services.HasPlantBox(site.Record) || site.Id == parent || q.Passes(site.Record, site.Position, site.Rotation)) continue;
             if (q.Services.PlantBox(site.Id, site.Record, site.Position, site.Rotation) is { } box && Meets(boxes, [box])) return true;
         }
 
@@ -617,7 +657,7 @@ public static class PlacementCheck
     /// </summary>
     static bool StaticBlocks(PlacementQuery q, Vector2[]? hull, FootprintBox[]? boxes, Vector2 at, string? parent)
     {
-        float reach = MathF.Max(hull?.Max(p => Vector2.Distance(p, at)) ?? 0, BoxReach(boxes, at)) + 150;
+        float reach = GhostReach(hull, boxes, at) + 150;
         foreach (var other in q.Services.StaticAround(at, reach))
         {
             if (!Blocks(q, other, parent)) continue;
@@ -636,13 +676,14 @@ public static class PlacementCheck
     /// Whether a site meets the ghost, as <see cref="StaticBlocks"/> has it for a level building; a site on another floor of the building the ghost
     /// stands in, or one it passes, never does.
     /// </summary>
-    static bool SiteBlocks(PlacementQuery q, Vector2[]? hull, FootprintBox[]? boxes, string? parent)
+    static bool SiteBlocks(PlacementQuery q, Vector2[]? hull, FootprintBox[]? boxes, Vector2 at, string? parent)
     {
+        float reach = GhostReach(hull, boxes, at);
         var ghostFootprint = q.Services.Footprint(q.Building.Id);
         foreach (var site in q.Sites)
         {
             if (site.Id == parent || OtherFloor(q, parent, site.Parent, site.Floor) || q.Passes(site.Record, site.Position, site.Rotation)) continue;
-            if (q.Services.Footprint(site.Record) is not { } f) continue;
+            if (q.Services.Footprint(site.Record) is not { } f || !Near(at, site.Position, reach + f.Reach)) continue;
 
             bool meets = boxes is not null
                 ? Meets(boxes, f, site.Position, site.Rotation)
@@ -854,6 +895,14 @@ public static class PlacementCheck
             bool steep = b.MaxSlope > 0 && q.On?.Normal is { } floorNormal && AngleFromUp(floorNormal) > b.MaxSlope;
             return steep || LeansOffObject(q) ? PlacementFailure.NotLevel : PlacementFailure.None;
         }
+        // A ghost joined to a snap socket must fit at the joint's exact height and leans with the joint (skipping SteepestNormalY like a wall piece
+        // or snapped ghost, so bridges and walkways can span steep ground while their vertical margins pass; engine extension).
+        if (q.Joined)
+        {
+            bool leans = b.MaxSlope > 0 && AngleFromUp(Vector3.Transform(Vector3.UnitY, Normalised(q.Rotation))) > b.MaxSlope;
+            return leans || Margins(q) is { Down: < -MarginEpsilon } or { Up: < -MarginEpsilon } ? PlacementFailure.NotLevel : PlacementFailure.None;
+        }
+
         // The vertical margins, after the nudge the original gives the ghost each frame (Settle); a margin left below 0 fails.
         if (Settle(q) is { After: { Down: < -MarginEpsilon } or { Up: < -MarginEpsilon } }) return PlacementFailure.NotLevel;
         var bounds = q.Services.Footprint(b.Id)?.Bounds ?? (new Vector2(-4), new Vector2(4));
@@ -1158,6 +1207,12 @@ public static class PlacementCheck
     }
 
     /// <summary>
+    /// How far from <paramref name="at"/> (X, Z) the ghost's <paramref name="hull"/> and <paramref name="boxes"/> reach.
+    /// </summary>
+    static float GhostReach(Vector2[]? hull, FootprintBox[]? boxes, Vector2 at) =>
+        MathF.Max(hull?.Max(p => Vector2.Distance(p, at)) ?? 0, BoxReach(boxes, at));
+
+    /// <summary>
     /// How far from <paramref name="at"/> (X, Z) the farthest of <paramref name="boxes"/> reaches; 0 without boxes.
     /// </summary>
     static float BoxReach(FootprintBox[]? boxes, Vector2 at)
@@ -1176,7 +1231,7 @@ public static class PlacementCheck
     /// <summary>
     /// The quaternion at unit length; the identity for a near-zero one.
     /// </summary>
-    static Quaternion Normalised(Quaternion q) => q.LengthSquared() < 1e-12f ? Quaternion.Identity : Quaternion.Normalize(q);
+    internal static Quaternion Normalised(Quaternion q) => q.LengthSquared() < 1e-12f ? Quaternion.Identity : Quaternion.Normalize(q);
 
     /// <summary>
     /// The turn about +Y of a rotation (the angle <c>Quaternion.CreateFromAxisAngle(UnitY, a)</c> would give for its effect on a point's X and Z).

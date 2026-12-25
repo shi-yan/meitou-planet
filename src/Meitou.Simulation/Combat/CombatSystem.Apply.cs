@@ -45,7 +45,7 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// Applies one combat effect: a shot, a finished reload, mass-combat XP, or a blow (<see cref="ApplyBlow"/>).
+    /// Applies one combat effect: a shot, a finished reload, mass-combat XP, an attack slot granted or given back, or a blow (<see cref="ApplyBlow"/>).
     /// </summary>
     public void Apply(World world, in Effect e)
     {
@@ -53,6 +53,8 @@ public sealed partial class CombatSystem
         else if (e.Kind == ReloadEffect) ApplyReload(world, e);
         else if (e.Kind == MassCombatEffect) ApplyMassCombat(world, e);
         else if (e.Kind == DodgeXpEffect) ApplyDodgeXp(world, e);
+        else if (e.Kind == SlotGrantEffect) ApplySlotGrant(world, e);
+        else if (e.Kind == SlotReleaseEffect) ApplySlotRelease(world, e);
         else if (e.Kind == BlowEffect) ApplyBlow(world, e);
     }
 
@@ -70,16 +72,17 @@ public sealed partial class CombatSystem
     void ApplyDodgeXp(World world, in Effect e)
     {
         if (world.Characters.Cold(e.Target) is { Stats: not null, Race: not null, Fighter: not null, Medical: not null } dc)
-            DodgeXp(dc, e.Position.X, dodged: e.Position.Y > 0);
+            DodgeXp(world, e.Target, dc, e.Position.X, dodged: e.Position.Y > 0);
     }
 
     /// <summary>
     /// Dodge experience (<c>FUN_1408c6360</c>, <b>Verified</b>, docs/game/character-stats.md "Combat XP"): against <paramref name="attackerRating"/>
     /// with the defender's effective dodge (<c>FUN_140885190</c> with its guard flag) and its encumbrance factor.
     /// </summary>
-    void DodgeXp(CharacterCold dc, float attackerRating, bool dodged)
+    void DodgeXp(World world, int d, CharacterCold dc, float attackerRating, bool dodged)
     {
-        _xp.Dodge(dc.Stats!, dc.Race!, DodgeRating(dc, guard: true), attackerRating, dc.Fighter!.EncumbranceFactor, dodged);
+        _xp.Dodge(dc.Stats!, dc.Race!, DodgeRating(dc, guard: true, trained: true), attackerRating, dc.Fighter!.EncumbranceFactor, dodged,
+            FightersAt(world, d));
     }
 
     /// <summary>
@@ -124,6 +127,9 @@ public sealed partial class CombatSystem
         if (live) aSlot.LastOutcome = outcome;
         else if (aSlot.AttackSeq == seq) Pause(world, ref aSlot, outcome, now);
 
+        // Any blow at a character ends its attack slot at the attacker, whatever the outcome (FUN_14060a2f0).
+        _attackSlots.Release(table.IdOf(a), TimedSlots(world, a), table.IdOf(d));
+
         // A blow that lands or is blocked takes the defender off the attacker's list of fighters it lets close in (attackImpactCheck →
         // CombatClass::removeAttackerH on the attacker's own list, docs/game/combat.md "Attack slots and circling"): a defender fighting the attacker
         // asks again before its next swing.
@@ -143,7 +149,7 @@ public sealed partial class CombatSystem
             case BlowOutcome.Dodged:
                 aSlot.Evaded++;
                 dSlot.Dodges++;
-                GainCombatXp(world, a, d, ac, dc, XpEvent.GlancingHit, null);
+                GainCombatXp(world, a, d, ac, dc, XpEvent.Event6, null);
                 Punch(world, a, ac, dc, tech, blow, 0);
                 Record(now, a, d, blow, outcome, -1, default, false, false);
                 ReportDefence(world, a, d, seq, blow, CombatDefenceKind.Dodged, ac, dc, tech);
@@ -243,7 +249,7 @@ public sealed partial class CombatSystem
             : HitResolver.LandDetailed(medical, ctx, packet, world.ArmourFilters.Pieces(world, CombatHitSource.Melee, table.IdOf(d), target), cover,
                 toughness, tech.LowStrike, direction == 6, _combat, events);
         Bodies.HealthObservers.After(world, d, Bodies.HealthChangeKind.Hit);
-        FloatHit(world, d, dc, ac.IsPlayer, part, damage, absorbed);
+        FloatHit(world, d, dc, ac.IsPlayer, ac.Faction, part, damage, absorbed);
         aSlot.Landed++;
         dSlot.Taken++;
         dSlot.HitTick = now;
@@ -256,7 +262,7 @@ public sealed partial class CombatSystem
         var attackerPosition = world.Characters.SeenFrom(d, a);
         var toAttacker = new Vector2(attackerPosition.X - prev[d].Position.X, attackerPosition.Z - prev[d].Position.Z);
         dSlot.HitBehind = toAttacker.X * StrictMathF.Sin(prev[d].Yaw) + toAttacker.Y * StrictMathF.Cos(prev[d].Yaw) < 0;
-        var (knockout, death) = HitEvents(world, d, dc, medical, dc.Race!, events, table.IdOf(a));
+        var (knockout, death) = HitEvents(world, d, dc, medical, dc.Race!, part, events, table.IdOf(a));
         if (ShackledKnockOut(world, a, seq, blow, d, dc, medical, ctx)) knockout = true;
 
         BlowReaction(world, ref dSlot, d, dc, medical, damage, toughness, now, table.IdOf(a), seq, blow);
@@ -264,7 +270,7 @@ public sealed partial class CombatSystem
 
         // An unarmed one (stat-set kind 5) hit trains dodge in place of melee defence (FUN_1408c6980 event 4 -> FUN_1408c6360), against the
         // attacker's rating.
-        if (target.Unarmed) DodgeXp(dc, aSlot.AttackSkill, dodged: false);
+        if (target.Unarmed) DodgeXp(world, d, dc, aSlot.AttackSkill, dodged: false);
         Punch(world, a, ac, dc, tech, blow, PunchMaterial(struck));
         Sound(world, SoundKind.Hit, d, a, prev[d].Position, heavy: dSlot.HitHeavy, unarmed: fighter.Unarmed, robot: ac.Race!.IsRobot);
         Splash(world, d, dc, -new Vector2(toAttacker.X, toAttacker.Y), damage.Cut + damage.Blunt + damage.Pierce, fighter.Unarmed ? -1 : a);
@@ -318,13 +324,17 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// The medical events of a landed blow or bolt: knock-out and limb-loss toughness XP, the look's lost head or limb and the victim's lost-limb
-    /// line. Returns whether it was knocked out and whether it died.
+    /// The medical events of a blow or bolt that landed on <paramref name="part"/>: the toughness XP of a vital part down
+    /// (<see cref="XpService.ToughnessFromKnockOut"/>) and of a lost limb, the look's lost head or limb and the victim's lost-limb line. Returns
+    /// whether it was knocked out and whether it died.
     /// </summary>
-    (bool Knockout, bool Death) HitEvents(World world, int v, CharacterCold dc, MedicalState medical, RaceData race, List<MedicalEvent> events,
-        CharacterId by)
+    (bool Knockout, bool Death) HitEvents(World world, int v, CharacterCold dc, MedicalState medical, RaceData race, int part,
+        List<MedicalEvent> events, CharacterId by)
     {
         var table = world.Characters;
+        bool vitalDown = part >= 0 && medical.Parts[part] is { IsVital: true, IsDown: true };
+        if (vitalDown && dc.Stats is { } hurt) _xp.ToughnessFromKnockOut(hurt, race);
+
         bool knockout = false, death = false;
         foreach (var ev in events)
         {
@@ -332,7 +342,6 @@ public sealed partial class CombatSystem
             {
                 case MedicalEventKind.KnockedOut:
                     knockout = true;
-                    if (dc.Stats is { } ko) _xp.ToughnessFromKnockOut(ko, race);
                     break;
                 case MedicalEventKind.Died:
                     death = true;
@@ -408,6 +417,7 @@ public sealed partial class CombatSystem
     void BlowConsequences(World world, int a, int d, CharacterCold ac, CharacterCold dc, MedicalState medical, bool death, bool defenderWasDown)
     {
         var table = world.Characters;
+        if (death) medical.DeathCharged = true;
         if (world.Players.Sparring.Opponent(a) == d) return;
 
         Crimes?.Hit(world, a, d, defenderWasDown);
@@ -436,6 +446,23 @@ public sealed partial class CombatSystem
 
         // A unique killed: dead in the registry, with the player flag when the killer is the player's (the body pass would mark it dead without).
         if (death && world.Uniques.RecordOf(world.Characters.IdOf(d)) is { } unique) world.Uniques.Died(unique, ac.IsPlayer, dc.Faction);
+    }
+
+    /// <summary>
+    /// A death no striker was charged with (bleeding out, hunger, a wound worsening, a death item taken, an execution, a bolt whose shooter is gone)
+    /// is charged to the character that beat the dead one down last (<see cref="CharacterCold.DefeatedBy"/>), as the death function reads it
+    /// (<c>FUN_1407a6200</c>, <b>Verified</b>): the relation event and memory of <see cref="FactionDeeds.Died"/>, and a unique's player flag when
+    /// that character is the player's. A striker's own kill is <see cref="FactionDeeds.Blow"/>'s (<see cref="MedicalState.DeathCharged"/>).
+    /// </summary>
+    public void Died(World world, in CharacterDeath death)
+    {
+        var table = world.Characters;
+        if (Deeds is not { } deeds || death.OffScreen || !table.TryResolveNext(death.Victim, out int d)) return;
+        if (table.Cold(d) is not { Medical.DeathCharged: false } dc) return;
+        if (!table.TryResolveNext(dc.DefeatedBy, out int a) || a == d || table.Cold(a) is not { } ac) return;
+
+        deeds.Died(world, a, d);
+        if (ac.IsPlayer && world.Uniques.RecordOf(death.Victim) is { } unique) world.Uniques.Died(unique, true, dc.Faction);
     }
 
     /// <summary>
@@ -517,21 +544,53 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// Queues the damage floater of a landed hit when the host shows them (<see cref="World.Floaters"/>).
+    /// Queues the damage floater of a landed hit when the host shows them (<see cref="World.Floaters"/>). On a server also records each present
+    /// remote seat whose active squad holds temporary enemy or ally tags on the target, so each viewer receives its own tints.
     /// </summary>
-    void FloatHit(World world, int d, CharacterCold dc, bool sourceIsPlayer, int part, in HitDamage damage, in ArmourAbsorbed absorbed)
+    void FloatHit(World world, int d, CharacterCold dc, bool sourceIsPlayer, int sourceFaction, int part, in HitDamage damage,
+        in ArmourAbsorbed absorbed)
     {
         if (world.Floaters is not { } queue || part < 0) return;
 
         var id = world.Characters.IdOf(d);
-        bool tagged = Memory is { } memory && world.Player.Squad >= 0;
+        bool tagged = Memory is not null && world.Player.Squad >= 0;
+        int[]? tempEnemySeats = null;
+        int[]? tempAllySeats = null;
+        if (world.Settings.Server is not null && Memory is { IsEmpty: false } memory)
+            CollectTempSeats(world, memory, id, out tempEnemySeats, out tempAllySeats);
+
         queue.Enqueue(Floater.Hit(id, world.Characters.Previous[d].Position, dc.IsPlayer, sourceIsPlayer,
             dc.Medical!.Parts[part].Template.Name, damage, absorbed)
             with
         {
             TargetTempEnemy = tagged && Memory!.HasShort(world, world.Player.Squad, id, Dialogue.MemoryTag.TempEnemy),
             TargetTempAlly = tagged && Memory!.HasShort(world, world.Player.Squad, id, Dialogue.MemoryTag.TempAlly),
+            TargetFaction = dc.Faction,
+            SourceFaction = sourceFaction,
+            TempEnemySeats = tempEnemySeats,
+            TempAllySeats = tempAllySeats,
         });
+    }
+
+    /// <summary>
+    /// Finds present remote seats whose active squad holds <see cref="Dialogue.MemoryTag.TempEnemy"/> or <see cref="Dialogue.MemoryTag.TempAlly"/>
+    /// on <paramref name="target"/>.
+    /// </summary>
+    static void CollectTempSeats(World world, Dialogue.SquadMemory memory, CharacterId target, out int[]? enemySeats, out int[]? allySeats)
+    {
+        List<int>? enemies = null;
+        List<int>? allies = null;
+        foreach (var seat in world.Players.Seats)
+        {
+            if (seat.Id == 0 || seat.Away || seat.Squad < 0) continue;
+
+            uint tags = memory.Read(world, seat.Squad, target).Short;
+            if ((tags >> Dialogue.MemoryTag.TempEnemy & 1) != 0) (enemies ??= []).Add(seat.Id);
+            if ((tags >> Dialogue.MemoryTag.TempAlly & 1) != 0) (allies ??= []).Add(seat.Id);
+        }
+
+        enemySeats = enemies?.ToArray();
+        allySeats = allies?.ToArray();
     }
 
     /// <summary>
@@ -608,6 +667,7 @@ public sealed partial class CombatSystem
 
             // the stumble state (8) ends the pause (FUN_14060cf60 clears +0x144)
             dSlot.PauseUntil = 0;
+            dSlot.AskTick = 0;
             dc.StaggeredUntil = dSlot.StunUntil;
             dSlot.ReadyTick = Math.Max(dSlot.ReadyTick, dSlot.StunUntil);
         }
@@ -618,6 +678,9 @@ public sealed partial class CombatSystem
             dSlot.ReadyTick = until;
             dSlot.PauseUntil = until;
         }
+
+        // or the wait of one told to defend, the same timer (FUN_14060d0b0)
+        else if (now < dSlot.AskTick) dSlot.AskTick = now + PauseTicks(CombatTuning.InterruptPause, world.TickSeconds);
     }
 
     /// <summary>
@@ -661,7 +724,9 @@ public sealed partial class CombatSystem
     /// <summary>
     /// The XP of a blow for both sides: the attacker's weapon skill (or unarmed) and strength, the defender's defence and toughness by the damage
     /// it took. Both sides' own and opponent skills are effective ratings (<c>FUN_1408c6980</c>, <b>Verified</b>): attack uses
-    /// <c>FUN_140884ee0</c> and defence uses <c>FUN_140886290(x, 0)</c> without the guard term.
+    /// <c>FUN_140884ee0</c> and defence uses <c>FUN_140886290(x, 0)</c> without the guard term; the weapon skill compares with the opponent's defence
+    /// on both sides. A blocker with its fists trains martial arts as its weapon skill (CharStats +0x1f8 points at it with no weapon in hand,
+    /// <c>FUN_140897f30</c>, <b>Verified</b>); an unarmed attacker trains it as its attack stat alone.
     /// </summary>
     void GainCombatXp(World world, int a, int d, CharacterCold attacker, CharacterCold defender, XpEvent attackerEvent, XpEvent? defenderEvent,
         float damageTaken = 0)
@@ -670,15 +735,23 @@ public sealed partial class CombatSystem
         var df = defender.Fighter!;
         float aAttack = AttackRating(world, a, attacker, af);
         float dDefence = DefenceRating(world, d, defender, df, guard: false);
-        float aStrength = StrengthFactor(attacker, af);
         var attackerWeapon = af.Unarmed ? StatsEnumerated.None : af.Weapon!.Skill;
-        _xp.Combat(attacker.Stats!, attacker.Race!, attackerEvent, af.Unarmed, attackerWeapon, dDefence, aStrength, damageTaken: 0,
-            ownSkill: aAttack);
+        _xp.Combat(attacker.Stats!, attacker.Race!, new CombatXp(attackerEvent, af.Unarmed, attackerWeapon, dDefence, StrengthFactor(attacker, af))
+        {
+            OwnSkill = aAttack,
+            DexterityShare = af.Unarmed ? 1 : af.Weapon!.CuttingShare,
+            Opponents = FightersAt(world, a),
+        });
         if (defenderEvent is not { } ev) return;
 
-        float dStrength = StrengthFactor(defender, df);
-        var weaponStat = df.Unarmed || ev == XpEvent.HitTaken ? StatsEnumerated.None : df.Weapon!.Skill;
-        _xp.Combat(defender.Stats!, defender.Race!, ev, df.Unarmed, weaponStat, aAttack, dStrength, damageTaken, ownSkill: dDefence);
+        var defenderWeapon = df.Unarmed ? StatsEnumerated.MartialArts : df.Weapon!.Skill;
+        _xp.Combat(defender.Stats!, defender.Race!, new CombatXp(ev, df.Unarmed, defenderWeapon, aAttack, StrengthFactor(defender, df))
+        {
+            OwnSkill = dDefence,
+            OpponentDefence = DefenceRating(world, a, attacker, af, guard: false),
+            DamageTaken = damageTaken,
+            Opponents = FightersAt(world, d),
+        });
     }
 
     /// <summary>

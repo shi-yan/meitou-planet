@@ -66,33 +66,24 @@ public sealed class MultiplayerSettings
     public const int MaxRecent = 50;
 
     /// <summary>
-    /// The player's name, which is the id the server knows the player by (the same name takes the same seat again); empty: <c>player-</c> and the
-    /// user's name.
+    /// The display name saved for multiplayer.
     /// </summary>
     public string PlayerName { get; set; } = "";
 
     /// <summary>
-    /// The name every join plays as, the window's, an invite's and a <c>--connect</c> run's without <c>--player-id</c>: <see cref="PlayerName"/>, else
-    /// <see cref="DefaultPlayerName"/>.
+    /// Whether the player explicitly saved the name since automatic names were retired.
     /// </summary>
-    public string PlayerId => PlayerName.Length > 0 ? PlayerName : DefaultPlayerName;
+    public bool NameChosen { get; set; }
 
     /// <summary>
-    /// Whether <see cref="PlayerId"/> is still the automatic <c>player-</c> user name (<see cref="DefaultPlayerName"/>).
+    /// The saved name for joins and invites. Older settings can contain the automatic name even if the player cancelled the prompt.
     /// </summary>
-    internal bool UsesDefaultName => string.Equals(PlayerId, DefaultPlayerName, StringComparison.Ordinal);
+    public string PlayerId => !NameChosen && Host.UserName.IsLegacyPlayer(PlayerName) ? "" : PlayerName;
 
     /// <summary>
-    /// The name when the player has chosen none: <c>player-</c> and the user's name, or <c>player</c> when that is no player id.
+    /// Kept for API compatibility. No name is supplied before the player chooses one.
     /// </summary>
-    public static string DefaultPlayerName
-    {
-        get
-        {
-            string id = "player-" + Environment.UserName;
-            return Meitou.Simulation.Replication.Protocol.HubProtocol.IsPlayerId(id) ? id : "player";
-        }
-    }
+    public static string DefaultPlayerName => "";
 
     /// <summary>
     /// The port the Host page listens on.
@@ -170,14 +161,9 @@ public sealed class MultiplayerSettings
     public bool FavoritesOnly { get; set; }
 
     /// <summary>
-    /// Addresses (<c>host:port</c>) marked as favorites in the server browser.
+    /// Addresses (<c>host:port</c>) marked as favorites, which the server browser keeps at the top.
     /// </summary>
     public List<string> Favorites { get; set; } = [];
-
-    /// <summary>
-    /// Addresses (<c>host:port</c>) pinned to the top of the server browser.
-    /// </summary>
-    public List<string> Pinned { get; set; } = [];
 
     /// <summary>
     /// Whether the player has accepted the warning that multiplayer is still in development (shown before the window opens until then).
@@ -185,7 +171,7 @@ public sealed class MultiplayerSettings
     public bool DisclaimerAccepted { get; set; }
 
     /// <summary>
-    /// Whether the player has seen the username prompt on opening the Multiplayer window.
+    /// Compatibility flag for older clients. Only a valid name allows entry.
     /// </summary>
     public bool NamePrompted { get; set; }
 
@@ -199,6 +185,26 @@ public sealed class MultiplayerSettings
     /// The servers joined, the newest first (at most <see cref="MaxRecent"/>).
     /// </summary>
     public List<RecentServer> Recent { get; set; } = [];
+
+    /// <summary>
+    /// Per-server chat channel names (keyed by lower-cased server address) that the player chose to opt out of or hide.
+    /// </summary>
+    public Dictionary<string, List<string>> ChannelOptOuts { get; set; } = [];
+
+    /// <summary>
+    /// Per-server player names (keyed by lower-cased server address) locally muted in proximity voice chat.
+    /// </summary>
+    public Dictionary<string, List<string>> VoiceMutes { get; set; } = [];
+
+    /// <summary>
+    /// Records a validated name from the prompt or the multiplayer window.
+    /// </summary>
+    internal void ChooseName(string name)
+    {
+        PlayerName = name;
+        NameChosen = true;
+        NamePrompted = true;
+    }
 
     /// <summary>
     /// Puts <paramref name="address"/> first in <see cref="Recent"/> (an older entry of it goes), keeping <see cref="MaxRecent"/>.
@@ -216,24 +222,11 @@ public sealed class MultiplayerSettings
     public bool IsFavorite(string address) => Favorites.Any(a => string.Equals(a, address, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Whether <paramref name="address"/> is pinned to the top of the server browser.
-    /// </summary>
-    public bool IsPinned(string address) => Pinned.Any(a => string.Equals(a, address, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
     /// Toggles <paramref name="address"/> in <see cref="Favorites"/>.
     /// </summary>
     public void ToggleFavorite(string address)
     {
         if (Favorites.RemoveAll(a => string.Equals(a, address, StringComparison.OrdinalIgnoreCase)) == 0) Favorites.Add(address);
-    }
-
-    /// <summary>
-    /// Toggles <paramref name="address"/> in <see cref="Pinned"/>.
-    /// </summary>
-    public void TogglePinned(string address)
-    {
-        if (Pinned.RemoveAll(a => string.Equals(a, address, StringComparison.OrdinalIgnoreCase)) == 0) Pinned.Add(address);
     }
 
     /// <summary>

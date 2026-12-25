@@ -31,6 +31,11 @@ public sealed record ServerScaling
     public bool ForceCameraLeash { get; init; }
 
     /// <summary>
+    /// Allow admins to toggle pause with the pause binding (<c>--admin-pause-key</c>).
+    /// </summary>
+    public bool AdminPauseKey { get; init; }
+
+    /// <summary>
     /// Every client's build gizmo moves a building at most half its size, whatever its own Limit building move distance setting says: on for a
     /// dedicated server unless <c>--free-building-moves</c>, off for one the Host game window started (docs/replication.md "Server rules").
     /// </summary>
@@ -65,11 +70,87 @@ public sealed record ServerScaling
     public bool VendorRespawn { get; init; }
 
     /// <summary>
-    /// A trader's shop not of a human faction restocks <see cref="DailyRestockHours"/> after the first trade a player opens with it since its last
-    /// fill, and the trader window shows the time left (<c>--daily-restock</c>; docs/simulation.md "Daily restock"); off: the template's
-    /// <c>vendors refresh time</c> from each fill, as in the game.
+    /// NPC traders restock at midnight and the trader window shows the time left (<c>--daily-restock</c>; docs/simulation.md "Daily restock").
+    /// With the rule off, shops use the template's <c>vendors refresh time</c> from each fill, as in the game.
     /// </summary>
     public bool DailyRestock { get; init; }
+
+    /// <summary>
+    /// Top up an NPC customer squad to its last waged member's pay on the first shopping attempt of each game day.
+    /// </summary>
+    public bool DailyNpcWages { get; init; }
+
+    /// <summary>
+    /// Daily shopping budget in cats for NPC customer squads without wages. Zero disables it.
+    /// </summary>
+    public int NpcShoppingAllowance { get; init; } = 2000;
+
+    /// <summary>
+    /// NPC shoppers consume purchases at the counter without occupying inventory space.
+    /// </summary>
+    public bool NpcConsumePurchases { get; init; }
+
+    /// <summary>
+    /// Proposed percentage ceiling of normal item price that NPC shoppers will pay at player counters when enabled.
+    /// </summary>
+    public const int DefaultNpcPriceCeilingPercent = 150;
+
+    /// <summary>
+    /// Highest allowed value for <see cref="NpcPriceCeilingPercent"/>.
+    /// </summary>
+    public const int MaxNpcPriceCeilingPercent = 10000;
+
+    /// <summary>
+    /// Maximum percentage of normal item price that NPC shoppers may pay at player counters (<c>--npc-price-ceiling</c>; 0 disables, proposed 150).
+    /// </summary>
+    public int NpcPriceCeilingPercent { get; init; }
+
+    /// <summary>
+    /// Proposed inactive buy-order lifetime in real days when <see cref="MarketOrderExpiryDays"/> is enabled.
+    /// </summary>
+    public const float DefaultMarketOrderExpiryDays = 7;
+
+    /// <summary>
+    /// Highest allowed value for <see cref="MarketOrderExpiryDays"/> (10 real years).
+    /// </summary>
+    public const float MaxMarketOrderExpiryDays = 3650;
+
+    /// <summary>
+    /// Expire inactive player shop buy orders after this many real days (<c>--market-order-expiry</c>; 0 disables, proposed 7).
+    /// </summary>
+    public float MarketOrderExpiryDays { get; init; }
+
+    /// <summary>
+    /// Hide unfunded player shop buy orders and cap advertised quantities to what the owning faction can afford (<c>--hide-unfunded-buy-orders</c>).
+    /// </summary>
+    public bool HideUnfundedBuyOrders { get; init; }
+
+    /// <summary>
+    /// Suspend player shops owned by inactive or dissolved factions using <see cref="AbandonedHouseReclaimDays"/>, resuming on return
+    /// (<c>--suspend-abandoned-shops</c>).
+    /// </summary>
+    public bool SuspendAbandonedShops { get; init; }
+
+    /// <summary>
+    /// Default daily upkeep rate in percent on player-owned NPC-town real estate (<see cref="TownPropertyUpkeepPercent"/>).
+    /// </summary>
+    public const float DefaultTownPropertyUpkeepPercent = 1;
+
+    /// <summary>
+    /// Percentage of a town house's current city price refunded when the owner sells it back. Zero disables city purchases.
+    /// </summary>
+    public float TownHouseBuybackPercent { get; init; } = 75;
+
+    /// <summary>
+    /// Maximum percentage of the city price for house returns or the assessed value for daily upkeep.
+    /// </summary>
+    public const float MaxTaxPercent = 100;
+
+    /// <summary>
+    /// Daily percentage upkeep charged per in-game day on player-owned NPC-town real estate from its reference value
+    /// (<c>--town-property-upkeep</c>; default 1, 0 disables).
+    /// </summary>
+    public float TownPropertyUpkeepPercent { get; init; } = DefaultTownPropertyUpkeepPercent;
 
     /// <summary>
     /// Former trader time limit switch retained for mods built against 0.39.1. Shared traders ignore it.
@@ -87,7 +168,7 @@ public sealed record ServerScaling
     public int TraderWindowSeconds { get; init; } = 300;
 
     /// <summary>
-    /// The game hours from a shop's first trade to its restock with <see cref="DailyRestock"/>.
+    /// The game hours between world midnights with <see cref="DailyRestock"/>.
     /// </summary>
     public const float DailyRestockHours = 24;
 
@@ -103,7 +184,7 @@ public sealed record ServerScaling
     public int BossAttackSlots { get; init; } = 1;
 
     /// <summary>
-    /// A unique character dead or imprisoned for this many game hours is made again, and its old body is a unique no more (<c>--boss-respawn</c>;
+    /// A unique character dead, imprisoned or unconscious for this many game hours is made again, and its old body is a unique no more (<c>--boss-respawn</c>;
     /// docs/simulation.md "Boss respawn"); 0, the default: never, as in the game. From 0 to <see cref="MaxBossRespawnHours"/>.
     /// </summary>
     public float BossRespawnHours { get; init; }
@@ -147,6 +228,11 @@ public sealed record ServerScaling
     public float NestRespawnHours { get; init; }
 
     /// <summary>
+    /// Try a new location in the same zone when a nest respawns on the server.
+    /// </summary>
+    public bool RelocateNests { get; init; }
+
+    /// <summary>
     /// Loot comes back after this many game hours (<c>--loot-respawn</c>; docs/simulation.md "Loot respawn"): a camp's laid items after one was
     /// first found gone, a home's container stock after a player first opened one of its containers; 0, the default: never, as in the game. From
     /// 0 to <see cref="MaxRespawnHours"/>.
@@ -166,6 +252,89 @@ public sealed record ServerScaling
     /// <see cref="MaxRespawnHours"/>.
     /// </summary>
     public float BarRecruitRespawnHours { get; init; } = 24;
+
+    /// <summary>
+    /// An NPC whose worn gear a player took gets its record's clothes, armour and weapons again in the emptied slots after this many game hours
+    /// (<c>--npc-redress</c>; docs/simulation.md "NPC redress"). Set to 0 to disable. From 0 to <see cref="MaxRespawnHours"/>.
+    /// </summary>
+    public float NpcRedressHours { get; init; } = 24;
+
+    /// <summary>
+    /// A unique boss whose worn gear a player took (all or part of it) gets its record's clothes, armour and weapons again in the emptied slots
+    /// after this many game hours unless kidnapped (<c>--boss-regear</c>; docs/simulation.md "NPC redress"). Set to 0 to disable. From 0 to
+    /// <see cref="MaxRespawnHours"/>.
+    /// </summary>
+    public float BossRegearHours { get; init; } = 72;
+
+    /// <summary>
+    /// Replace missing town guards after this many game hours (0 disables).
+    /// </summary>
+    public float TownGuardRespawnHours { get; init; } = 72;
+
+    /// <summary>
+    /// Replace police chiefs and bounty collectors after this many game hours (0 disables).
+    /// </summary>
+    public float PoliceRespawnHours { get; init; } = 48;
+
+    /// <summary>
+    /// Replenish missing civilian residents after this many game hours (0 disables).
+    /// </summary>
+    public float CivilianRespawnHours { get; init; } = 12;
+
+    /// <summary>
+    /// Fit prosthetics to NPCs with missing limbs after this many game hours (0 disables).
+    /// </summary>
+    public float NpcProstheticsHours { get; init; } = 72;
+
+    /// <summary>
+    /// Return stranded town residents after inactivity after this many game hours (0 disables).
+    /// </summary>
+    public float NpcReturnHomeHours { get; init; } = 24;
+
+    /// <summary>
+    /// Remove dead NPC prisoners from cages after this many game hours (0 disables).
+    /// </summary>
+    public float PrisonerDecayHours { get; init; } = 12;
+
+    /// <summary>
+    /// Free NPC slaves when their entire captor squad dies.
+    /// </summary>
+    public bool FreeOrphanedSlaves { get; init; } = true;
+
+    /// <summary>
+    /// Repair broken NPC town gates after this many game hours (<c>--npc-gate-repair</c>; 0 disables).
+    /// </summary>
+    public float NpcGateRepairHours { get; init; } = 24;
+
+    /// <summary>
+    /// Repair destroyed or damaged NPC doors overnight (<c>--npc-door-repair</c>).
+    /// </summary>
+    public bool NpcDoorRepair { get; init; } = true;
+
+    /// <summary>
+    /// Gradually repair damaged NPC buildings while out of combat, in game hours from empty to full (<c>--npc-building-repair</c>; 0 disables).
+    /// </summary>
+    public float NpcBuildingRepairHours { get; init; } = 24;
+
+    /// <summary>
+    /// Repair broken NPC turret sites after this many game hours (<c>--npc-turret-repair</c>; 0 disables).
+    /// </summary>
+    public float NpcTurretRepairHours { get; init; } = 48;
+
+    /// <summary>
+    /// Reclaim abandoned player-owned city houses after this many real days of clan inactivity (<c>--abandoned-house-reclaim</c>; 0 disables).
+    /// </summary>
+    public float AbandonedHouseReclaimDays { get; init; } = 14;
+
+    /// <summary>
+    /// The most <see cref="AbandonedHouseReclaimDays"/> may be (engine choice: 10 real years).
+    /// </summary>
+    public const float MaxAbandonedHouseReclaimDays = 3650;
+
+    /// <summary>
+    /// Remove player outposts once no meaningful structures remain (<c>--remove-empty-outposts</c>).
+    /// </summary>
+    public bool RemoveEmptyOutposts { get; init; } = true;
 
     /// <summary>
     /// The notice a reclaim by eminent domain gives the house's holder, in game hours (<c>--reclaim-notice</c>; docs/simulation.md "Eminent
@@ -210,6 +379,13 @@ public sealed record ServerScaling
     public bool NoFeedbackSaves { get; init; }
 
     /// <summary>
+    /// Any seated player may quicksave and quickload the server with the <c>/quicksave</c> and <c>/quickload</c> chat commands, in the players' own
+    /// slot and in Clans only an admin's (<c>--player-quicksaves</c>; docs/replication.md "Chat"): a load rewinds the world for everyone and a save
+    /// overwrites what it would return to, so the hub carries one of each kind at most once per <see cref="Replication.Hub.HubHost.QuickGap"/>.
+    /// </summary>
+    public bool PlayerQuicksaves { get; init; }
+
+    /// <summary>
     /// Proximity voice chat is enabled on this server (on by default, off with <c>--no-voice</c>; docs/replication.md "Proximity voice chat").
     /// </summary>
     public bool VoiceChat { get; init; } = true;
@@ -230,11 +406,22 @@ public sealed record ServerScaling
     public float VoiceRadius { get; init; } = DefaultVoiceRadius;
 
     /// <summary>
+    /// Additional starting towns offered at character creation, by comma-separated name or record id.
+    /// </summary>
+    public string? SpawnTowns { get; init; }
+
+    /// <summary>
     /// No landlords (<c>--no-landlords</c>; docs/simulation.md "Eminent domain"): no house of an outpost is a property of its own (sold, given or
     /// traded apart from its outpost, holding its gates), nobody reclaims a house by eminent domain and nothing is rented out ("Renting"). Off by
     /// default.
     /// </summary>
     public bool NoLandlords { get; init; }
+
+    /// <summary>
+    /// Blocks placing or moving exterior buildings within <see cref="Data.Gameplay.Construction.PlacementRules.RoadBlockMargin"/> beyond any road's
+    /// half-width (<c>--no-road-building</c>; docs/replication.md "Server rules"). Off by default.
+    /// </summary>
+    public bool NoRoadBuilding { get; init; }
 
     /// <summary>
     /// The most houses one human faction may own or rent in one town (<c>--max-houses-per-town</c>; docs/simulation.md "House cap"); 0, the
@@ -388,7 +575,7 @@ public sealed record ServerScaling
     /// (<see cref="Navigation.NavSystem.TileReuseZones"/>; 0: every rebuild builds every tile). A kept zone costs about 12 MB
     /// (a zone of 7,600 polygons; its own mesh 6 to 8), so only the zones that change are kept, the most recent ones.
     /// </summary>
-    public int NavTileReuseZones { get; init; } = 64;
+    public int NavTileReuseZones { get; init; } = 16;
 
     #endregion
 
@@ -421,15 +608,29 @@ public sealed record ServerScaling
     public const int ReservedCores = 2;
 
     /// <summary>
-    /// The simulation threads, or null (the default) to take all cores but <see cref="ReservedCores"/>, at most <see cref="MaxAutoThreads"/>.
+    /// The simulation threads, or null (the default) to take the hybrid P-core count when core pinning is active, else all cores but
+    /// <see cref="ReservedCores"/>, at most <see cref="MaxAutoThreads"/>.
     /// </summary>
     public int? Threads { get; init; }
 
     /// <summary>
-    /// The simulation threads of a server on <paramref name="cores"/> cores (<see cref="Threads"/>, else all but <see cref="ReservedCores"/>),
-    /// at least 1.
+    /// Pins the tick thread to a dedicated P-core, simulation workers and send threads to the remaining P-cores and background threads to E-cores on
+    /// Linux hybrid CPUs (default true on dedicated servers).
     /// </summary>
-    public int ThreadsFor(int cores) => Math.Max(1, Threads ?? Math.Min(cores - ReservedCores, MaxAutoThreads));
+    public bool PinCores { get; init; } = true;
+
+    /// <summary>
+    /// Runs a paced background <c>MADV_COLLAPSE</c> promoter on Linux to move the managed heap onto 2 MiB transparent huge pages (default true on
+    /// dedicated servers).
+    /// </summary>
+    public bool HugePages { get; init; } = true;
+
+    /// <summary>
+    /// The simulation threads of a server on <paramref name="cores"/> cores (<see cref="Threads"/>, else <see cref="Platform.LinuxAffinity.RecommendedSimThreads"/>
+    /// when pinning is active, else all but <see cref="ReservedCores"/>), at least 1.
+    /// </summary>
+    public int ThreadsFor(int cores) =>
+        Math.Max(1, Threads ?? Platform.LinuxAffinity.RecommendedSimThreads ?? Math.Min(cores - ReservedCores, MaxAutoThreads));
 
     #endregion
 
@@ -464,10 +665,15 @@ public sealed record ServerScaling
     public const int DefaultSendRate = 15;
 
     /// <summary>
-    /// How often the replication hub sends the clients the world's state: this many times a real second at every game speed, so a send spans more
-    /// ticks the faster the world runs (2 ticks at 1x, 10 at 5x; docs/replication.md "Transport and fan-out"). At least 1.
+    /// The replication target per real second before <see cref="AdaptiveSendRate"/>. Faster game speeds pack more ticks into a send
+    /// (docs/replication.md "Transport and fan-out"). At least 1.
     /// </summary>
     public int SendRate { get; init; } = DefaultSendRate;
+
+    /// <summary>
+    /// Below 15 actual ticks per second, allow two replication sends per three simulation ticks.
+    /// </summary>
+    public bool AdaptiveSendRate { get; init; } = true;
 
     #endregion
 
@@ -545,8 +751,8 @@ public sealed record ServerScaling
     public float OfflineSleepSeconds { get; init; } = 300;
 
     /// <summary>
-    /// How long, in game seconds, a character outside every town and its own faction's bases waits before it leaves the world once no player who
-    /// commands its squad is there (<see cref="Population.OfflineDepartures"/>); in a town or a base of its own it leaves at the next look.
+    /// How long, in game seconds, a character stays in the world after combat ends before leaving when no player who commands its squad is
+    /// connected (<see cref="Population.OfflineDepartures"/>); characters out of combat and not threatened leave at once.
     /// </summary>
     public float LogoutSeconds { get; init; } = 60;
 

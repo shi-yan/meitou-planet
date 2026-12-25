@@ -271,7 +271,7 @@ def main():
         os.chdir(REPO)
         options = ["--headless", "--fps-limit", "15"] if args.headless else []
         os.execlp("bash", "bash", str(MOD / "face.sh"), face, "--connect", f"tcp://{LOCAL}:{port}",
-                  "--no-steam-online", "--player-id", args.player, "--control-dir", str(client / "control"), *options)
+                  "--no-steam-online", "--player-id", args.player, "--control-port", "0", *options)
     elif args.action == "status":
         print(json.dumps(dict(status, checkpoint=state.get("generation"), saved=state.get("rosters")), indent=2))
     else:

@@ -30,14 +30,14 @@ sealed class FeatureGrouping(SettingsMenu menu)
     [
         // Display
         new("Upscaling", WorldFrame.UpscalerSliders[0], [WorldFrame.UpscalerSliders[1], WorldFrame.UpscalerSliders[2], WorldFrame.DlssPresetSlider,
-            WorldFrame.FsrVersionSlider, WorldFrame.SmaaQualitySlider]),
+            WorldFrame.FsrVersionSlider, WorldFrame.Fsr4VariantSlider, WorldFrame.SmaaQualitySlider]),
         new("HDR output", "hdr", ["hdrPaperNits", "hdrPeakNits"]),
 
         // Lighting: the shadows first (the sun's switch heads them; the lamps' and the contact shadows are inside)
         new("Shadows", WorldFrame.SunShadowsChoice, [SettingsMenu.TechniqueKey(WorldFrame.SunShadowsChoice), WorldFrame.TracedGrassSwitch,
             "Light through grass", WorldFrame.SunSizeSlider,
             WorldFrame.ShadowDistanceSlider, WorldFrame.ShadowMapSlider, WorldFrame.ShadowFilterSlider, WorldFrame.ShadowCascadesSlider,
-            "Contact shadows", "Moving shadows", "Lamp shadows"]),
+            WorldFrame.SimpleShadowsSwitch, "Contact shadows", "Moving shadows", "Lamp shadows"]),
         new("Soft grazing sun", "Soft grazing sun", []),
         new("PBR highlights", "PBR highlights", []),
         new("Linear lighting", "Linear lighting", []),
@@ -98,6 +98,7 @@ sealed class FeatureGrouping(SettingsMenu menu)
         new(SkinGroup, "Skin", []),
         new("Advanced materials", "Advanced materials", [WorldFrame.MaterialHairSwitch, WorldFrame.MaterialClothSwitch, WorldFrame.MaterialSkinSwitch,
             WorldFrame.MaterialEyesSwitch, WorldFrame.MaterialMetalSwitch, WorldFrame.MaterialPolishSwitch, WorldFrame.MaterialBeadsSwitch]),
+        new(WorldFrame.HairFittingSwitch, WorldFrame.HairFittingSwitch, []),
         new("Blood on weapons and gear", "Blood on weapons and gear", []),
         new("Blood cells", "Blood cells", []),
         new("Blood on surfaces", "Blood on surfaces", []),
@@ -105,7 +106,9 @@ sealed class FeatureGrouping(SettingsMenu menu)
         new("Full-body IK", "Full-body IK", []),
 
         // Sky & weather
-        new("Haze", "Haze", ["Haze strength (1 = game)", WorldFrame.HazeDistanceSlider, "Volumetric haze"]),
+        new("Haze", null, [WorldFrame.HazeStrengthSlider, WorldFrame.HazeDistanceSlider, WorldFrame.VolumetricHazeSwitch,
+            WorldFrame.VolumetricHazeDayStrengthSlider, WorldFrame.VolumetricHazeNightStrengthSlider],
+            "Haze", "Atmospheric haze strength, distance and optional volumetric scattering."),
         new("Clouds", "Clouds", [WorldFrame.CloudHeightSlider, "Cloud shadows", "Cloud shadows in fog"]),
         new("High Altitude Clouds", "High Altitude Clouds", WorldFrame.HighCloudSliders),
         new("Weather particles", WorldFrame.ParticleSliders[0], [WorldFrame.ParticleSliders[1]]),
@@ -237,7 +240,14 @@ sealed class FeatureGrouping(SettingsMenu menu)
             // In the group's own order (the races after it), named without the feature's name they repeat ("Light shafts strength" is "Strength").
             var members = rows.Where(r => r.Raw is { } m && InGroup(group, m))
                 .OrderBy(r => Array.IndexOf(group.Members, r.Raw) is var i and >= 0 ? i : int.MaxValue).ToList();
-            var header = rows.FirstOrDefault(r => r.Raw == group.Header) ?? new SettingsMenu.Entry(group.Title ?? group.Id, group.Hint);
+            var foundHeader = rows.FirstOrDefault(r => r.Raw == group.Header);
+            if ((group.Header is not null && foundHeader is null) || (group.Header is null && members.Count <= 1))
+            {
+                output.AddRange(members);
+                continue;
+            }
+
+            var header = foundHeader ?? new SettingsMenu.Entry(group.Title ?? group.Id, group.Hint);
             bool open = OpenGroups.Contains(group.Id);
             var resets = new[] { header }.Concat(members).Where(m => m.Changed).Select(m => m.Reset).OfType<Action>().ToList();
             output.Add(header with

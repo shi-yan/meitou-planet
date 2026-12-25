@@ -35,9 +35,9 @@ internal static class CharacterIk
     public const float GroundCaptureRadius = 1400f;
 
     /// <summary>
-    /// Maximum terrain tilt angles (radians): 40 deg for feet/ankles, 35 deg for quadruped/crawler body alignment.
+    /// Maximum terrain tilt angles (radians): 40 deg for feet/ankles, 35 deg for upright quadruped body alignment, 45 deg for crawling/lying bodies.
     /// </summary>
-    const float MaxFootTilt = 0.698f, MaxBodyTilt = 0.611f;
+    const float MaxFootTilt = 0.698f, MaxBodyTilt = 0.611f, MaxCrawlTilt = 0.785f;
 
     /// <summary>
     /// Fast local-frame smoothing rates (1/s): zero lag on continuous slopes, smooth transitions across discrete stair risers and ledges.
@@ -45,10 +45,22 @@ internal static class CharacterIk
     const float FootDownRate = 35f, FootNormalRate = 25f, PelvisRate = 28f, BodyTiltRate = 18f, BodyHeightRate = 22f;
 
     /// <summary>
+    /// How fast (1/s) a leg takes up ground it finds and lets go of ground it loses (a ledge, a drop past its reach): taken or dropped at once, the
+    /// foot jumped by the ground's whole height in one frame.
+    /// </summary>
+    const float GroundEaseRate = 8f;
+
+    /// <summary>
     /// How far (share of the leg's length, about 1 cm on a person) a biped's foot may stay off its ground before the leg starts to follow, and where
     /// it follows fully: a nearly straight leg 0.8 % shorter bends its knee by 15 degrees, so floors a few degrees off level had people crouching.
     /// </summary>
     const float FootSlack = 0.010f, FootSlackEnd = 0.030f;
+
+    /// <summary>
+    /// Sole clearance above the ground (share of the leg's length, ~0.7–4.5 cm on a person) over which ankle/foot slope alignment fades out, so feet
+    /// swinging in mid-air or dangling over a downhill side slope keep their natural animated orientation.
+    /// </summary>
+    const float FootAlignStart = 0.008f, FootAlignEnd = 0.050f;
 
     /// <summary>
     /// How far down and up (share of the leg's length) a biped's whole body follows the ground both feet share.
@@ -116,6 +128,11 @@ internal static class CharacterIk
         public bool[] LegValid = [];
 
         /// <summary>
+        /// How much of its ground each leg follows, 0 to 1 (<see cref="GroundEaseRate"/>).
+        /// </summary>
+        public float[] LegShare = [];
+
+        /// <summary>
         /// Cached shaped bind-pose foot Y per leg, refreshed only when <see cref="ShapedFor"/> changes.
         /// </summary>
         public float[] ShapedFootY = [];
@@ -171,7 +188,8 @@ internal static class CharacterIk
     {
         public bool Active, Hit;
         public Vector3 ProbeWorld, AnimFootWorld, GroundNormal;
-        public float GroundY, GroundShift, StandGapWorld, TargetFootWorldY, FootDeltaY, OwnDeltaY, PlantWeight, StrideWeight, LegLength, SoleClearance;
+        public float GroundY, GroundShift, StandGapWorld, GroundTargetY, TargetFootWorldY, OwnDeltaY, PlantWeight, UpStrideWeight,
+            DownStrideWeight, FloorGuard, LegLength, SoleClearance, Share;
     }
 
     #endregion
@@ -190,19 +208,15 @@ internal static class CharacterIk
     /// <summary>
     /// Applies procedural full-body IK and terrain alignment directly onto <paramref name="scratch"/>'s derived bone transforms in model space,
     /// using <paramref name="asset"/>'s rendered part boxes (when provided) to anchor actual barefoot/boot/prosthetic soles to the ground.
+    /// <paramref name="inCutRoom"/>: the character is in a room whose interior mask cuts the terrain, where one on a building's floor takes no
+    /// other ground (<see cref="IkGround.OnRoomFloor"/>).
     /// </summary>
     public static void Solve(
         PoseScratch scratch, SkeletonRig rig, BodyShapeData? shape, CharacterAsset? asset, in Matrix4x4 world, float scale, float lowering,
-        float bodyHeight, float pixels, CharacterIkMode mode, BonePose? ragdoll, bool snap, double clock, IkGround ground, State state)
+        float bodyHeight, float pixels, CharacterIkMode mode, BonePose? ragdoll, bool snap, double clock, IkGround ground, State state,
+        bool inCutRoom = false)
     {
         if (!Enabled || mode == CharacterIkMode.None || !ground.Ready || pixels < MinPixels)
-        {
-            state.Reset();
-            return;
-        }
-
-        float weight = ComputeOverallWeight(bodyHeight, scale, world, lowering, pixels, ragdoll);
-        if (weight <= 1e-3f || !Matrix4x4.Invert(world, out var invWorld))
         {
             state.Reset();
             return;
@@ -211,15 +225,24 @@ internal static class CharacterIk
         var ikRig = CharacterIkRig.For(rig);
         if (ikRig.Roots.Length == 0 || ikRig.BindHeight < 1f) return;
 
+        float weight = ComputeOverallWeight(bodyHeight, scale, world, lowering, pixels, IsBodyRagdolled(ikRig, ragdoll) ? ragdoll : null);
+        if (weight <= 1e-3f || !Matrix4x4.Invert(world, out var invWorld))
+        {
+            state.Reset();
+            return;
+        }
+
         float safeScale = scale > 1e-4f ? scale : 1f;
         float modelGroundY = lowering / safeScale;
         var rootWorld = Vector3.Transform(new Vector3(0, modelGroundY, 0), world);
         var forwardWorld = NormalizeOr(Vector3.TransformNormal(Vector3.UnitZ, world), Vector3.UnitZ);
 
         float dt = StepClock(state, rootWorld, forwardWorld, safeScale, snap, clock, out bool snapNow);
+        bool roomFloor = inCutRoom && ground.OnRoomFloor(rootWorld);
         if (mode == CharacterIkMode.GroundAlign)
         {
-            SolveGroundAlign(scratch, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, dt, snapNow, ground, state);
+            SolveGroundAlign(
+                scratch, rig, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, dt, snapNow, ragdoll, ground, roomFloor, state);
             return;
         }
 
@@ -228,9 +251,43 @@ internal static class CharacterIk
         EnsureState(state, rig, ikRig, shape, asset);
         float detailWeight = SmoothStep(DetailMinPixels, DetailFadePixels, pixels);
         if (ikRig.IsBiped)
-            SolveBiped(scratch, rig, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, detailWeight, dt, snapNow, ground, state);
+            SolveBiped(
+                scratch, rig, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, detailWeight, dt, snapNow, ragdoll, ground,
+                roomFloor, state);
         else
-            SolveMultiLeg(scratch, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, detailWeight, dt, snapNow, ground, state);
+            SolveMultiLeg(
+                scratch, ikRig, world, invWorld, rootWorld, safeScale, modelGroundY, weight, detailWeight, dt, snapNow, ragdoll, ground,
+                roomFloor, state);
+    }
+
+    /// <summary>
+    /// True when <paramref name="ragdoll"/> places the character's whole body, by its root or pelvis (whole-body ragdoll or get-up blend). A pose of
+    /// other bones leaves the hips, and so the legs, to the animation: a crippled limb, or a spine bent by a code mod's hit reaction.
+    /// </summary>
+    static bool IsBodyRagdolled(CharacterIkRig ikRig, BonePose? ragdoll)
+    {
+        if (ragdoll is null) return false;
+
+        var set = ragdoll.Set;
+        if (ikRig.Pelvis >= 0 && ikRig.Pelvis < set.Length && set[ikRig.Pelvis]) return true;
+        foreach (int r in ikRig.Roots)
+            if (r >= 0 && r < set.Length && set[r]) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when <paramref name="ragdoll"/> drives any bone of <paramref name="leg"/> (e.g. a crippled limb on a partial ragdoll).
+    /// </summary>
+    static bool IsLegRagdolled(IkLeg leg, BonePose? ragdoll)
+    {
+        if (ragdoll is null) return false;
+
+        var set = ragdoll.Set;
+        foreach (int b in leg.Chain)
+            if (b >= 0 && b < set.Length && set[b]) return true;
+
+        return false;
     }
 
     /// <summary>
@@ -284,6 +341,7 @@ internal static class CharacterIk
             state.LegDeltaY = new float[n];
             state.LegNormals = new Vector3[n];
             state.LegValid = new bool[n];
+            state.LegShare = new float[n];
             Array.Fill(state.LegNormals, Vector3.UnitY);
         }
 
@@ -372,7 +430,7 @@ internal static class CharacterIk
 
         foreach (var part in asset.Parts)
         {
-            if (!part.Shared || part.IsWeapon || part.PickBoxes.Length == 0) continue;
+            if (!part.Shared || part.Showing.IsWeapon || part.PickBoxes.Length == 0) continue;
             if (part.IsBody && hideBody) continue;
             if ((part.HideSide == 1 && leg.Side > 0) || (part.HideSide == 2 && leg.Side < 0)) continue;
 
@@ -407,45 +465,215 @@ internal static class CharacterIk
     #region Ground alignment (crawlers and grounded sleepers)
 
     /// <summary>
-    /// Aligns a crawling or grounded lying character's root orientation to the macro terrain slope across its footprint.
+    /// Aligns a crawling or grounded lying character's root orientation and ground clearance to the macro terrain slope across its posed footprint,
+    /// preserving any partial-ragdoll limbs' world-space ground contact and flexing propped-up crawling torsos into steep uphill slopes.
     /// </summary>
     static void SolveGroundAlign(
-        PoseScratch scratch, CharacterIkRig ikRig, in Matrix4x4 world, in Matrix4x4 invWorld, Vector3 rootWorld, float scale, float modelGroundY,
-        float weight, float dt, bool snapNow, IkGround ground, State state)
+        PoseScratch scratch, SkeletonRig rig, CharacterIkRig ikRig, in Matrix4x4 world, in Matrix4x4 invWorld, Vector3 rootWorld, float scale,
+        float modelGroundY, float weight, float dt, bool snapNow, BonePose? ragdoll, IkGround ground, bool roomFloor, State state)
     {
-        float span = MathF.Max(ikRig.BindHeight * 0.25f * scale, 2.5f);
-        float maxStep = span * 1.2f;
-        var fwd = NormalizeOr(new Vector3(world.M31, 0, world.M33), Vector3.UnitZ);
-        var right = new Vector3(-fwd.Z, 0, fwd.X);
+        var targetNormal = SampleProneGroundPlane(scratch, ikRig, world, rootWorld, scale, ground, roomFloor, out float targetGroundY);
+        float targetOffsetY = Math.Clamp((targetGroundY - rootWorld.Y) / scale, -0.15f * ikRig.BindHeight, 0.25f * ikRig.BindHeight);
 
-        Span<Vector3> pts = stackalloc Vector3[4];
-        int count = 0;
-        var avgNormal = Vector3.Zero;
-        ReadOnlySpan<Vector3> offsets = [fwd * span, -fwd * span, right * span, -right * span];
-        for (int i = 0; i < 4; i++)
+        if (snapNow)
         {
-            var p = rootWorld + offsets[i];
-            if (!ground.Sample(p.X, p.Z, rootWorld.Y, maxStep, maxStep, out float h, out var n)) continue;
-            pts[count++] = new Vector3(p.X, h, p.Z);
-            avgNormal += n;
+            state.BodyNormal = targetNormal;
+            state.PelvisOffsetY = targetOffsetY;
         }
-
-        var targetNormal = count >= 3
-            ? FitGroundPlane(pts[..count], avgNormal)
-            : count > 0
-                ? NormalizeOr(avgNormal, Vector3.UnitY)
-                : Vector3.UnitY;
-        targetNormal = ClampNormal(targetNormal, MaxBodyTilt);
-
-        state.BodyNormal = snapNow ? targetNormal : NormalizeOr(Vector3.Lerp(state.BodyNormal, targetNormal, ExpBlend(dt, BodyTiltRate)), Vector3.UnitY);
+        else if (dt > 0)
+        {
+            state.BodyNormal = NormalizeOr(Vector3.Lerp(state.BodyNormal, targetNormal, ExpBlend(dt, BodyTiltRate)), Vector3.UnitY);
+            state.PelvisOffsetY += (targetOffsetY - state.PelvisOffsetY) * ExpBlend(dt, BodyHeightRate);
+        }
 
         var upModel = NormalizeOr(Vector3.TransformNormal(Vector3.UnitY, invWorld), Vector3.UnitY);
         var normalModel = NormalizeOr(Vector3.TransformNormal(state.BodyNormal, invWorld), upModel);
         var tilt = Nlerp(Quaternion.Identity, FromTo(upModel, normalModel), weight);
-        if (tilt.IsIdentity) return;
 
-        var pivot = new Vector3(0, modelGroundY, 0);
-        RotateWholeSkeleton(scratch, pivot, tilt);
+        // Measure pre-tilt spine rise so propped-up crawling poses hug steep uphill slopes without bending flat sleeping bodies into the ground.
+        float preSpineRise = ikRig.Pelvis >= 0 && ikRig.Spine.Length > 0
+            ? scratch.DerivedPosition[ikRig.Spine[^1]].Y - scratch.DerivedPosition[ikRig.Pelvis].Y
+            : 0;
+
+        // Snapshot any partial-ragdoll limbs (already simulated in world space on the sloped terrain) so rotating the animated trunk does not
+        // double-tilt them underground uphill or kick them skyward downhill.
+        int boneCount = rig.BoneCount;
+        bool saveRagdoll = ragdoll is not null && boneCount <= 256;
+        Span<int> ragOwnerParent = saveRagdoll ? stackalloc int[boneCount] : default;
+        Span<Vector3> prePos = saveRagdoll ? stackalloc Vector3[boneCount] : default;
+        Span<Quaternion> preRot = saveRagdoll ? stackalloc Quaternion[boneCount] : default;
+        if (saveRagdoll) saveRagdoll = SnapshotRagdollLimbs(scratch, rig, ragdoll!, ragOwnerParent, prePos, preRot);
+
+        if (!tilt.IsIdentity)
+        {
+            var pivot = new Vector3(0, modelGroundY, 0);
+            RotateWholeSkeleton(scratch, pivot, tilt);
+        }
+
+        float offsetY = state.PelvisOffsetY * weight;
+        if (MathF.Abs(offsetY) > 1e-4f) TranslateWholeSkeleton(scratch, new Vector3(0, offsetY, 0));
+
+        // When crawling uphill with a propped-up torso, flex the spine forward toward the slope so the chest and reaching hands hug the ground
+        // instead of rearing skyward (30 deg crawl pitch + 32 deg hill = 62 deg without this), while keeping the head looking up the slope.
+        ApplyCrawlUphillHug(scratch, ikRig, normalModel, tilt, preSpineRise, weight);
+
+        if (saveRagdoll) RestoreRagdollLimbs(scratch, ragOwnerParent, prePos, preRot);
+    }
+
+    /// <summary>
+    /// Samples the ground at the prone character's center and four posed-footprint extents, fitting a clamped ground normal and returning the
+    /// higher of the center ground and fitted plane height at <paramref name="rootWorld"/> so bodies neither sink on crests nor bury ends in dips.
+    /// </summary>
+    static Vector3 SampleProneGroundPlane(
+        PoseScratch scratch, CharacterIkRig ikRig, in Matrix4x4 world, Vector3 rootWorld, float scale, IkGround ground, bool roomFloor,
+        out float targetGroundY)
+    {
+        MeasureProneFootprint(scratch, ikRig, scale, out float frontSpan, out float backSpan, out float sideSpan);
+        float maxStep = MathF.Max(MathF.Max(frontSpan, backSpan), sideSpan) * 1.5f;
+        var fwd = NormalizeOr(new Vector3(world.M31, 0, world.M33), Vector3.UnitZ);
+        var right = new Vector3(-fwd.Z, 0, fwd.X);
+
+        Span<Vector3> pts = stackalloc Vector3[5];
+        int count = 0;
+        var avgNormal = Vector3.Zero;
+        bool hasCenter = ground.Sample(rootWorld.X, rootWorld.Z, rootWorld.Y, maxStep, maxStep, roomFloor, out float centerH, out var centerN);
+        if (hasCenter)
+        {
+            pts[count++] = new Vector3(rootWorld.X, centerH, rootWorld.Z);
+            avgNormal += centerN;
+        }
+
+        ReadOnlySpan<Vector3> offsets = [fwd * frontSpan, -fwd * backSpan, right * sideSpan, -right * sideSpan];
+        for (int i = 0; i < 4; i++)
+        {
+            var p = rootWorld + offsets[i];
+            if (!ground.Sample(p.X, p.Z, rootWorld.Y, maxStep, maxStep, roomFloor, out float h, out var n)) continue;
+
+            pts[count++] = new Vector3(p.X, h, p.Z);
+            avgNormal += n;
+        }
+
+        float planeY = hasCenter ? centerH : rootWorld.Y;
+        var targetNormal = count >= 3
+            ? FitGroundPlaneAt(pts[..count], avgNormal, rootWorld.X, rootWorld.Z, out planeY)
+            : count > 0
+                ? NormalizeOr(avgNormal, Vector3.UnitY)
+                : Vector3.UnitY;
+
+        targetGroundY = hasCenter ? MathF.Max(centerH, planeY) : planeY;
+        return ClampNormal(targetNormal, MaxCrawlTilt);
+    }
+
+    /// <summary>
+    /// Marks every bone owned by a partial-limb <paramref name="ragdoll"/> (and its descendants) with the animated parent bone of its ragdoll root
+    /// (-1 for animated bones) and snapshots pre-tilt poses so <see cref="RestoreRagdollLimbs"/> can preserve world-space slope contact.
+    /// </summary>
+    static bool SnapshotRagdollLimbs(
+        PoseScratch scratch, SkeletonRig rig, BonePose ragdoll, Span<int> ragOwnerParent, Span<Vector3> prePos, Span<Quaternion> preRot)
+    {
+        ragOwnerParent.Fill(-1);
+        var set = ragdoll.Set;
+        bool any = false;
+        int count = rig.BoneCount;
+
+        for (int i = 0; i < count; i++)
+        {
+            int h = rig.Order[i];
+            int p = rig.Parent[h];
+            if (p >= 0 && ragOwnerParent[p] >= 0)
+            {
+                ragOwnerParent[h] = ragOwnerParent[p];
+                any = true;
+            }
+            else if (h < set.Length && set[h] && p >= 0)
+            {
+                ragOwnerParent[h] = p;
+                any = true;
+            }
+        }
+
+        if (!any) return false;
+
+        scratch.DerivedPosition.AsSpan(0, count).CopyTo(prePos);
+        scratch.DerivedRotation.AsSpan(0, count).CopyTo(preRot);
+        return true;
+    }
+
+    /// <summary>
+    /// Restores partial-ragdoll limb orientations from before the slope tilt and shifts each limb by its animated parent socket's displacement so
+    /// the limb stays seamlessly attached at the hip/shoulder while keeping its physics-simulated terrain contact.
+    /// </summary>
+    static void RestoreRagdollLimbs(PoseScratch scratch, ReadOnlySpan<int> ragOwnerParent, ReadOnlySpan<Vector3> prePos,
+        ReadOnlySpan<Quaternion> preRot)
+    {
+        var pos = scratch.DerivedPosition;
+        var rot = scratch.DerivedRotation;
+        for (int h = 0; h < ragOwnerParent.Length; h++)
+        {
+            int parent = ragOwnerParent[h];
+            if (parent < 0) continue;
+
+            var socketShift = pos[parent] - prePos[parent];
+            pos[h] = prePos[h] + socketShift;
+            rot[h] = preRot[h];
+        }
+    }
+
+    /// <summary>
+    /// Flexes a propped-up crawling character's spine gently toward an uphill slope (and counter-pitches neck/head so gaze stays forward) so the
+    /// upper body and hands hug the hill rather than rearing back.
+    /// </summary>
+    static void ApplyCrawlUphillHug(PoseScratch scratch, CharacterIkRig ikRig, Vector3 normalModel, Quaternion tilt, float preSpineRise, float weight)
+    {
+        int spineCount = ikRig.Spine.Length;
+        if (spineCount == 0 || preSpineRise <= 0.5f) return;
+
+        float uphillSin = -normalModel.Z;
+        if (uphillSin <= 0.05f) return;
+
+        float propWeight = SmoothStep(0.5f, 1.4f, preSpineRise);
+        float uphillAngle = MathF.Asin(Math.Clamp(uphillSin, 0f, 0.72f));
+        float hug = MathF.Min(uphillAngle * 0.32f, 0.21f) * propWeight * weight;
+        if (hug <= 1e-3f) return;
+
+        var pitchAxis = NormalizeOr(Vector3.Transform(Vector3.UnitX, tilt), Vector3.UnitX);
+        var spineDelta = Quaternion.CreateFromAxisAngle(pitchAxis, hug / spineCount);
+        for (int i = 0; i < spineCount; i++)
+            RotateSubtree(scratch, ikRig.Spine[i], ikRig.SpineDescendants[i], spineDelta);
+
+        float headLift = -hug * 0.45f;
+        if (ikRig.Neck >= 0)
+            RotateSubtree(scratch, ikRig.Neck, ikRig.NeckDescendants, Quaternion.CreateFromAxisAngle(pitchAxis, headLift * 0.45f));
+        if (ikRig.Head >= 0)
+            RotateSubtree(scratch, ikRig.Head, ikRig.HeadDescendants, Quaternion.CreateFromAxisAngle(pitchAxis, headLift * 0.55f));
+    }
+
+    /// <summary>
+    /// Measures a crawling or lying pose's forward, backward and lateral extents in world units, clamped to body-height bounds so outstretched
+    /// extremities do not over-stretch the ground sample patch.
+    /// </summary>
+    static void MeasureProneFootprint(PoseScratch scratch, CharacterIkRig ikRig, float scale, out float frontSpan, out float backSpan,
+        out float sideSpan)
+    {
+        float minZ = 0, maxZ = 0, maxAbsX = 0;
+        var pos = scratch.DerivedPosition;
+        for (int i = 0; i < pos.Length; i++)
+        {
+            var p = pos[i];
+            if (p.Z < minZ) minZ = p.Z;
+            if (p.Z > maxZ) maxZ = p.Z;
+            float ax = MathF.Abs(p.X);
+            if (ax > maxAbsX) maxAbsX = ax;
+        }
+
+        float minLong = MathF.Max(ikRig.BindHeight * 0.20f, 2.5f);
+        float maxLong = MathF.Max(ikRig.BindHeight * 0.45f, 4.0f);
+        float minSide = MathF.Max(ikRig.BindHeight * 0.14f, 2.0f);
+        float maxSide = MathF.Max(ikRig.BindHeight * 0.28f, 3.0f);
+
+        frontSpan = Math.Clamp(maxZ, minLong, maxLong) * scale;
+        backSpan = Math.Clamp(-minZ, minLong, maxLong) * scale;
+        sideSpan = Math.Clamp(maxAbsX, minSide, maxSide) * scale;
     }
 
     #endregion
@@ -458,12 +686,13 @@ internal static class CharacterIk
     /// </summary>
     static void SolveBiped(
         PoseScratch scratch, SkeletonRig rig, CharacterIkRig ikRig, in Matrix4x4 world, in Matrix4x4 invWorld, Vector3 rootWorld, float scale,
-        float modelGroundY, float weight, float detailWeight, float dt, bool snapNow, IkGround ground, State state)
+        float modelGroundY, float weight, float detailWeight, float dt, bool snapNow, BonePose? ragdoll, IkGround ground, bool roomFloor,
+        State state)
     {
         int legCount = ikRig.Legs.Length;
         bool needDetail = detailWeight > 1e-3f;
         Span<LegProbe> probes = stackalloc LegProbe[legCount];
-        ProbeLegs(scratch, ikRig, world, rootWorld, scale, modelGroundY, dt, snapNow, needDetail, ground, state, probes);
+        ProbeLegs(scratch, ikRig, world, rootWorld, scale, modelGroundY, dt, snapNow, needDetail, ragdoll, ground, roomFloor, state, probes);
 
         float avgLegLen = 0;
         int activeCount = 0;
@@ -516,7 +745,8 @@ internal static class CharacterIk
         {
             ref readonly var probe = ref probes[k];
             if (!probe.Active || !probe.Hit) continue;
-            SolveOneLeg(scratch, ikRig.Legs[k], probe, animFootRots[k], world, invWorld, upModel, upModel, pinHorizontal: true, weight, detailWeight);
+            SolveOneLeg(scratch, ikRig.Legs[k], probe, animFootRots[k], world, invWorld, scale, upModel, upModel, pinHorizontal: true, weight,
+                detailWeight);
         }
     }
 
@@ -546,8 +776,7 @@ internal static class CharacterIk
             {
                 if (!p.Active || !p.Hit) continue;
                 p.GroundShift -= sharedStandGap;
-                p.FootDeltaY -= sharedStandGap * p.StrideWeight;
-                p.TargetFootWorldY = p.AnimFootWorld.Y + p.FootDeltaY;
+                p.GroundTargetY -= sharedStandGap;
             }
         }
 
@@ -557,10 +786,11 @@ internal static class CharacterIk
         foreach (ref var p in probes)
         {
             if (!p.Active || !p.Hit) continue;
-            float own = p.FootDeltaY - state.SharedGroundY;
+            float fullDelta = p.GroundTargetY - p.AnimFootWorld.Y;
+            float own = fullDelta - state.SharedGroundY;
             p.OwnDeltaY = own * SmoothStep(FootSlack * legLength, FootSlackEnd * legLength, MathF.Abs(own));
-            p.FootDeltaY = state.SharedGroundY + p.OwnDeltaY;
-            p.TargetFootWorldY = p.AnimFootWorld.Y + p.FootDeltaY;
+            p.GroundTargetY = p.AnimFootWorld.Y + state.SharedGroundY + p.OwnDeltaY;
+            p.TargetFootWorldY = p.AnimFootWorld.Y + state.SharedGroundY + StrideBlend(p.OwnDeltaY, p);
         }
         return state.SharedGroundY;
     }
@@ -799,11 +1029,11 @@ internal static class CharacterIk
     /// </summary>
     static void SolveMultiLeg(
         PoseScratch scratch, CharacterIkRig ikRig, in Matrix4x4 world, in Matrix4x4 invWorld, Vector3 rootWorld, float scale, float modelGroundY,
-        float weight, float detailWeight, float dt, bool snapNow, IkGround ground, State state)
+        float weight, float detailWeight, float dt, bool snapNow, BonePose? ragdoll, IkGround ground, bool roomFloor, State state)
     {
         int legCount = ikRig.Legs.Length;
         Span<LegProbe> probes = stackalloc LegProbe[legCount];
-        ProbeLegs(scratch, ikRig, world, rootWorld, scale, modelGroundY, dt, snapNow, needNormal: true, ground, state, probes);
+        ProbeLegs(scratch, ikRig, world, rootWorld, scale, modelGroundY, dt, snapNow, needNormal: true, ragdoll, ground, roomFloor, state, probes);
 
         Span<Vector3> footGroundPts = stackalloc Vector3[legCount];
         Span<float> animReaches = stackalloc float[legCount];
@@ -875,8 +1105,10 @@ internal static class CharacterIk
 
             var leg = ikRig.Legs[k];
             var hip = scratch.DerivedPosition[leg.Chain[0]] + new Vector3(0, baseDeltaY, 0);
-            var anchorWorld = pinHorizontal ? p.AnimFootWorld : Vector3.Transform(scratch.DerivedPosition[leg.Foot], world);
-            var targetModel = Vector3.Transform(new Vector3(anchorWorld.X, p.TargetFootWorldY, anchorWorld.Z), invWorld);
+            var curFootWorld = Vector3.Transform(scratch.DerivedPosition[leg.Foot] + new Vector3(0, baseDeltaY, 0), world);
+            var anchorWorld = pinHorizontal ? p.AnimFootWorld : curFootWorld;
+            float targetY = curFootWorld.Y + StrideBlend(p.GroundTargetY - curFootWorld.Y, p);
+            var targetModel = Vector3.Transform(new Vector3(anchorWorld.X, targetY, anchorWorld.Z), invWorld);
 
             float dx = targetModel.X - hip.X;
             float dz = targetModel.Z - hip.Z;
@@ -899,7 +1131,7 @@ internal static class CharacterIk
             ref readonly var p = ref probes[k];
             if (!p.Active || !p.Hit) continue;
             var tiltedFootRot = scratch.DerivedRotation[ikRig.Legs[k].Foot];
-            SolveOneLeg(scratch, ikRig.Legs[k], p, tiltedFootRot, world, invWorld, bodyUpModel, upModel, pinHorizontal, weight, detailWeight);
+            SolveOneLeg(scratch, ikRig.Legs[k], p, tiltedFootRot, world, invWorld, scale, bodyUpModel, upModel, pinHorizontal, weight, detailWeight);
         }
     }
 
@@ -913,7 +1145,7 @@ internal static class CharacterIk
     /// </summary>
     static void ProbeLegs(
         PoseScratch scratch, CharacterIkRig ikRig, in Matrix4x4 world, Vector3 rootWorld, float scale, float modelGroundY, float dt, bool snapNow,
-        bool needNormal, IkGround ground, State state, Span<LegProbe> probes)
+        bool needNormal, BonePose? ragdoll, IkGround ground, bool roomFloor, State state, Span<LegProbe> probes)
     {
         for (int k = 0; k < ikRig.Legs.Length; k++)
         {
@@ -921,8 +1153,8 @@ internal static class CharacterIk
             ref var probe = ref probes[k];
             probe = default;
 
-            // Detect amputated/collapsed limbs directly from live posed segment lengths and foot scale.
-            if (!MeasureActiveLeg(scratch, leg, out float legLen))
+            // Skip amputated/collapsed limbs and any leg driven by a partial-limb ragdoll.
+            if (IsLegRagdolled(leg, ragdoll) || !MeasureActiveLeg(scratch, leg, out float legLen))
             {
                 state.LegValid[k] = false;
                 continue;
@@ -948,20 +1180,26 @@ internal static class CharacterIk
             float bindSoleWorldY = rootWorld.Y + (bindSoleY - modelGroundY) * scale;
             float animLift = footModel.Y - bindFootY;
 
-            // Height-above-ground weights: planted feet lock fully, swinging strides arc smoothly over slopes, high kicks stay untouched.
+            // Height-above-ground weights: planted feet support the pelvis smoothly, upward strides clear uphill slopes, downward shifts release
+            // gently from lift-off so airborne running legs are not pulled straight in mid-air.
             probe.PlantWeight = 1f - SmoothStep(0.08f * legLen, 0.36f * legLen, animLift);
-            probe.StrideWeight = 1f - SmoothStep(0.30f * legLen, 0.56f * legLen, animLift);
+            float upStrideWeight = 1f - SmoothStep(0.25f * legLen, 0.50f * legLen, animLift);
+            float downStrideWeight = 1f - SmoothStep(0.02f * legLen, 0.32f * legLen, animLift);
 
-            float maxUp = MathF.Max(0.55f * legLen * scale, 2.5f);
-            float maxDown = MathF.Max(0.65f * legLen * scale, 3.0f);
-            if (!ground.Sample(probeWorld.X, probeWorld.Z, rootWorld.Y, maxUp, maxDown, needNormal, out float groundY, out var groundNormal))
+            float maxUp = MathF.Max(0.85f * legLen * scale, 3.5f);
+            float maxDown = MathF.Max(0.95f * legLen * scale, 4.0f);
+            bool found = ground.Sample(
+                probeWorld.X, probeWorld.Z, rootWorld.Y, maxUp, maxDown, needNormal, roomFloor, out float groundY, out var groundNormal);
+            if (!EaseGround(state, k, found, snapNow, dt)) continue;
+
+            if (!found)
             {
-                state.LegValid[k] = false;
-                continue;
+                groundY = bindSoleWorldY + state.LegDeltaY[k];
+                groundNormal = state.LegNormals[k];
             }
 
             groundNormal = needNormal ? ClampNormal(groundNormal, MaxFootTilt) : Vector3.UnitY;
-            float rawDelta = groundY - bindSoleWorldY;
+            float rawDelta = Math.Clamp(groundY - bindSoleWorldY, -0.65f * legLen * scale, 0.55f * legLen * scale);
 
             // Zero-lag upward tracking (never clip into uphill slopes/stairs) + fast downward release on step-offs.
             if (snapNow || !state.LegValid[k])
@@ -983,20 +1221,22 @@ internal static class CharacterIk
             float smoothGroundY = bindSoleWorldY + state.LegDeltaY[k];
             var smoothNormal = state.LegNormals[k];
 
-            // Shift the animated foot so its actual rendered sole (barefoot, boots, sandals or prosthetics) meets smoothGroundY plus geometric
-            // sole-tilt lift on slopes.
+            // Full ground-adapted foot height (actual rendered sole meeting smoothGroundY plus geometric sole-tilt lift while near ground);
+            // SolveOneLeg blends smoothly between the post-body-transform foot and this target by StrideWeight so airborne limbs never fight body tilt.
             float effAnkle = hasSole ? soleBelowFoot : MathF.Min(soleBelowFoot, MathF.Max(footModel.Y - modelGroundY, 0));
             float invCos = 1f / MathF.Max(smoothNormal.Y, 0.72f);
             float soleClearance = effAnkle * scale * invCos;
             float tiltLift = effAnkle * scale * (invCos - 1f);
             float groundShift = state.LegDeltaY[k];
-            float targetY = footWorld.Y + (groundShift + tiltLift) * probe.StrideWeight;
-
-            // Terrain penetration guard: a low swinging foot never clips through an uphill slope or stair riser.
-            float plantedFloor = smoothGroundY + soleClearance;
-            if (animLift < 0.45f * legLen && targetY < plantedFloor) targetY = plantedFloor;
+            float tiltContact = 1f - SmoothStep(FootAlignStart * legLen, FootAlignEnd * legLen, animLift);
+            float groundTargetY = footWorld.Y + groundShift + tiltLift * tiltContact;
+            float floorGuard = 1f - SmoothStep(0.35f * legLen, 0.55f * legLen, animLift);
 
             probe.Hit = true;
+            probe.Share = state.LegShare[k];
+            probe.UpStrideWeight = upStrideWeight;
+            probe.DownStrideWeight = downStrideWeight;
+            probe.FloorGuard = floorGuard;
             probe.GroundY = smoothGroundY;
             probe.GroundNormal = smoothNormal;
             probe.SoleClearance = soleClearance;
@@ -1004,10 +1244,36 @@ internal static class CharacterIk
             probe.StandGapWorld = ikRig.IsBiped && hasSole
                 ? Math.Clamp(animLift, 0f, 0.04f * legLen) * (1f - SmoothStep(0.03f * legLen, 0.07f * legLen, animLift)) * scale
                 : 0f;
-            probe.TargetFootWorldY = targetY;
-            probe.FootDeltaY = targetY - footWorld.Y;
+            probe.GroundTargetY = groundTargetY;
+            probe.TargetFootWorldY = footWorld.Y + StrideBlend(groundTargetY - footWorld.Y, probe);
         }
     }
+
+    /// <summary>
+    /// Moves leg <paramref name="k"/>'s share of its ground toward all of it while the ground is <paramref name="found"/> and toward none while it is
+    /// not, the last ground kept meanwhile; false when the leg has no ground to follow.
+    /// </summary>
+    static bool EaseGround(State state, int k, bool found, bool snapNow, float dt)
+    {
+        ref float share = ref state.LegShare[k];
+        if (snapNow)
+            share = found ? 1f : 0f;
+        else
+        {
+            if (!state.LegValid[k]) share = 0f;
+            share = Math.Clamp(share + (found ? dt : -dt) * GroundEaseRate, 0f, 1f);
+        }
+
+        if (found || share > 0f) return true;
+
+        state.LegValid[k] = false;
+        return false;
+    }
+
+    /// <summary>
+    /// Scales a vertical foot-target delta by the upward or downward stride weight according to its sign (continuous across zero).
+    /// </summary>
+    static float StrideBlend(float deltaY, in LegProbe probe) => deltaY * (deltaY >= 0 ? probe.UpStrideWeight : probe.DownStrideWeight);
 
     /// <summary>
     /// Verifies that a leg is not amputated/collapsed and returns its live posed total segment length in model space.
@@ -1027,15 +1293,25 @@ internal static class CharacterIk
     }
 
     /// <summary>
-    /// Solves one leg's chain (2-bone analytic or 3-bone pole-constrained FABRIK) and aligns its foot/ankle orientation to the terrain slope.
+    /// Solves one leg's chain (2 bones analytically, 3 by folding the animated pose) and aligns its foot/ankle orientation to the terrain slope while its sole is near
+    /// the ground.
     /// </summary>
     static void SolveOneLeg(
-        PoseScratch scratch, IkLeg leg, in LegProbe probe, Quaternion baseFootRot, in Matrix4x4 world, in Matrix4x4 invWorld,
+        PoseScratch scratch, IkLeg leg, in LegProbe probe, Quaternion baseFootRot, in Matrix4x4 world, in Matrix4x4 invWorld, float scale,
         Vector3 refUpModel, Vector3 worldUpModel, bool pinHorizontal, float weight, float detailWeight)
     {
+        weight *= probe.Share;
         var curFootModel = scratch.DerivedPosition[leg.Foot];
-        var anchorWorld = pinHorizontal ? probe.AnimFootWorld : Vector3.Transform(curFootModel, world);
-        var targetWorld = new Vector3(anchorWorld.X, probe.TargetFootWorldY, anchorWorld.Z);
+        var curFootWorld = Vector3.Transform(curFootModel, world);
+        var anchorWorld = pinHorizontal ? probe.AnimFootWorld : curFootWorld;
+        float targetY = curFootWorld.Y + StrideBlend(probe.GroundTargetY - curFootWorld.Y, probe);
+
+        // Smooth terrain penetration guard: a low swinging foot never clips through an uphill slope or stair riser, fading out smoothly for high
+        // kicks/rearing animations and respecting FootSlack on gentle floors.
+        float plantedFloor = MathF.Min(probe.GroundY + probe.SoleClearance, probe.GroundTargetY);
+        if (probe.FloorGuard > 1e-3f && targetY < plantedFloor) targetY += (plantedFloor - targetY) * probe.FloorGuard;
+
+        var targetWorld = new Vector3(anchorWorld.X, targetY, anchorWorld.Z);
         var targetModel = Vector3.Transform(targetWorld, invWorld);
         var blendedTarget = Vector3.Lerp(curFootModel, targetModel, weight);
 
@@ -1045,8 +1321,13 @@ internal static class CharacterIk
             else SolveMultiBone(scratch, leg, blendedTarget);
         }
 
-        // Align foot orientation to terrain slope while preserving the animation's yaw, roll, heel-strike and toe-off.
-        float rotWeight = probe.PlantWeight * weight * detailWeight;
+        // Align foot orientation to terrain slope only while the solved sole is actually touching (or just leaving/meeting) the ground, so feet
+        // swinging in mid-air or dangling over a downhill side slope keep their natural animated orientation.
+        var solvedFootWorld = Vector3.Transform(scratch.DerivedPosition[leg.Foot], world);
+        float groundGap = (solvedFootWorld.Y - probe.SoleClearance) - probe.GroundY;
+        float legWorldLen = MathF.Max(probe.LegLength * scale, 1e-3f);
+        float contactWeight = 1f - SmoothStep(FootAlignStart * legWorldLen, FootAlignEnd * legWorldLen, groundGap);
+        float rotWeight = contactWeight * probe.PlantWeight * weight * detailWeight;
         if (rotWeight <= 1e-3f) return;
 
         var normalModel = NormalizeOr(Vector3.TransformNormal(probe.GroundNormal, invWorld), worldUpModel);
@@ -1110,95 +1391,153 @@ internal static class CharacterIk
     }
 
     /// <summary>
-    /// Pole-plane-constrained FABRIK solver for 3-segment (4-bone) digitigrade animal, mech and spider legs: breaks straight-leg singularities by
-    /// seeding intermediate joints along their anatomical bend direction before iterating, so columnar legs (Cleanser Units, Leviathans, Beak Things)
-    /// compress and extend smoothly to exact ground targets.
+    /// The widest angle the fold may open between two segments of a leg, radians: short of folding one back onto the other.
+    /// </summary>
+    const float MaxFold = 2.88f;
+
+    /// <summary>
+    /// Solves a leg of 3 segments (animals, machines, spiders) by folding or unfolding the animated pose as a whole: every segment's angle from the
+    /// hip-to-foot line is scaled by one factor, the one that gives the leg the asked length, then the leg swings onto the target. The length falls
+    /// steadily as the factor grows, so there is one answer and it moves with the target. An iterative solve (FABRIK) has several and hopped between
+    /// them: a Beak Thing's knee turned over in one frame on a slope.
     /// </summary>
     static void SolveMultiBone(PoseScratch scratch, IkLeg leg, Vector3 target)
     {
-        int count = leg.Chain.Length;
-        Span<Vector3> pts = stackalloc Vector3[count];
-        Span<float> lens = stackalloc float[count - 1];
-        float totalLen = 0;
+        int segments = leg.Chain.Length - 1;
+        Span<Vector3> dirs = stackalloc Vector3[segments];
+        Span<float> lens = stackalloc float[segments];
+        if (!ReadSegments(scratch, leg, dirs, lens, out float totalLen)) return;
 
-        for (int i = 0; i < count; i++) pts[i] = scratch.DerivedPosition[leg.Chain[i]];
-        for (int i = 0; i < count - 1; i++)
+        var origin = scratch.DerivedPosition[leg.Chain[0]];
+        var toFoot = scratch.DerivedPosition[leg.Foot] - origin;
+        var toTarget = target - origin;
+        float curDist = toFoot.Length(), rawDist = toTarget.Length();
+        if (rawDist < 1e-4f || curDist < 1e-4f) return;
+
+        float dist = MathF.Max(SoftClampReach(rawDist, totalLen, 0.975f, 0.996f, curDist), 0.08f * totalLen);
+        var along = toFoot / curDist;
+
+        Span<Vector3> turns = stackalloc Vector3[segments];
+        for (int i = 0; i < segments; i++) turns[i] = TurnFrom(along, dirs[i]);
+        SeedStraightLeg(turns, leg, scratch.DerivedRotation[leg.Chain[0]], along, curDist, dist, totalLen);
+
+        FoldToLength(turns, lens, along, dist, dirs);
+        SwingOnto(dirs, lens, toTarget / rawDist);
+
+        for (int i = 0; i < segments; i++)
         {
-            lens[i] = Vector3.Distance(pts[i], pts[i + 1]);
-            if (lens[i] < 1e-4f) return;
+            int bone = leg.Chain[i];
+            var current = scratch.DerivedPosition[leg.Chain[i + 1]] - scratch.DerivedPosition[bone];
+            RotateSubtree(scratch, bone, leg.Descendants[i], FromTo(Vector3.Normalize(current), dirs[i]));
+        }
+    }
+
+    /// <summary>
+    /// The unit directions and lengths of a leg's segments as posed; false when one has no length.
+    /// </summary>
+    static bool ReadSegments(PoseScratch scratch, IkLeg leg, Span<Vector3> dirs, Span<float> lens, out float totalLen)
+    {
+        totalLen = 0;
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            var segment = scratch.DerivedPosition[leg.Chain[i + 1]] - scratch.DerivedPosition[leg.Chain[i]];
+            lens[i] = segment.Length();
+            if (lens[i] < 1e-4f) return false;
+
+            dirs[i] = segment / lens[i];
             totalLen += lens[i];
         }
+        return true;
+    }
 
-        var origin = pts[0];
-        var toTarget = target - origin;
-        float rawDist = toTarget.Length();
-        if (rawDist < 1e-4f) return;
+    /// <summary>
+    /// The turn from unit vector <paramref name="axis"/> to unit vector <paramref name="dir"/>: perpendicular to the axis, on the side it leans to, as
+    /// long as the angle.
+    /// </summary>
+    static Vector3 TurnFrom(Vector3 axis, Vector3 dir)
+    {
+        float cos = Vector3.Dot(axis, dir);
+        var side = dir - axis * cos;
+        float sin = side.Length();
+        return sin < 1e-6f ? Vector3.Zero : side * (MathF.Atan2(sin, cos) / sin);
+    }
 
-        float dist = SoftClampReach(rawDist, totalLen, 0.975f, 0.996f, Vector3.Distance(origin, pts[count - 1]));
-        dist = MathF.Max(dist, 0.08f * totalLen);
-        var clampedTarget = origin + toTarget * (dist / rawDist);
+    /// <summary>
+    /// The unit vector a <paramref name="turn"/> (<see cref="TurnFrom"/>) away from <paramref name="axis"/>.
+    /// </summary>
+    static Vector3 Turned(Vector3 axis, Vector3 turn)
+    {
+        float angle = turn.Length();
+        return angle < 1e-6f ? axis : axis * MathF.Cos(angle) + turn * (MathF.Sin(angle) / angle);
+    }
 
-        // Preserve the limb's animated bend plane so multi-joint animal/spider legs never flip sideways.
-        var uAT = toTarget / rawDist;
-        var bendDir = ResolveBendDirection(pts[0], pts[1], pts[count - 1], uAT, scratch.DerivedRotation[leg.Chain[0]], leg.LocalPoleHint);
-        var planeNormal = NormalizeOr(Vector3.Cross(uAT, bendDir), Vector3.UnitX);
+    /// <summary>
+    /// Gives a straight, columnar leg (Leviathans, Cleanser Units) a bend to fold by when it has to shorten, along the bind pose's joints: more the
+    /// straighter it is and the more it shortens. A bent leg keeps its own.
+    /// </summary>
+    static void SeedStraightLeg(Span<Vector3> turns, IkLeg leg, Quaternion upperRot, Vector3 along, float curDist, float dist, float totalLen)
+    {
+        float straight = SmoothStep(0.95f, 0.995f, curDist / totalLen);
+        float compress = MathF.Max(curDist - dist, 0f) / totalLen;
+        float seed = straight * MathF.Min(0.03f, 0.10f * MathF.Sqrt(compress));
+        if (seed <= 1e-5f) return;
 
-        // Break straight/columnar leg singularities when compressing: seed intermediate joints slightly out of line in their existing bend sense
-        // (falls back to +bendDir for joint 1 and -bendDir for joint 2 on a 3-segment Z-leg) so FABRIK converges cleanly instead of stalling.
-        float curDist = Vector3.Distance(origin, pts[count - 1]);
-        if (dist < curDist - 1e-3f)
+        var first = ProjectPerp(Vector3.Transform(leg.LocalPoleHint, upperRot), along);
+        var second = ProjectPerp(Vector3.Transform(leg.LocalPoleHint2, upperRot), along);
+        float perSegment = seed * turns.Length;
+        turns[0] += first * perSegment;
+        turns[1] += (second - first) * perSegment;
+        turns[2] -= second * perSegment;
+    }
+
+    /// <summary>
+    /// Scales the segments' <paramref name="turns"/> from <paramref name="along"/> by the one factor that makes the leg <paramref name="dist"/> long
+    /// (as near as <see cref="MaxFold"/> allows) and writes their directions into <paramref name="dirs"/>.
+    /// </summary>
+    static void FoldToLength(ReadOnlySpan<Vector3> turns, ReadOnlySpan<float> lens, Vector3 along, float dist, Span<Vector3> dirs)
+    {
+        float widest = 1e-4f;
+        for (int i = 0; i < turns.Length; i++)
         {
-            float minOff = 0.08f * totalLen;
-            for (int i = 1; i < count - 1; i++)
-            {
-                var rel = pts[i] - origin;
-                var perp = rel - uAT * Vector3.Dot(rel, uAT);
-                float perpLen = perp.Length();
-                if (perpLen < minOff)
-                {
-                    var dir = perpLen > 0.01f * totalLen ? perp / perpLen : (i == 1 ? bendDir : -bendDir);
-                    pts[i] += dir * (minOff - perpLen);
-                }
-            }
+            for (int j = 0; j < i; j++) widest = MathF.Max(widest, Vector3.Distance(turns[i], turns[j]));
         }
 
-        for (int iter = 0; iter < 12; iter++)
+        float low = 0, high = MathF.Max(MaxFold / widest, 1f);
+        for (int step = 0; step < 24; step++)
         {
-            // Backward pass from target to hip.
-            pts[count - 1] = clampedTarget;
-            for (int i = count - 2; i >= 0; i--)
-            {
-                var dir = NormalizeOr(pts[i] - pts[i + 1], -uAT);
-                pts[i] = pts[i + 1] + dir * lens[i];
-            }
+            float middle = 0.5f * (low + high);
+            var end = Vector3.Zero;
+            for (int i = 0; i < turns.Length; i++) end += Turned(along, turns[i] * middle) * lens[i];
 
-            // Forward pass from hip back to target, keeping intermediate joints on the anatomical bend plane.
-            pts[0] = origin;
-            for (int i = 1; i < count; i++)
-            {
-                var d = pts[i] - pts[i - 1];
-                if (i < count - 1)
-                {
-                    float offPlane = Vector3.Dot(d, planeNormal);
-                    d -= planeNormal * (offPlane * 0.65f);
-                }
-                pts[i] = pts[i - 1] + NormalizeOr(d, uAT) * lens[i - 1];
-            }
-
-            if (Vector3.DistanceSquared(pts[count - 1], clampedTarget) < 1e-4f) break;
+            if (end.LengthSquared() > dist * dist)
+                low = middle;
+            else
+                high = middle;
         }
 
-        // Convert solved joint positions to sequential minimal-twist bone rotations.
-        for (int i = 0; i < count - 1; i++)
-        {
-            int bone = leg.Chain[i], next = leg.Chain[i + 1];
-            var curDir = scratch.DerivedPosition[next] - scratch.DerivedPosition[bone];
-            var newDir = pts[i + 1] - scratch.DerivedPosition[bone];
-            if (curDir.LengthSquared() < 1e-8f || newDir.LengthSquared() < 1e-8f) continue;
+        for (int i = 0; i < turns.Length; i++) dirs[i] = Turned(along, turns[i] * low);
+    }
 
-            var q = FromTo(Vector3.Normalize(curDir), Vector3.Normalize(newDir));
-            RotateSubtree(scratch, bone, leg.Descendants[i], q);
-        }
+    /// <summary>
+    /// Turns the leg made of <paramref name="dirs"/> as a whole, the shortest way, so its foot lies along <paramref name="toTarget"/>.
+    /// </summary>
+    static void SwingOnto(Span<Vector3> dirs, ReadOnlySpan<float> lens, Vector3 toTarget)
+    {
+        var end = Vector3.Zero;
+        for (int i = 0; i < dirs.Length; i++) end += dirs[i] * lens[i];
+
+        var swing = FromTo(NormalizeOr(end, toTarget), toTarget);
+        for (int i = 0; i < dirs.Length; i++) dirs[i] = Vector3.Normalize(Vector3.Transform(dirs[i], swing));
+    }
+
+    /// <summary>
+    /// Unit vector perpendicular to unit vector <paramref name="axis"/> in the direction of <paramref name="v"/> (falling back to any orthogonal
+    /// direction if collinear).
+    /// </summary>
+    static Vector3 ProjectPerp(Vector3 v, Vector3 axis)
+    {
+        var perp = v - axis * Vector3.Dot(v, axis);
+        return perp.LengthSquared() > 1e-6f ? Vector3.Normalize(perp) : OrthogonalTo(axis);
     }
 
     /// <summary>
@@ -1288,11 +1627,19 @@ internal static class CharacterIk
     /// Fits a height plane <c>y = a*x + b*z + c</c> through 3+ world ground points by 2x2 least squares and returns its upward unit normal (falling
     /// back to <paramref name="fallbackNormal"/> if points are collinear).
     /// </summary>
-    static Vector3 FitGroundPlane(ReadOnlySpan<Vector3> pts, Vector3 fallbackNormal)
+    static Vector3 FitGroundPlane(ReadOnlySpan<Vector3> pts, Vector3 fallbackNormal) =>
+        FitGroundPlaneAt(pts, fallbackNormal, 0, 0, out _);
+
+    /// <summary>
+    /// Fits a height plane <c>y = a*x + b*z + c</c> through 3+ world ground points by 2x2 least squares, returning its upward unit normal and the
+    /// plane's height at (<paramref name="atX"/>, <paramref name="atZ"/>).
+    /// </summary>
+    static Vector3 FitGroundPlaneAt(ReadOnlySpan<Vector3> pts, Vector3 fallbackNormal, float atX, float atZ, out float heightAt)
     {
         var mean = Vector3.Zero;
         for (int i = 0; i < pts.Length; i++) mean += pts[i];
         mean /= pts.Length;
+        heightAt = mean.Y;
 
         float sXX = 0, sXZ = 0, sZZ = 0, sXY = 0, sZY = 0;
         for (int i = 0; i < pts.Length; i++)
@@ -1310,6 +1657,7 @@ internal static class CharacterIk
 
         float a = (sZZ * sXY - sXZ * sZY) / det;
         float b = (sXX * sZY - sXZ * sXY) / det;
+        heightAt = mean.Y + a * (atX - mean.X) + b * (atZ - mean.Z);
         return NormalizeOr(new Vector3(-a, 1f, -b), Vector3.UnitY);
     }
 

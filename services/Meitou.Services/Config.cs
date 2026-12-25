@@ -15,8 +15,7 @@ sealed record Config(
     string? GithubAppKey,
     string FeedbackDir,
     Uri PublicUrl)
-{
-    /// <summary>
+{    /// <summary>
     /// Reads the settings from the environment and configuration (empty values count as unset); throws when the database connection or REPORTS_SALT
     /// is missing.
     /// </summary>

@@ -26,4 +26,4 @@ for option in "$@"; do
         --load|--connect|--new-game) start=() ;;
     esac
 done
-"$MEITOU_BIN/MeitouClient" "${args[@]}" "${start[@]}" --mods-cfg "$work/mods.cfg" --control-dir "$work/control" "$@"
+"$MEITOU_BIN/MeitouClient" "${args[@]}" "${start[@]}" --mods-cfg "$work/mods.cfg" --control-port "${MEITOU_CONTROL_PORT:-0}" "$@"

@@ -61,6 +61,11 @@ public sealed class ReplicationHub : IDisposable
     readonly HubChat _chat;
 
     /// <summary>
+    /// Custom chat channels and Global chat opt-out.
+    /// </summary>
+    readonly HubChatChannels _chatChannels;
+
+    /// <summary>
     /// The proximity voice relay.
     /// </summary>
     readonly HubVoice _voice;
@@ -84,6 +89,12 @@ public sealed class ReplicationHub : IDisposable
     readonly HubSender _sender;
 
     /// <summary>
+    /// The threads a send is encoded and fanned out on. Not the thread pool: its threads share the E-cores with the navmesh builds, the path
+    /// searches and the gate labelling, where the encode took over twice as long and every tenth send was skipped.
+    /// </summary>
+    readonly ThreadScheduler _sendThreads;
+
+    /// <summary>
     /// The world the clients are seated in.
     /// </summary>
     World? _world;
@@ -102,15 +113,22 @@ public sealed class ReplicationHub : IDisposable
         _listener = listener;
         _settings = settings ?? new HubSettings();
         Stats = new HubStats();
-        var allowlist = new HubAllowlist(_settings.AllowlistFile);
+        Allowlist = new HubAllowlist(_settings.AllowlistFile);
         _moderation = new HubModeration(_settings, _replies);
-        _host = new HubHost(_settings, _replies, allowlist, _moderation);
+        var rules = new HubRules(_settings.RulesFile, _replies, _moderation);
+        _host = new HubHost(_settings, _replies, Allowlist, _moderation);
         var admins = new HubAdmins(_settings, _replies);
         _chat = new HubChat(_settings, _moderation);
+        _chatChannels = new HubChatChannels(_settings, _moderation);
+        _chat.Channels = _chatChannels;
+        admins.ChatChannels = _chatChannels;
         _voice = new HubVoice(_settings, _moderation, _chat);
-        _inbound = new HubInbound(_settings, Stats, new CommandWire(mods), _replies, _host, admins, allowlist, _moderation, _chat, _voice);
-        _joiner = new SeatJoiner(_settings, _replies, _moderation);
-        _sender = new HubSender(Stats, new FanOut(_settings, Stats), _settings);
+        _inbound = new HubInbound(_settings, Stats, new CommandWire(mods), _replies, _host, admins, Allowlist, _moderation, rules, _chat,
+            _chatChannels, _voice);
+        _joiner = new SeatJoiner(_settings, _replies, _moderation, rules, _chatChannels);
+        int threads = Math.Max(1, Math.Max(_settings.EncodeThreads, _settings.FanOutThreads));
+        _sendThreads = new ThreadScheduler("meitou-send", threads, Platform.LinuxAffinity.PinCurrentToSend);
+        _sender = new HubSender(Stats, new FanOut(_settings, Stats, _sendThreads), _sendThreads, _settings);
     }
 
     /// <summary>
@@ -152,13 +170,15 @@ public sealed class ReplicationHub : IDisposable
     /// </summary>
     public void Dispose()
     {
-        _sender.Settle();
+        _sender.Dispose();
+        _sendThreads.Dispose();
         _listener.Dispose();
         foreach (var client in _clients) client.Connection.Dispose();
 
         _clients.Clear();
         _replies.Dispose();
         _chat.Dispose();
+        _chatChannels.Dispose();
         _voice.Dispose();
     }
 
@@ -184,7 +204,9 @@ public sealed class ReplicationHub : IDisposable
         _host.AnswerEndedSaves();
         int sendRate = Math.Max(1, server.SendRate);
         _joiner.Step(world, _clients, _sender.Epoch, sendRate);
+        _host.SendWorldSettings(_clients);
         _inbound.Refresh(world, _clients);
+        _voice.Refresh(world, _clients);
         _inbound.Cull(world, _clients);
         foreach (string line in world.TakeAnnouncements()) _chat.AnnounceWorld(_clients, line);
         Stats.Pump.Add(HubStats.MsSince(start));
@@ -202,6 +224,7 @@ public sealed class ReplicationHub : IDisposable
         _sender.Settle();
         _joiner.NewWorld();
         HubInbound.Reseat(_clients);
+        HubVoice.DropRoutes(_clients);
         _world = world;
     }
 
@@ -231,6 +254,18 @@ public sealed class ReplicationHub : IDisposable
     }
 
     /// <summary>
+    /// The server's allowlist, for its operator (RCON's <c>allow</c>, <c>disallow</c> and <c>allowlist</c>).
+    /// </summary>
+    internal HubAllowlist Allowlist { get; }
+
+    /// <summary>
+    /// Gives a faction or recovers an ownership as the server's operator (<see cref="HubHost.Operate"/>), on the tick thread. Busy before the first
+    /// frame.
+    /// </summary>
+    internal HostResult Operate(HostRequestKind kind, string text) =>
+        _world is { } world ? HubHost.Operate(world, _clients, kind, text) : HostResult.Busy;
+
+    /// <summary>
     /// Announces <paramref name="text"/> to every player as the server's operator (the control channel's <c>server-say</c>, docs/replication.md "Chat"),
     /// on the tick thread. Busy before the first frame; bad text for none or more than a chat message holds.
     /// </summary>
@@ -246,6 +281,11 @@ public sealed class ReplicationHub : IDisposable
     /// listing), on the tick thread. False while no host is seated to read it.
     /// </summary>
     public bool TellHost(string text) => _chat.TellHost(_clients, text);
+
+    /// <summary>
+    /// Runs an operator RCON <c>channels</c> command against this hub's custom chat channels on the tick thread.
+    /// </summary>
+    public string ChatChannelsRcon(string args) => _chatChannels.ExecuteRcon(_clients, args);
 
     /// <summary>
     /// The players' list the host and the admins are shown (empty before the first frame).
@@ -309,6 +349,8 @@ public sealed class ReplicationHub : IDisposable
         new(client.Seat?.Id ?? -1, client.PlayerId, client.Connection.Remote, client.BytesPerSecond, client.Connection.QueuedBytes, client.Resyncs)
         {
             Stride = client.Pacer.Stride,
+            PingMs = client.PingMs,
+            Loss = UdpConnection.Of(client.Connection)?.PacketLoss ?? -1,
         };
 
     #endregion

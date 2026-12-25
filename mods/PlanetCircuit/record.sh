@@ -26,7 +26,7 @@ ffmpeg -nostdin -n -loglevel error -f rawvideo -pixel_format rgba -video_size "$
 encoder=$!
 trap 'kill "$encoder" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 "$MEITOU_BIN/MeitouClient" --headless --size "$size" --new-game Wanderer --mods-cfg "$work/mods.cfg" \
-    --no-audio --no-particles --time 12 "${weather[@]}" --no-foliage --radius 0.3 --control-dir "$work/control" --fps-limit 0 \
+    --no-audio --no-particles --time 12 "${weather[@]}" --no-foliage --radius 0.3 --control-port "${MEITOU_CONTROL_PORT:-0}" --fps-limit 0 \
     --texture-quality 1 --shadow-quality 0 --render-scale native \
     --faithful aa,displace,parallax,clouds,cloudfog,fog,impostors,shadows,particles,trails,gi,heathaze,shafts
 wait "$encoder"

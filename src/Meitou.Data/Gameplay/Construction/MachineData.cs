@@ -344,9 +344,46 @@ public sealed record MachineData
     public bool IsFuelGenerator => Function == GeneratorFunction && Inputs.Count > 0 && IsAutomatic;
 
     /// <summary>
+    /// A machine characters work by hand (87) that makes nothing: no farm and no <see cref="Output"/>, such as a mod's fire to sit at, bench, guard
+    /// post or treadmill (no base-game building is one, <b>Verified</b>, probe). The original asks for no product anywhere on the way
+    /// (<b>Verified</b>): not for the order (<see cref="OperatedOnClick"/>), nor in the states row 87 needs (73 <c>FUN_140598de0</c>, 63
+    /// <c>FUN_140296fb0</c>, false without an output), nor in <c>Task_OperateMachine</c>, whose update (<c>FUN_14035bc90</c>) plays the clip and
+    /// gives the XP whatever the work step makes, its start (<c>FUN_14035b430</c>) having set the hunger rate.
+    /// </summary>
+    public bool IsProductless { get; init; }
+
+    /// <summary>
+    /// A productless machine another faction's town lets a character work too (87): any of a production class, whose order (Building slot 131
+    /// <c>FUN_140546d90</c>) asks for neither owner nor inventory; a <c>UseableStuff</c> or light only without an inventory, since
+    /// <c>FUN_140299230</c> gives another faction's with one 26, its inventory (<b>Verified</b>, both and the classes' vtables).
+    /// </summary>
+    public bool IsProductlessInTown => IsProductless && (!HasInventory
+        || Function is MineFunction or RefineryFunction or GeneratorFunction or BatteryFunction or RainCollectorFunction);
+
+    /// <summary>
+    /// Whether the original's quick order on a complete building of this <c>function</c> is 87 or 152 (Building slot 131, <b>Verified</b>:
+    /// <c>FUN_140546d90</c> for the production classes, the last case of <c>FUN_140299230</c> for <c>UseableStuff</c>), leaving out the functions
+    /// with a use of their own here: research and crafting benches, seats and training dummies. The factory (<c>FUN_14057cc70</c>) makes a machine
+    /// of every function but 0 and 18.
+    /// </summary>
+    static bool OperatedOnClick(int function) => function is MineFunction or RefineryFunction or GeneratorFunction or BatteryFunction
+        or RainCollectorFunction or NaturalMineFunction or World.WorldLights.LightFunction or (>= 19 and <= 22) or (>= 28 and <= 30);
+
+    /// <summary>
     /// A building characters can operate (or, automatic, haul for).
     /// </summary>
-    public bool Operable => IsResearch || Farm is not null || IsProducer || IsCrafting || IsFuelGenerator;
+    public bool Operable => IsResearch || Farm is not null || IsProducer || IsCrafting || IsFuelGenerator || IsProductless;
+
+    /// <summary>
+    /// <see cref="Operable"/> where another faction's town owns the building: a productless one only by <see cref="IsProductlessInTown"/>.
+    /// </summary>
+    public bool OperableInTown => Operable && (!IsProductless || IsProductlessInTown);
+
+    /// <summary>
+    /// Whether the building has an inventory the Inventory or Loot row (26) opens: input sections, an output section, a storage grid or a crafting
+    /// bench's output (a wind generator, battery, light, turret or training dummy has none).
+    /// </summary>
+    public bool OpensInventory => Inputs.Count > 0 || Output is not null || HasInventory || IsCrafting;
 
     /// <summary>
     /// An automatic machine whose hauler fills its inputs and carries its output away (the 152 job and its 124 companion): a producer or a fuelled
@@ -397,6 +434,16 @@ public sealed record MachineData
         function?.GetReferences("special tool") is [var tool, ..] ? tool.TargetStringId : null;
 
     /// <summary>
+    /// The original's <c>numOperatorsMax</c> (<c>+0x3ac</c>, <b>Verified</b> <c>FUN_1402a3750</c>): the BUILDING record's <c>max operators</c>
+    /// unless below 0, else its functionality's (<paramref name="missing"/> when neither sets it).
+    /// </summary>
+    public static int RawMaxOperators(GameRecord building, GameRecord? function, int missing = -1)
+    {
+        int own = building.GetInt("max operators", -1);
+        return own >= 0 ? own : function?.GetInt("max operators", missing) ?? missing;
+    }
+
+    /// <summary>
     /// What <paramref name="building"/> does: its first <c>functionality</c>, recipe, farm, crew, rate and storage; null when it has no functionality
     /// and no inventory.
     /// </summary>
@@ -418,11 +465,9 @@ public sealed record MachineData
         }
         var inputs = new List<RecipeInput>();
         RecipeOutput? output = function is null ? null : ReadRecipe(db, function, farm, inputs);
-        int maxOperators = building.GetInt("max operators", -1);
-        // The exe's +0x3ac (Verified, FUN_1402a3750): the BUILDING's value unless below 0, then the functionality's.
-        int rawOperators = maxOperators >= 0 ? maxOperators : function?.GetInt("max operators", -1) ?? -1;
+        int rawOperators = RawMaxOperators(building, function);
         bool wind = fn == GeneratorFunction && inputs.Count == 0;
-        if (maxOperators <= 0) maxOperators = Math.Max(1, function?.GetInt("max operators", 1) ?? 1);
+        int maxOperators = rawOperators > 0 ? rawOperators : Math.Max(1, function?.GetInt("max operators", 1) ?? 1);
         // Every machine's rate is shared by its operators: / the raw max operators when above 1, so a machine whose BUILDING says 0 is never divided
         // (Verified, FUN_14029e460, FUN_14029e7b0, FUN_1402b9aa0; each operator then adds the divided rate).
         if (rawOperators > 1) rate /= rawOperators;
@@ -466,6 +511,10 @@ public sealed record MachineData
             Unattended = rawOperators == 0
                 || function is not null && building.GetInt("max operators", -1) < 0 && function.GetInt("max operators", -1) < 0,
             IsWind = wind,
+            // A wall or a wall gate is no machine whatever its functionality (the factory FUN_14057cc70 tests them first). A functionality without
+            // the max operators field reads 0, automatic (Verified, the map read FUN_14006cf30 adds a missing key as 0).
+            IsProductless = output is null && farm is null && OperatedOnClick(fn) && RawMaxOperators(building, function, missing: 0) != 0
+                && !building.GetBool("links together") && !building.GetBool("is wall gate"),
             OutputRate = building.GetFloat("output rate", 1),
             OutputValue = building.GetFloat("output rate", 1) * (function?.GetFloat("production mult", 1) ?? 1)
                 / (rawOperators > 1 ? rawOperators : 1),

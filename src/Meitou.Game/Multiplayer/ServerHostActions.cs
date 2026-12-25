@@ -21,9 +21,7 @@ sealed class ServerHostActions(GameHost host) : IHubHostActions
     public HostResult Save(string name, Action<HostResult> done)
     {
         if (!host.Saves.SavesAvailable(out _) || Occupied) return HostResult.Busy;
-
-        string folder = QuickSave.Folder();
-        if (name.Length > 0 && !TryFolder(name, out folder)) return HostResult.BadText;
+        if (!TrySaveFolder(name, out string folder)) return HostResult.BadText;
 
         host.Saves.HostSaveRequested = (folder, written => _ = Answer(written, done));
         return HostResult.Ok;
@@ -64,18 +62,19 @@ sealed class ServerHostActions(GameHost host) : IHubHostActions
     }
 
     /// <summary>
-    /// Checks that saves can be read now and resolves <paramref name="name"/> (empty: the quicksave) to an existing save folder.
+    /// Checks that saves can be read now and resolves <paramref name="name"/> (empty: the host's quicksave, its name: the players' slot,
+    /// <see cref="QuickSave.PlayerQuicksaveName"/>) to an existing save folder.
     /// </summary>
     bool TryResolveSave(string name, out string folder, out HostResult error)
     {
-        folder = QuickSave.Folder();
+        folder = "";
         if (!host.Saves.SavesAvailable(out _) || Occupied)
         {
             error = HostResult.Busy;
             return false;
         }
 
-        if (name.Length > 0 && !TryFolder(name, out folder))
+        if (!TrySaveFolder(name, out folder))
         {
             error = HostResult.BadText;
             return false;
@@ -103,6 +102,36 @@ sealed class ServerHostActions(GameHost host) : IHubHostActions
     /// dropped by the frame that runs another (<see cref="GameSaves.RequestPending"/>).
     /// </summary>
     bool Occupied => host.Saves.Busy() || host.Saves.RequestPending;
+
+    /// <inheritdoc/>
+    public string? WorldSettings => _worldSettings ??= WorldSettingsText();
+
+    /// <summary>
+    /// <see cref="WorldSettings"/>' text, kept until the host changes a setting.
+    /// </summary>
+    string? _worldSettings;
+
+    /// <summary>
+    /// The settings this server's world plays by, the Gameplay ones read from the install's settings.cfg when the config has none.
+    /// </summary>
+    string WorldSettingsText()
+    {
+        _ = host.Saves.Gameplay;
+        return host.Config.WorldSettings().ToJsonString();
+    }
+
+    /// <inheritdoc/>
+    public HostResult ChangeWorldSettings(string json)
+    {
+        if (Occupied) return HostResult.Busy;   // a load makes its world from the config, so none changes under it
+        if (UserConfig.ParseWorldSettings(json) is not { } changes || !SettingsLink.TakeWorldSettings(host, changes)) return HostResult.BadText;
+
+        _worldSettings = WorldSettingsText();
+        host.LocalWorld?.MarkSeatInterestChanged();   // a paused world publishes the rules the players read
+        if (!host.GameOptions.StopWithHost) host.Config.Save();   // a hosted game's config is its host's, which keeps the change itself
+        Console.WriteLine($"server    the host changed {changes.ToJsonString()}");
+        return HostResult.Ok;
+    }
 
     /// <summary>
     /// Whether a feedback save is queued, being written or being uploaded (one at a time; 0 or 1).
@@ -142,6 +171,27 @@ sealed class ServerHostActions(GameHost host) : IHubHostActions
     /// </summary>
     static string NameOf(string root, SaveSlot slot) =>
         SaveCatalog.RelativeGroup(root, slot.Folder) is { Length: > 0 } group ? group + "/" + slot.Name : slot.Name;
+
+    /// <summary>
+    /// Resolves <paramref name="name"/> to a save folder: empty for the host's quicksave, <see cref="QuickSave.PlayerQuicksaveName"/> for the
+    /// players' slot (routed by name because the hub reaches a save only by name), or a validated save slot name.
+    /// </summary>
+    static bool TrySaveFolder(string name, out string folder)
+    {
+        if (name.Length == 0)
+        {
+            folder = QuickSave.Folder();
+            return true;
+        }
+
+        if (name.Equals(QuickSave.PlayerQuicksaveName, StringComparison.OrdinalIgnoreCase))
+        {
+            folder = QuickSave.PlayerFolder();
+            return true;
+        }
+
+        return TryFolder(name, out folder);
+    }
 
     /// <summary>
     /// The folder of the save <paramref name="name"/> under the save folder; false for a name that is not a safe one.

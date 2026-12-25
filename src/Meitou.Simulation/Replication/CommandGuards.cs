@@ -71,6 +71,7 @@ internal static class CommandGuards
         ArrangeInventory c => Own(world, seat, c.Character) ? c : null,
         SetItemDye c => Own(world, seat, c.Character) && c.Section is { Length: <= MaxKey } && c.Record is { Length: <= MaxKey } ? c : null,
         SetSlotHidden c => Own(world, seat, c.Character) && c.Section is { Length: <= MaxKey } ? c : null,
+        SetHeadgearHair c => Own(world, seat, c.Character) && Enum.IsDefined(c.Mode) ? c : null,
         RotateHeld or RotateItem when !world.RotateItems => null,
         RotateItem c => Own(world, seat, c.Character) ? c : null,
         QuickMoveItem c => Own(world, seat, c.Character) && OwnOrNone(world, seat, c.Into) ? c : null,
@@ -95,6 +96,7 @@ internal static class CommandGuards
         PropertyAcceptCommand c => c.Property.Building.Length <= MaxKey ? c : null,
         PropertyClaimCommand c => c.Property.Building.Length <= MaxKey ? c : null,
         ListHouseForSaleCommand c => c.Building.Length <= MaxKey ? c : null,
+        ReturnHouseCommand c => c.Building.Length is > 0 and <= MaxKey && c.Expected is { Price: >= 0, Recipient: >= 0, Town: >= 0 } ? c : null,
         BuyListedHouseCommand c => c.Building.Length <= MaxKey ? c : null,
         HouseReclaimCommand c => c.Building.Length <= MaxKey && c.Cost >= 0 ? c : null,
         HouseReclaimCancelCommand c => c.Building.Length <= MaxKey ? c : null,
@@ -163,10 +165,16 @@ internal static class CommandGuards
     }
 
     /// <summary>
-    /// <see cref="OwnList"/> of at most <see cref="MaxMovers"/> characters (null for a longer list).
+    /// Clan moves respect the character's original member even when the squad has been delegated since joining.
     /// </summary>
-    static IReadOnlyList<CharacterId>? OwnBounded(World world, PlayerSeat seat, IReadOnlyList<CharacterId> ids) =>
-        ids.Count <= MaxMovers ? OwnList(world, seat, ids) : null;
+    static IReadOnlyList<CharacterId>? OwnBounded(World world, PlayerSeat seat, IReadOnlyList<CharacterId> ids)
+    {
+        if (ids.Count > MaxMovers) return null;
+        if (ids.Count == 0) return ids;
+
+        var own = ids.Where(id => Factions.Clans.CanTake(world.Characters, seat, id)).ToArray();
+        return own.Length == 0 ? null : own;
+    }
 
     /// <summary>
     /// Whether <paramref name="site"/> is a building site of the seat's faction.

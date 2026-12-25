@@ -27,10 +27,15 @@ caches' decode, `ImpostorTextures.MakeOffThread`), so new memory costs no frame;
 (rounded to 64 KB, blocks of about 16 MB, filled fullest first, given back once empty), so a freed slot fits the next texture of its size.
 Texture sizes cluster (2026-11-01 town: 541 world textures in 15 sizes, 216 atlas maps in 8). **Observed** (VRAM dump, 2026-11-01, ~40 min
 of play): with variable-size carving in shared 64 MB blocks, 1286 MB was free but scattered over 64 blocks that long-lived images pinned.
-On an integrated GPU with a device-local budget of 512 MB or less and a separate system heap, textures that are only sampled and copied (not
-streamed) and device-local buffers of 1 MB or more prefer that heap's host-only memory types, while its usage plus the request
-(at least a block) stays within half its driver budget. Regular blocks are then 8 MB and streamed slot blocks 2 MB; attachments and streamed
-textures stay local, and resizable BAR is not used for uploads. **Observed** in #1805's save on Low, on an RTX 4090 Laptop with
+On an integrated GPU with a device-local budget of 512 MB or less and a separate system heap, textures that are only sampled and copied (streamed
+ones too) and device-local buffers of 1 MB or more prefer that heap's host-only memory types, while its usage plus the request
+(at least a block) stays within half its driver budget. Attachments and the rest stay local while a block held there or the heap has room for them (a tenth of its budget
+is left to the driver and to images that accept nothing else) and go to the system heap after that, or when the driver refuses them. Both heaps are the same RAM there, so `VulkanDevice.VideoMemory` (the VRAM guard)
+counts the local heap plus that half of the system heap, and the sizes chosen from the budget are told 4 GB of it at most
+(`GpuContext.VideoMemoryBudget`: the least size of each, as the chip is a slow one); `LocalMemory` is the local heap alone. log.txt has a `gpu` line with
+both. Regular blocks are then 8 MB and streamed slot blocks 2 MB, and resizable BAR is not used for uploads. (#3261: with the streamed textures local
+and only the local heap counted, a 455 MB budget stood at 92 to 147 % for whole sessions, so the guard let no building or clothing near the camera load.)
+**Observed** in #1805's save on Low, on an RTX 4090 Laptop with
 `MEITOU_FORCE_INTEGRATED=1` and `MEITOU_VRAM_BUDGET_MB` giving a 455 MB effective budget: the character editor used 433 MB locally with
 13 character textures, versus 889 MB and zero before.
 PipelineLibrary caches explicit descriptions and records late creation (LatePipelines). Before it makes one it writes a `pipeline` line to
@@ -51,12 +56,14 @@ Lost device: submissions, fence waits, acquire and present go through `VulkanDev
 before the call throws (`vulkan    device lost at ...`: frames, video memory, then VK_EXT_device_fault's description, fault addresses and vendor
 codes where the device has the extension). `MEITOU_DIAG_FAULT=1` adds what the addresses need to be read: `GpuAddressLog` (the ranges the driver
 reports bound and unbound, VK_EXT_device_address_binding_report, plus the allocator's placement of each image and buffer in its block; the last
-16384 unbound of each are kept; a freed image's line says when and on which thread its release was asked for and which frame's end was to run
-it) and `PassMarkers` (a host-visible word filled when the pre-frame buffer and each native segment begins, another when it ends: per frame
+65536 unbound of each are kept; when no range covers a fault address, it also reports the nearest bound and unbound ranges below and above it
+with their edge placement; a freed image or buffer's line says when and on which thread its release was asked for and which frame's end was to
+run it) and `PassMarkers` (a host-visible word filled when the pre-frame buffer and each native segment begins, another when it ends: per frame
 slot, the pass the GPU began and finished last). A segment's parts can be told apart with `IGpuContext.MarkStep` (the terrain resolve marks its
-relief pass and its shading). For the pass the GPU is inside, the report lists the passes up to it and the images its renderings write, with
-their addresses. A segment begins after a full barrier, so a segment begun and not finished holds the fault; the steps within one have no
-barrier between them, so the step named is where the GPU had got to, not proof that the fault is in it.
+relief pass and its shading; `GiScene` marks its compaction, terrain, object, foliage, grass, character, surfel and top-level steps). For the
+pass the GPU is inside, the report lists the passes up to it and the images its renderings write, with their addresses. A segment begins after a
+full barrier, so a segment begun and not finished holds the fault; the steps within one have no barrier between them, so the step named is where
+the GPU had got to, not proof that the fault is in it.
 
 ## Which GPU
 
@@ -71,7 +78,7 @@ reason in the row's hint. A software renderer is still used when nothing else is
 log.txt names the device in use (`vulkan    <name>, driver <its name and info> (<version>), Vulkan <API version>`), lists
 every device (`gpu       1: <name>, <kind>, <GB> (in use | skipped: <why>)`), why an asked-for card is not in use, and a
 `warning` line on a software renderer; the game then shows the player a notice after every load and new game (`SoftwareRendererNotice`), and the
-launcher's preset detection names it and recommends Low. When no device is usable or there is none (`NoUsableGpuException`), the game exits
+launcher's preset detection names it and recommends Potato. When no device is usable or there is none (`NoUsableGpuException`), the game exits
 with code 1 instead of crashing: log.txt's `error` line names the requirement with the same `gpu` lines, and a run with the splash tells the
 player in a message box to update the graphics driver. Metal (macOS) has one GPU and no such choice.
 The driver's version is `driverVersion` unpacked the vendor's way (`PackedVersion.Driver`): NVIDIA 10, 8, 8 and 6 bits, Intel on Windows 18 and
@@ -87,7 +94,8 @@ tracks the hazards). The renderers that know nothing of each other's resources o
 against everything (`cmd.Order()`); the ones that do declare their uses (`Sync.PassUse`/`ResourceStates`
 track whole-resource identity, not independent subresource histories: read/read no barrier, write→access
 requires visibility, read→write execution ordering; `GpuPass` applies the merged dependencies and the
-label immediately, no pass reordering). Repeated upload writes require transfer ordering;
+label immediately, no pass reordering). `Uploader` tracks touched buffer and texture subresources per frame wave and inserts a transfer barrier
+only on repeated writes to the same target or before image-to-image copies (`CopyTextureLayers` / `CopyTextureMips`) on the upload buffer;
 draw-buffer blits/mips/readback follow command order.
 
 A texture made while a frame is open gets its move from UNDEFINED to GENERAL on the frame's pre-frame buffer, submitted after any immediate
@@ -134,7 +142,7 @@ has less than a whole stride left for the buffer's last vertex. Every buffer wit
 (`GpuAllocator.VertexTailBytes`, at least the largest stride, 64), so the last vertex has a whole stride in every binding.
 - **Verified** (Vulkan spec, "Shader Out-of-Bounds Memory Access"): with robust buffer access a vertex input read "may instead be bounds
   checked against a range rounded down to the nearest multiple of the stride of its binding", and one read outside lets the binding's others
-  behave as outside too. The device does not enable `robustBufferAccess`; what a driver does without it is its own.
+  behave as outside too. `VulkanDevice` enables `robustBufferAccess` and Vulkan 1.3's `robustImageAccess` where supported.
 - **Verified** (`--screenshot` of #661's save and camera, RTX 4070, a scratch build zeroing bytes 12-43 of each object mesh's last vertex):
   the picture has the report's dark, texture-smeared triangles in the same places (the half of each `carpet1.mesh` quad that uses its last
   vertex). With the tail and without the zeroing the picture is pixel-identical to the one before, and the

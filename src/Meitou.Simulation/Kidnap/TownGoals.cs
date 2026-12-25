@@ -112,11 +112,61 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     }
 
     /// <summary>
-    /// The character a look is for: its slot, id and record, its squad, where it stands and the town there; <paramref name="ReadOnly"/> for a
-    /// server's proposal on a worker (<see cref="Find"/>).
+    /// The character a look is for: its slot, id and record, its squad, where it stands, the town there, its weighed-goal bitmask
+    /// (<see cref="GoalTypes"/>), and <paramref name="ReadOnly"/> for a server's proposal on a worker (<see cref="Find"/>).
     /// </summary>
     readonly record struct Looker(World World, int Slot, CharacterId Id, CharacterCold Cold, Squad Squad, Vector3 At, CampaignTown Town,
-        bool ReadOnly);
+        bool ReadOnly, uint Goals)
+    {
+        /// <summary>
+        /// Whether this looker weighs the goal at bit <paramref name="bit"/>.
+        /// </summary>
+        public bool Weighs(uint bit) => (Goals & bit) != 0;
+    }
+
+    /// <summary>
+    /// Goal types queried during a <see cref="Find"/> pass, evaluated once per looker via <see cref="AiSystem.WeighsMask"/>.
+    /// </summary>
+    static readonly TaskType[] GoalTypes =
+    [
+        TaskType.PickupIntrudersTown,
+        TaskType.PickupIntruders,
+        TaskType.FindADeadGuy,
+        TaskType.DeadGuysGoInThePot,
+        TaskType.FindCageAndPutIn,
+        TaskType.FindCageAndPutDeadguyIn,
+        TaskType.TakeIntruderOutside,
+        TaskType.TakeIntruderOutsideTown,
+        TaskType.FindBedAndPutIn,
+        TaskType.AquireFoodAtHomebase,
+        TaskType.LootFoodAndStuff,
+        TaskType.PutLootInStorage,
+        TaskType.LootStolenGoods,
+        TaskType.ShooStrangersOutOfMyBuilding,
+        TaskType.ShooStrangersOutOfMyBuildingIfPrivate,
+        TaskType.RunAroundTownLookingForPeople,
+    ];
+
+    /// <summary>
+    /// Bitmasks matching <see cref="GoalTypes"/>.
+    /// </summary>
+    const uint
+        BitPickupIntrudersTown = 1u << 0,
+        BitPickupIntruders = 1u << 1,
+        BitFindADeadGuy = 1u << 2,
+        BitDeadGuysGoInThePot = 1u << 3,
+        BitFindCageAndPutIn = 1u << 4,
+        BitFindCageAndPutDeadguyIn = 1u << 5,
+        BitTakeIntruderOutside = 1u << 6,
+        BitTakeIntruderOutsideTown = 1u << 7,
+        BitFindBedAndPutIn = 1u << 8,
+        BitAquireFoodAtHomebase = 1u << 9,
+        BitLootFoodAndStuff = 1u << 10,
+        BitPutLootInStorage = 1u << 11,
+        BitLootStolenGoods = 1u << 12,
+        BitShooStrangers = 1u << 13,
+        BitShooStrangersPrivate = 1u << 14,
+        BitRunAroundTown = 1u << 15;
 
     /// <summary>
     /// 273's pick by slot (hashed).
@@ -182,7 +232,17 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// <summary>
     /// A server's round of the look (<see cref="Look"/>).
     /// </summary>
-    readonly LookRound<TownLook> _round = new();
+    readonly LookRound<TownLook> _round = new(slotsPerJob: 2);
+
+    /// <summary>
+    /// Scratch list of slots due to look this tick so <see cref="TownDutySystem.BeginLook"/> is skipped completely on ticks with no due slots.
+    /// </summary>
+    readonly List<int> _dueSlots = [];
+
+    /// <summary>
+    /// Character table removal count at the last <see cref="PruneAll"/> pass (-1: never pruned).
+    /// </summary>
+    long _prunedRemovals = -1;
 
     /// <summary>
     /// Notes that the slot's look runs, so its picks are dropped when it is forgotten.
@@ -196,51 +256,101 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
 
     /// <summary>
     /// The finders' look (the town duty step), for each NPC with a full mind of its own in a squad on its slot's turn every
-    /// <paramref name="every"/> ticks, and every tick for a carrier no goal holds (it chooses its body's goal at once): the finders of the goals its
-    /// role, slave or race list holds in the hour (<see cref="AiSystem.WeighsGoal"/>) keep what they find; the think's desire, finder and states read
-    /// the picks (engine: the original's finders run at each score, so a pick is at most a look period old). Serial in slot order; a server's runs
+    /// <paramref name="every"/> ticks, and every tick (a server: <see cref="ServerSpread"/>) for a carrier no goal holds (it chooses its
+    /// body's goal at once): the finders of the goals its role, slave or race list holds in the hour (<see cref="AiSystem.WeighsGoal"/>) keep what
+    /// they find; the think's desire, finder and states read the picks (engine: the original's finders run at each score, so a pick is at most a look period old). Serial in slot order; a server's runs
     /// as a look round (<see cref="LookRound{T}"/>): no finder reads another slot's pick, so each slot's picks are what the serial look keeps,
     /// as of the pass's start.
     /// </summary>
     internal void Look(World world, int every)
     {
-        if (!owner.FoodOnly) owner.BeginLook(world);
-        try
+        CollectDue(world, every);
+        if (_dueSlots.Count > 0)
         {
-            bool round = _round.Applies(world);
-            Sweep(world, every, round);
-            if (round) RunRound(world);
-        }
-        finally
-        {
-            owner.EndLook();
+            if (!owner.FoodOnly) owner.BeginLook(world);
+            try
+            {
+                bool round = _round.Applies(world);
+                if (round)
+                {
+                    _round.Begin();
+                    for (int i = 0; i < _dueSlots.Count; i++) _round.Take(_dueSlots[i]);
+                    RunRound(world);
+                }
+                else
+                {
+                    for (int i = 0; i < _dueSlots.Count; i++)
+                    {
+                        int s = _dueSlots[i];
+                        LookAt(world, s, world.Characters.Cold(s)!);
+                    }
+                }
+            }
+            finally
+            {
+                if (!owner.FoodOnly) owner.EndLook();
+            }
         }
 
-        PruneAll(world.Characters);
+        var table = world.Characters;
+        if (table.Removals != _prunedRemovals)
+        {
+            _prunedRemovals = table.Removals;
+            PruneAll(table);
+        }
     }
 
     /// <summary>
-    /// Every slot: the picks of one the look does not serve are forgotten; one on its turn looks now, or, in a <paramref name="round"/>, takes a turn
-    /// in it.
+    /// Over how many ticks a server spreads the slots' tests for a mind and the carriers' looks out of turn (<see cref="CollectDue"/>).
     /// </summary>
-    void Sweep(World world, int every, bool round)
-    {
-        if (round) _round.Begin();
+    const int ServerSpread = 4;
 
-        for (int s = 0; s < world.Characters.HighWater; s++)
+    /// <summary>
+    /// Forgets slots the look no longer serves and collects the minded slots due this tick into <see cref="_dueSlots"/> in slot order.
+    /// </summary>
+    void CollectDue(World world, int every)
+    {
+        _dueSlots.Clear();
+        var table = world.Characters;
+        var nextTask = table.NextTaskColumn;
+        var posture = table.ColumnOf(ColdColumn.Posture);
+        var held = table.ColumnOf(ColdColumn.Held);
+        var carried = table.ColumnOf(ColdColumn.Carried);
+        var mindCol = table.ColumnOf(ColdColumn.Mind);
+        var carrying = table.ColumnOf(ColdColumn.Carrying);
+
+        // A server spreads what is asked of the character's own record, and a carrier that found nothing asks again some ticks later, not on the
+        // next (engine: with a few hundred bodies carried, the carriers' cage searches were most of this look).
+        int spread = world.Settings.Server is null ? 1 : ServerSpread;
+
+        // Minded admits player-side minds for Getting food (243), including directly controlled characters.
+        int forgetLimit = Math.Min(_looked.Length, table.HighWater);
+        for (int s = 0; s < forgetLimit; s++)
         {
-            var cold = Minded(world, s);
-            if (cold is null)
+            if (!_looked[s]) continue;
+            if (nextTask[s] == HotColumns.DeadTask || mindCol[s] == 0
+                || (posture[s] & (byte)PostureBits.Incapacitated) != 0 || held[s] == (byte)Locks.HeldState.Imprisoned || carried[s] != 0
+                || (world.Tick + s) % spread == 0 && Minded(world, s) is null)
             {
                 Forget(s);
+            }
+        }
+
+        // Test turn arithmetic and the carrying column BEFORE touching CharacterCold or AiMind.
+        foreach (int s in table.Slots(ColdColumn.Mind))
+        {
+            if ((carrying[s] == 0 || (world.Tick + s) % spread != 0) && !world.RoutineTurn(s, every)) continue;
+            if (nextTask[s] == HotColumns.DeadTask
+                || (posture[s] & (byte)PostureBits.Incapacitated) != 0 || held[s] == (byte)Locks.HeldState.Imprisoned || carried[s] != 0)
+            {
                 continue;
             }
 
-            bool choosing = !cold.Carrying.IsNone && cold.Ai!.Duty is null;
-            if (!choosing && !world.RoutineTurn(s, every)) continue;
+            var cold = Minded(world, s);
+            if (cold is null) continue;
 
-            if (round) _round.Take(s);
-            else LookAt(world, s, cold);
+            bool choosing = carrying[s] != 0 && cold.Ai!.Duty is null;
+            if (choosing || world.RoutineTurn(s, every)) _dueSlots.Add(s);
         }
     }
 
@@ -308,7 +418,8 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         cold ??= table.Cold(slot)!;
         var at = table.Next[slot].Position;
         var town = owner.TownOf(world, slot);
-        return new Looker(world, slot, table.IdOf(slot), cold, cold.Ai!.Squad, at, town, readOnly);
+        uint goals = AiSystem.WeighsMask(world, slot, GoalTypes);
+        return new Looker(world, slot, table.IdOf(slot), cold, cold.Ai!.Squad, at, town, readOnly, goals);
     }
 
     /// <summary>
@@ -333,25 +444,28 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
 
         if (me.Cold.Carrying.IsNone) FindBodies(me, ref look);
         else FindLoad(me, ref look);
+        if (look.Serial) return;
 
         FindDisposal(me, ref look);
+        if (look.Serial) return;
+
         FindStores(me, ref look);
+        if (look.Serial) return;
+
         FindWatches(me, ref look);
     }
 
     /// <summary>
     /// Whether a read-only look of <paramref name="me"/> must be left to the tick thread whatever it finds: a carrier's (the bed search's node
-    /// borrowing and bed filters, the cage finder's registration), a raider's (the ransack finder's record memo and door planner, the gate graph
-    /// the lock system rebuilds on demand), and a store finder's while a code mod's storage filter or priority system is registered.
+    /// borrowing and bed filters, the cage finder's registration), and a store finder's while a code mod's storage filter or priority system is
+    /// registered.
     /// </summary>
     static bool NeedsTickThread(in Looker me)
     {
-        var (world, slot) = (me.World, me.Slot);
-        if (!me.Cold.Carrying.IsNone || AiSystem.WeighsGoal(world, slot, TaskType.RunAroundTownLookingForPeople)) return true;
-        if (!world.StorageHooks.Active) return false;
+        if (!me.Cold.Carrying.IsNone) return true;
+        if (!me.World.StorageHooks.Active) return false;
 
-        return AiSystem.WeighsGoal(world, slot, TaskType.AquireFoodAtHomebase) || AiSystem.WeighsGoal(world, slot, TaskType.LootFoodAndStuff)
-            || AiSystem.WeighsGoal(world, slot, TaskType.PutLootInStorage);
+        return me.Weighs(BitAquireFoodAtHomebase | BitLootFoodAndStuff | BitPutLootInStorage);
     }
 
     /// <summary>
@@ -374,7 +488,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     {
         var (world, slot, cold) = (me.World, me.Slot, me.Cold);
         int intruder = -1;
-        if (AiSystem.WeighsGoal(world, slot, TaskType.PickupIntrudersTown) && !me.Town.IsNone && owner.MyTown(world, me.Squad, me.Town))
+        if (me.Weighs(BitPickupIntrudersTown) && !me.Town.IsNone && owner.MyTown(world, me.Squad, me.Town))
             intruder = owner.Intruder(world, slot, cold, me.Town);
 
         // 273's pick is kept while its goal holds the member too, for the town test of its desire.
@@ -382,11 +496,11 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         bool lets = (intruder >= 0 || lifting) && owner.TownLets(world, cold, me.Town);
         look.Intruder = BodyPickOf(world, me.Id, intruder, lifting, lets);
 
-        int guest = me.Squad.HomeBuilding is { } home && AiSystem.WeighsGoal(world, slot, TaskType.PickupIntruders)
+        int guest = me.Squad.HomeBuilding is { } home && me.Weighs(BitPickupIntruders)
             ? owner.HomeIntruder(world, slot, cold, home) : -1;
         look.Guest = BodyPickOf(world, me.Id, guest, false, true);
 
-        bool corpses = AiSystem.WeighsGoal(world, slot, TaskType.FindADeadGuy) || AiSystem.WeighsGoal(world, slot, TaskType.DeadGuysGoInThePot);
+        bool corpses = me.Weighs(BitFindADeadGuy | BitDeadGuysGoInThePot);
         bool seeks = corpses && (cold.Orders & CharacterOrders.Hold) == 0
             && MayRegister(me, me.ReadOnly && owner.CandidateTownsRegistered(world, slot, cold), ref look);
         look.Corpse = BodyPickOf(world, me.Id, seeks ? owner.Corpse(world, slot, cold) : -1, false, true);
@@ -411,12 +525,11 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         var table = world.Characters;
         if (!table.TryResolveNext(cold.Carrying, out int b) || table.Cold(b) is not { Medical: { } medical } body || body.CarriedBy != me.Id) return;
 
-        bool cages = AiSystem.WeighsGoal(world, slot, TaskType.FindCageAndPutIn) || AiSystem.WeighsGoal(world, slot, TaskType.FindCageAndPutDeadguyIn);
+        bool cages = me.Weighs(BitFindCageAndPutIn | BitFindCageAndPutDeadguyIn);
         float cage = cages ? owner.CageDesire(world, slot, b) : 0;
-        bool outs = AiSystem.WeighsGoal(world, slot, TaskType.TakeIntruderOutside)
-            || AiSystem.WeighsGoal(world, slot, TaskType.TakeIntruderOutsideTown);
+        bool outs = me.Weighs(BitTakeIntruderOutside | BitTakeIntruderOutsideTown);
         float throwOut = outs ? owner.ThrowOutDesire(world, slot, b) : 0;
-        var beds = AiSystem.WeighsGoal(world, slot, TaskType.FindBedAndPutIn) ? owner.Beds(world) : null;
+        var beds = me.Weighs(BitFindBedAndPutIn) ? owner.Beds(world) : null;
         float bed = beds?.PutInDesire(world, slot) ?? 0;
 
         var cageAt = cage > 0 ? owner.Cage(world, slot, cold, me.At) : null;
@@ -430,7 +543,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     void FindDisposal(in Looker me, ref TownLook look)
     {
         var (world, slot) = (me.World, me.Slot);
-        if (!AiSystem.WeighsGoal(world, slot, TaskType.DeadGuysGoInThePot)) return;
+        if (!me.Weighs(BitDeadGuysGoInThePot)) return;
         if (!MayRegister(me, me.ReadOnly && owner.DisposalsReady(world, slot, me.Cold), ref look)) return;
 
         if (owner.DisposalFor(world, slot) is { } machine) look.Disposal = (me.Id, machine);
@@ -453,14 +566,15 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     {
         var (world, slot, cold) = (me.World, me.Slot, me.Cold);
 
-        // 243 and 131 search the blackboard's target town (Blackboard.Destination), else the current one, else the 3 x 3 zone cells round the member
+        // 243 and 131 search the blackboard's target town (SquadTown.Target), else the current one, else the 3 x 3 zone cells round the member
         // (FUN_1408cb650).
-        var foodTown = me.Squad.Ai is { Destination.IsNone: false } target ? target.Destination : me.Town;
-        FindFood(me, foodTown, ref look);
+        var foodTown = Ai.SquadTown.Target(world, me.Squad.Ai) is { IsNone: false } target ? target : me.Town;
+        if (me.Weighs(BitAquireFoodAtHomebase))
+            look.Food = StorePickOf(me.Id, owner.FoodPick(world, slot, cold, me.At, me.Town, foodTown));
 
-        if (AiSystem.WeighsGoal(world, slot, TaskType.LootFoodAndStuff)) look.Loot = StorePickOf(me.Id, owner.LootPick(world, cold, me.At, foodTown));
+        if (me.Weighs(BitLootFoodAndStuff)) look.Loot = StorePickOf(me.Id, owner.LootPick(world, cold, me.At, foodTown));
 
-        bool stash = !me.Town.IsNone && AiSystem.WeighsGoal(world, slot, TaskType.PutLootInStorage)
+        bool stash = !me.Town.IsNone && me.Weighs(BitPutLootInStorage)
             && MayRegister(me, me.ReadOnly && owner.StashRegistered(world, me.Squad, me.Town), ref look);
         if (stash) look.Stash = StorePickOf(me.Id, owner.StashStore(world, me.Squad, cold, me.At, me.Town));
     }
@@ -489,17 +603,16 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     {
         var (world, slot) = (me.World, me.Slot);
         bool mine = !me.Town.IsNone && owner.MyTown(world, me.Squad, me.Town);
-        bool confiscates = mine && AiSystem.WeighsGoal(world, slot, TaskType.LootStolenGoods)
+        bool confiscates = mine && me.Weighs(BitLootStolenGoods)
             && MayRegister(me, me.ReadOnly && TownDutySystem.SiteRegistered(world, me.Town), ref look);
         if (confiscates && owner.Contraband(world, me.Town) is ({ } cage, var prisoner))
             look.Prisoner = new WatchPick(me.Id, prisoner, cage.Position, cage.Id, null);
 
-        bool shoos = AiSystem.WeighsGoal(world, slot, TaskType.ShooStrangersOutOfMyBuilding)
-            || AiSystem.WeighsGoal(world, slot, TaskType.ShooStrangersOutOfMyBuildingIfPrivate);
+        bool shoos = me.Weighs(BitShooStrangers | BitShooStrangersPrivate);
         var stranger = shoos ? owner.Stranger(world, slot, me.Squad) : CharacterId.None;
         if (!stranger.IsNone) look.Stranger = new WatchPick(me.Id, stranger, world.Characters.Next[stranger.Slot].Position, null, null);
 
-        if (AiSystem.WeighsGoal(world, slot, TaskType.RunAroundTownLookingForPeople) && owner.RansackTarget(world, me.Squad, slot) is var (key, raid, door))
+        if (me.Weighs(BitRunAroundTown) && owner.RansackTarget(world, me.Squad, slot) is var (key, raid, door))
             look.Raid = new WatchPick(me.Id, CharacterId.None, raid, key, door);
     }
 
@@ -557,33 +670,17 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// </summary>
     void PruneAll(CharacterTable table)
     {
-        Prune(table, _intruders, p => p.Id);
-        Prune(table, _guests, p => p.Id);
-        Prune(table, _corpses, p => p.Id);
-        Prune(table, _disposals, p => p.Id);
-        Prune(table, _loads, p => p.Id);
-        Prune(table, _food, p => p.Id);
-        Prune(table, _loot, p => p.Id);
-        Prune(table, _stash, p => p.Id);
-        Prune(table, _prisoners, p => p.Id);
-        Prune(table, _strangers, p => p.Id);
-        Prune(table, _raids, p => p.Id);
-    }
-
-    /// <summary>
-    /// Drops the picks in <paramref name="picks"/> whose looker no longer stands in their slot.
-    /// </summary>
-    static void Prune<T>(CharacterTable table, SortedDictionary<int, T> picks, Func<T, CharacterId> looker)
-    {
-        if (picks.Count == 0) return;
-
-        List<int>? stale = null;
-        foreach (var (slot, pick) in picks)
-        {
-            if (!table.TryResolveNext(looker(pick), out int at) || at != slot) (stale ??= []).Add(slot);
-        }
-
-        if (stale is not null) foreach (int slot in stale) picks.Remove(slot);
+        GoalPicks.Prune(table, _intruders, static p => p.Id);
+        GoalPicks.Prune(table, _guests, static p => p.Id);
+        GoalPicks.Prune(table, _corpses, static p => p.Id);
+        GoalPicks.Prune(table, _disposals, static p => p.Id);
+        GoalPicks.Prune(table, _loads, static p => p.Id);
+        GoalPicks.Prune(table, _food, static p => p.Id);
+        GoalPicks.Prune(table, _loot, static p => p.Id);
+        GoalPicks.Prune(table, _stash, static p => p.Id);
+        GoalPicks.Prune(table, _prisoners, static p => p.Id);
+        GoalPicks.Prune(table, _strangers, static p => p.Id);
+        GoalPicks.Prune(table, _raids, static p => p.Id);
     }
 
     /// <summary>
@@ -739,6 +836,25 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     }
 
     /// <summary>
+    /// Whether the character weighs a goal that takes any carried body on, living or dead: to a cage (281) or out (224, 274).
+    /// </summary>
+    static bool TakesAnyBodyOn(World world, int slot) =>
+        AiSystem.WeighsGoal(world, slot, TaskType.FindCageAndPutDeadguyIn)
+        || AiSystem.WeighsGoal(world, slot, TaskType.TakeIntruderOutside)
+        || AiSystem.WeighsGoal(world, slot, TaskType.TakeIntruderOutsideTown);
+
+    /// <summary>
+    /// Whether a living body the character lifts for 204, 273 or 223 has nowhere to go: it weighs none of the goals that take one on (112, 281,
+    /// 224, 274). The lift goals end with the body on the shoulder, so such a carrier's next goal puts it down (69, for a list B's <c>!47</c>) and the
+    /// finder gives it again, without end. Engine choice (#3443, as #2265 for corpses), with the Fixes option
+    /// <see cref="Crime.ArrestSettings.LiftFix"/>: the lift's desire is then 0. The original lifts either way; in the base data every package with
+    /// a lift goal has 112, so only a mod's package comes to this.
+    /// </summary>
+    internal static bool NowhereToTake(World world, int slot) =>
+        world.SystemOf<Crime.ArrestSystem>() is not { LiftFix: false }
+        && !AiSystem.WeighsGoal(world, slot, TaskType.FindCageAndPutIn) && !TakesAnyBodyOn(world, slot);
+
+    /// <summary>
     /// A finder's answer: the act-out's planned target while the goal holds the asker (the original keeps the current goal's finder hand), else
     /// <paramref name="picked"/>; factor 1 with a target, else 0.
     /// </summary>
@@ -870,7 +986,8 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         /// Row 68's desire (<see cref="LiftDesire"/>); 223's is the same (slot 59); 273's (AI slot 60 <c>FUN_140597f20</c>, <b>Verified</b>) is
         /// that, 0 where its town test fails (<see cref="TownDutySystem.TownLets"/>); 138's (<b>Verified</b>) 1.0, 0 on Hold or while carrying, and
         /// (engine choice, #2265) 0 when the member has no usable free disposal and weighs no other carried-corpse goal (281, 224, 274) so it does
-        /// not lift a corpse only for another goal to put it down again in a loop.
+        /// not lift a corpse only for another goal to put it down again in a loop. 273's and 223's are 0 too while no goal takes the body on
+        /// (<see cref="NowhereToTake"/>).
         /// </summary>
         public float Desire(World world, in DutyAsk ask)
         {
@@ -879,7 +996,8 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
                 return HasCorpseDestination(world, ask) ? CorpseDesire(world, ask) : 0;
 
             float lift = LiftDesire(world, ask, goals.Held(ask) is not null);
-            if (ask.Type == TaskType.PickupIntruders || lift <= 0) return lift;
+            if (lift <= 0 || NowhereToTake(world, ask.Slot)) return 0;
+            if (ask.Type == TaskType.PickupIntruders) return lift;
 
             return PickOf(picks, ask, p => p.Id) is { TownLets: true } ? lift : 0;
         }
@@ -888,10 +1006,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         /// Whether the member has somewhere to take a lifted corpse: a usable free disposal for 137, or another carried-corpse goal (281, 224, 274).
         /// </summary>
         bool HasCorpseDestination(World world, in DutyAsk ask) =>
-            PickOf(goals._disposals, ask, p => p.Id) is not null
-            || AiSystem.WeighsGoal(world, ask.Slot, TaskType.FindCageAndPutDeadguyIn)
-            || AiSystem.WeighsGoal(world, ask.Slot, TaskType.TakeIntruderOutside)
-            || AiSystem.WeighsGoal(world, ask.Slot, TaskType.TakeIntruderOutsideTown);
+            PickOf(goals._disposals, ask, p => p.Id) is not null || TakesAnyBodyOn(world, ask.Slot);
 
         /// <summary>
         /// The body the goal's finder gives (273 <c>FUN_14099c250</c>, 223 <c>FUN_14099c110</c>, 138 <see cref="CorpseDisposal.FindCorpse"/>).

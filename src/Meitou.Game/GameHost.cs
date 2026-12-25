@@ -286,10 +286,6 @@ sealed partial class GameHost(
     /// The level editor's host side.
     /// </summary>
     internal LevelEditorHost LevelEditorHost = null!;
-    /// <summary>
-    /// The interior editor.
-    /// </summary>
-    internal InteriorEditorHost InteriorEditorHost = null!;
 
     /// <summary>
     /// The debug menu (F10).
@@ -415,7 +411,6 @@ sealed partial class GameHost(
         FactionDyePreview = new(this);
         CustomStartPreview = new(this);
         LevelEditorHost = new(this);
-        InteriorEditorHost = new(this);
 
         DebugMenu = new(this);
         DebugOverlays = new(this);
@@ -495,6 +490,12 @@ sealed partial class GameHost(
     /// The population's data.
     /// </summary>
     internal Simulation.Population.PopulationData? PopData;
+
+    /// <summary>
+    /// The Hub by its placement's record, independent of the display language.
+    /// </summary>
+    internal Simulation.Population.TownSite? HubSite => PopData?.Sites.FirstOrDefault(t => t.Record.Id == "18919-Newwworld.mod");
+
     /// <summary>
     /// The towns' placements of the data, for the saves.
     /// </summary>
@@ -825,8 +826,14 @@ sealed partial class GameHost(
 
             return WorldOptions.Screenshot is not null ? ScreenshotScenes.Screenshot() : GameLoop.Run();
         }
+        catch (ListenFailedException e)
+        {
+            Console.Error.WriteLine($"{e.Service,-10}cannot listen: {e.Message}");
+            return HeadlessGameLoop.ListenFailedExit;
+        }
         finally
         {
+            AgentChannel.Socket?.Dispose();
             Sound.DisposeAudio();
             Discord.Dispose();
             TitleScreen.DisposeTitleScene();

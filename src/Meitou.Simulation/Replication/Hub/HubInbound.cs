@@ -12,7 +12,7 @@ namespace Meitou.Simulation.Replication.Hub;
 /// <see cref="HubChat"/>), and the drop of connections that closed, stalled or went quiet.
 /// </summary>
 sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, HubReplies replies, HubHost host, HubAdmins admins,
-    HubAllowlist allowlist, HubModeration moderation, HubChat chat, HubVoice voice)
+    HubAllowlist allowlist, HubModeration moderation, HubRules rules, HubChat chat, HubChatChannels chatChannels, HubVoice voice)
 {
     #region Connections
 
@@ -54,18 +54,29 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// </summary>
     public void Cull(World world, List<HubClient> clients)
     {
-        foreach (var client in clients.ToList())
+        bool anyLeftSeat = false;
+        for (int i = 0; i < clients.Count;)
         {
+            var client = clients[i];
             var connection = client.Connection;
             if (connection.StalledFor > settings.StallTimeout) connection.Close("stalled");
             else if (Stopwatch.GetElapsedTime(client.LastMessageAt) > settings.IdleTimeout) connection.Close("idle");
 
-            if (connection.IsOpen) continue;
+            if (connection.IsOpen)
+            {
+                i++;
+                continue;
+            }
 
-            clients.Remove(client);
+            bool wasSeated = client.Seat is { AwaitingRules: false };
+            clients.RemoveAt(i);
             connection.Dispose();
+            if (client.MemberId is { } memberId && !clients.Any(c => c.MemberId == memberId)) world.Players.ClearAwaitingRules(memberId);
             LeaveSeat(world, client, clients);
+            if (wasSeated) anyLeftSeat = true;
         }
+
+        if (anyLeftSeat) chatChannels.BroadcastRosters(clients);
     }
 
     /// <summary>
@@ -77,12 +88,16 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     {
         if (client.Seat is not { } seat || rest.Any(c => c.Seat == seat)) return;
 
+        bool awaitingRules = seat.AwaitingRules;
+        seat.AwaitingRules = false;
         seat.ViewPosition = null;
+        seat.LoadingView = null;
         seat.Away = true;
+        Population.SessionCommands.AbandonCreation(world, seat);
         Population.SessionCommands.EnsureCoopCreator(world);
         if (client.Announced) SeatAnnouncer.Left(world, seat);
-
-        AwayRest.Left(world, seat);
+        world.DepartOffline();
+        if (!awaitingRules && !seat.Retired) AwayRest.Left(world, seat);
     }
 
     /// <summary>
@@ -96,6 +111,9 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             client.Seat = null;
             client.FactionIndex = -1;
             client.FallbackView = null;
+            client.MemberId = null;
+            client.PlayersAskedAt = null;
+            client.RecoverySince = null;
             client.JoinRequested = false;
             client.JoiningSince = Stopwatch.GetTimestamp();
             client.ClearBaselines();
@@ -109,26 +127,35 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// </summary>
     public void Refresh(World world, IEnumerable<HubClient> clients)
     {
-        foreach (var client in clients.Where(c => c.Phase == ClientPhase.Active))
+        foreach (var client in clients)
         {
+            if (client.Phase != ClientPhase.Active) continue;
+
             var seat = client.Seat!;
             if (client.FactionIndex != seat.Faction.Index) client.NeedsResync = true;   // the seat moved to another faction: its overlays start over
             client.FactionIndex = seat.Faction.Index;
-            if (seat.ViewPosition is null && client.FallbackView is null) client.FallbackView = FirstCharacter(world, seat.Faction.Index);
+            if (seat.ViewPosition is null && client.FallbackView is null) client.FallbackView = FirstCharacter(world, seat);
         }
     }
 
     /// <summary>
-    /// Where the first character of faction <paramref name="faction"/> in the last publish stands, or null.
+    /// Where the first shown (alive, not departed) character of the active squad of <paramref name="seat"/> is drawn, else of its faction, or null:
+    /// the one the last publish's character list would give, read from the table so no publish is forced.
     /// </summary>
-    static Vector3? FirstCharacter(World world, int faction)
+    static Vector3? FirstCharacter(World world, Player.PlayerSeat seat)
     {
-        foreach (var c in world.Snapshot.Characters)
+        var table = world.Characters;
+        var hot = table.Previous;
+        Vector3? first = null;
+        foreach (int slot in table.Slots(ColdColumn.Player))
         {
-            if (c.IsPlayer && c.Faction == faction) return c.Position;
+            if (!hot[slot].Alive || table.Cold(slot) is not { IsPlayer: true, Departed: false } c || c.Faction != seat.Faction.Index) continue;
+            if (c.SquadId == seat.Squad) return world.DrawnPositionOf(slot);
+
+            first ??= world.DrawnPositionOf(slot);
         }
 
-        return null;
+        return first;
     }
 
     #endregion
@@ -185,6 +212,9 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             case ClientMessage.Hello:
                 Hello(client);
                 break;
+            case ClientMessage.ModList:
+                ModList(client);
+                break;
             case ClientMessage.Proof:
                 Proof(client);
                 break;
@@ -213,7 +243,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
                 AdminAuth(client);
                 break;
             case ClientMessage.AdminLogout:
-                admins.LogOut(world, client);
+                admins.LogOut(world, client, _clients);
                 break;
             case ClientMessage.Bye:
                 host.SaidBye(client);
@@ -225,11 +255,17 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             case ClientMessage.Chat:
                 Chat(world, client);
                 break;
+            case ClientMessage.ChatChannelAction:
+                ChatChannelAction(client);
+                break;
             case ClientMessage.Voice:
                 Voice(world, client);
                 break;
             case ClientMessage.WarningSeen:
                 WarningSeen(client);
+                break;
+            case ClientMessage.RulesAccepted:
+                RulesAccepted(world, client);
                 break;
             case ClientMessage.KeepAlive:
                 break;
@@ -251,6 +287,16 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         else if (schema != CommandWire.SchemaHash) replies.Reject(client, "the client's commands are not the server's (another game version)");
         else if (!HubProtocol.IsPlayerId(name)) replies.Reject(client, "no valid player name");
         else Challenge(client, name!);
+    }
+
+    /// <summary>
+    /// The question for the server's mods, asked in the hello's place: they are sent and the connection is closed.
+    /// </summary>
+    void ModList(HubClient client)
+    {
+        if (client.Phase != ClientPhase.AwaitHello) client.BadMessages++;
+        else if (settings.ModParity is { } parity) replies.ModList(client, parity);
+        else replies.Reject(client, "the server does not tell its mods");
     }
 
     /// <summary>
@@ -304,13 +350,21 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             return;
         }
 
-        string identity = client.Connection.PeerIdentity ?? JoinProof.IdentityOf(client.PublicKey);
+        client.KeyId = JoinProof.IdentityOf(client.PublicKey);
+        string identity = client.Connection.PeerIdentity ?? (client.IsHost && settings.LocalSteamId != 0
+            ? JoinProof.SteamIdentity(settings.LocalSteamId)
+            : client.KeyId);
+
         if (moderation.Refusal(client, identity) is { } refusal) replies.Reject(client, refusal);
         else if (!client.IsHost && !allowlist.Admits(identity)) replies.Reject(client, AllowlistRefusal(identity));
         else
         {
+            moderation.NoteConnection(client, identity);
             client.PlayerId = identity;
             client.Phase = ClientPhase.Joining;
+
+            // A slow handshake must not use up the time its seat needs: the seat would be made for a client already refused.
+            client.JoiningSince = Stopwatch.GetTimestamp();
         }
     }
 
@@ -348,7 +402,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     {
         byte[] answer = HubProtocol.ReadAnswer(_reader);
         if (client.Phase < ClientPhase.Joining) client.BadMessages++;
-        else admins.Authenticate(client, client.Nonce!, answer);
+        else admins.Authenticate(client, client.Nonce!, answer, _clients);
     }
 
     /// <summary>
@@ -367,7 +421,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// </summary>
     void Command(World world, HubClient client)
     {
-        if (client.Seat is not { } seat) return;
+        if (client.Seat is not { } seat || seat.AwaitingRules) return;
 
         if (!wire.TryDecode(_reader, seat.Id, out var command, out _))
         {
@@ -379,7 +433,11 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         if (command is Player.OrderCommand order && MoveRoutes.Read(_reader) is { } routes) command = order with { Routes = routes };
 
         bool taken = _gate.Admit(world, command!, client.IsAdmin, out var admitted) == CommandVerdict.Accepted;
-        if (taken) world.Commands.Enqueue(admitted);
+        if (taken)
+        {
+            seat.LoadingView = null;
+            world.Commands.Enqueue(admitted);
+        }
 
         stats.CountCommand(taken);
     }
@@ -392,8 +450,14 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         var view = _reader.ReadVector3();
         if (client.Seat is not { } seat) return;
 
-        if (IsInWorld(view)) seat.ViewPosition = view;
-        else client.BadMessages++;
+        if (!IsInWorld(view))
+        {
+            client.BadMessages++;
+            return;
+        }
+
+        if (!seat.AwaitingRules) seat.LoadingView = null;
+        seat.ViewPosition = view;
     }
 
     /// <summary>
@@ -405,6 +469,8 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         var message = SeatInterestMessage.Read(_reader);
         if (client.Seat is not { } seat) return;
 
+        // The game first sends seat interest when the loading screen releases the session clock.
+        if (!seat.AwaitingRules) seat.LoadingView = null;
         if (message.View is { } view && IsInWorld(view)) seat.ViewPosition = view;
 
         var highlight = message.HighlightCentre is { } centre && IsInWorld(centre) ? centre : (Vector3?)null;
@@ -413,7 +479,8 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             || seat.Pointed != message.Pointed
             || seat.HighlightCentre != highlight
             || seat.HighlightReach != message.HighlightReach
-            || seat.AllSelectedGrids != message.AllSelectedGrids;
+            || seat.AllSelectedGrids != message.AllSelectedGrids
+            || seat.VoiceMuted != message.VoiceMuted;
 
         seat.Pointed = message.Pointed;
         seat.HighlightCentre = highlight;
@@ -425,17 +492,36 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         seat.Reach = message.Near > 0 ? new Player.PlayerSeat.ViewReach(message.Near, message.Gigantic > 0 ? message.Gigantic : message.Near) : null;
         seat.FormationDrag = message.FormationDrag;
         seat.SquadFormations = message.SquadFormations;
+        seat.VoiceMuted = message.VoiceMuted;
         client.WantedStreams = message.Wanted;
         if (publishedChanged) world.MarkSeatInterestChanged();
     }
 
     /// <summary>
-    /// A chat message: checked and delivered at once by the chat (a client not seated yet is ignored there).
+    /// A chat message: a quicksave or quickload command runs as the host's quick command when the server allows players the quick pair
+    /// (<see cref="ServerScaling.PlayerQuicksaves"/>; its checks and refusals are the chat's, <see cref="HubChat.QuickCommandChecked"/>, while
+    /// the server does not allow the pair the line is chat text like any unknown command); anything else is checked and delivered at once by
+    /// the chat (a client not seated yet is ignored there).
     /// </summary>
     void Chat(World world, HubClient client)
     {
-        var (channel, text) = HubProtocol.ReadChat(_reader);
-        chat.Receive(world, client, _clients, channel, text);
+        var (channel, text, customId) = HubProtocol.ReadChatMessage(_reader);
+        if (world.Settings.Server?.PlayerQuicksaves == true && HubChat.IsQuickCommand(text, out var kind))
+        {
+            if (chat.QuickCommandChecked(client)) host.Commands(world, client, kind);
+            return;
+        }
+
+        chat.Receive(world, client, _clients, channel, text, customId);
+    }
+
+    /// <summary>
+    /// A custom chat channel action (join, create, leave, delete, invite, kick, or setting update).
+    /// </summary>
+    void ChatChannelAction(HubClient client)
+    {
+        var (kind, channel, arg, flags) = HubProtocol.ReadChatChannelAction(_reader);
+        chatChannels.HandleAction(client, _clients, kind, channel, arg, flags);
     }
 
     /// <summary>
@@ -460,6 +546,33 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         }
 
         moderation.Seen(client, id);
+    }
+
+    /// <summary>
+    /// The player accepted the server's join rules; one from a connection that does not play yet is a bad message. Releases the seat into the world
+    /// when it was held awaiting acceptance, or re-sends the latest rules when the server's rules changed in the meantime.
+    /// </summary>
+    void RulesAccepted(World world, HubClient client)
+    {
+        string hash = _reader.ReadString() ?? "";
+        if (client.Phase != ClientPhase.Active)
+        {
+            client.BadMessages++;
+            return;
+        }
+
+        if (!rules.Accept(client, hash))
+        {
+            if (client.Seat is { AwaitingRules: true }) rules.Remind(client);
+            return;
+        }
+
+        if (client.Seat is { AwaitingRules: true } seat)
+        {
+            SeatJoiner.ReleaseRules(world, client, seat);
+            if (seat.ViewPosition is null) client.FallbackView = FirstCharacter(world, seat);
+            chatChannels.BroadcastRosters(_clients);
+        }
     }
 
     /// <summary>

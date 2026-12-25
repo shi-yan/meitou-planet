@@ -50,7 +50,7 @@ public sealed partial class ProductionSystem
         var table = world.Characters;
         ref var n = ref table.Next[slot];
         TaskStart.Stand(table, slot);
-        n.Task = (byte)CharacterTask.Prospect;
+        table.SetTask(slot, CharacterTask.Prospect);
         n.TaskTime = 0;
         table.Cold(slot)!.Prospecting = 0;
         _prospectors++;
@@ -111,7 +111,7 @@ public sealed partial class ProductionSystem
         var report = new ProspectReport((world.Prospected?.Serial ?? 0) + 1, at, world.ShownName(prospector, ShownPlace.Window), (int)skill,
             resources.ZoneName(at.X, at.Z) ?? "", (int)at.Y,
             (int)((skill * 0.01f * 6000 + 2000) * 0.2f), environment, found, SampleProspectMap(world, face, resources, at, skill * 0.01f),
-            world.WeatherAt(face, at)?.WindSpeed ?? 0) { Faction = world.Players.OfOrFirst(prospector).Index, Seat = seat };
+            WindSpeedAt(world, at, face) ?? 0) { Faction = world.Players.OfOrFirst(prospector).Index, Seat = seat };
         world.RecordProspect(seat, report);
     }
 

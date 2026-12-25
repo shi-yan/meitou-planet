@@ -270,6 +270,22 @@ public sealed class UiTextureStore : IDisposable
         TextureVersion++;
     }
 
+    /// Uploads an embedded image once per store. Missing resources leave the texture absent.
+    /// </summary>
+    internal bool EnsureEmbeddedImage(string name, string resource, bool srgb = true)
+    {
+        if (HasTexture(name)) return true;
+
+        using var stream = typeof(UiTextureStore).Assembly.GetManifestResourceStream(resource);
+        if (stream is null) return false;
+
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        SetImage(name, TextureLoader.LoadImage(bytes.ToArray()), srgb);
+
+        return true;
+    }
+
     /// <summary>
     /// Whether <paramref name="name"/> is resident in the store.
     /// </summary>

@@ -53,14 +53,12 @@ internal sealed class MotionMeshes : IDisposable
         uniform vec2 uNearPlanes;
         uniform vec2 uJitterNdc;
         out vec4 fragColour;
-        """ + DepthConvention.Glsl + MotionCamera.Glsl + """
+        """ + DepthConvention.Glsl + MotionCamera.Glsl + MotionCamera.ShownGlsl + """
         void main()
         {
             if (uAlphaThreshold > 0.0 && texture(uDiffuse, vUv).a < uAlphaThreshold) discard;
             float stored = texelFetch(uNearDepth, ivec2(gl_FragCoord.xy), 0).r;
-            if (depthIsSky(stored)) discard;
-            float zs = depthViewZ(stored, uNearPlanes), zf = depthViewZ(gl_FragCoord.z, uNearPlanes);
-            if (abs(zs - zf) > 0.002 * zs + 0.05) discard;
+            if (!motionShown(stored, depthViewZ(gl_FragCoord.z, uNearPlanes), uNearPlanes)) discard;
             vec2 now = vNow.xy / vNow.w - uJitterNdc;
             fragColour = vec4(motionUv(now, vPrevious, vec2(0.0)), 0.0, 0.0);
         }
@@ -147,6 +145,16 @@ internal sealed class MotionMeshes : IDisposable
     /// </summary>
     public static (Vector4, Vector4, Vector4) Rows(in Matrix4x4 p) =>
         (new Vector4(p.M11, p.M21, p.M31, p.M41), new Vector4(p.M12, p.M22, p.M32, p.M42), new Vector4(p.M13, p.M23, p.M33, p.M43));
+
+    /// <summary>
+    /// Compiles the mesh motion pipeline for <paramref name="formats"/> ahead of the first moving mesh draw.
+    /// </summary>
+    internal void Warm(AttachmentFormats formats)
+    {
+        var state = DrawState.For(formats, false, cull: CullMode.None, depthTest: false, depthWrite: false, blend: BlendState.Off,
+            mask: ColorMask.R | ColorMask.G);
+        _gpu.Pipelines.Get(state.Pipeline(_program.P, _layout, PrimitiveType.Triangles, formats, "mesh motion"));
+    }
 
     /// <summary>
     /// Opens the guest pass for the draws that follow (<see cref="Mesh"/>, <see cref="Draw"/>), then <see cref="End"/>.
@@ -279,6 +287,19 @@ internal readonly record struct MotionCamera(Matrix4x4 Relative, Matrix4x4 Previ
             if (!(previousClip.w > 0.0)) return vec2(0.0);
             vec2 velocity = (ndc - previousClip.xy / previousClip.w) * 0.5 + drift;
             return all(lessThanEqual(abs(velocity), vec2(65504.0))) ? velocity : vec2(0.0);
+        }
+        """ + "\n";
+
+    /// <summary>
+    /// The motion passes' depth test (after <see cref="DepthConvention.Glsl"/>): whether a surface at view depth <c>z</c> is what the scene depth
+    /// <c>stored</c> shows at the pixel, so only what is seen writes its motion.
+    /// </summary>
+    internal const string ShownGlsl = """
+        bool motionShown(float stored, float z, vec2 planes)
+        {
+            if (depthIsSky(stored)) return false;
+            float zs = depthViewZ(stored, planes);
+            return abs(zs - z) <= 0.002 * zs + 0.05;
         }
         """ + "\n";
 }

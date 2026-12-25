@@ -36,7 +36,7 @@ sealed class ServerHubHost : IDisposable
     /// <summary>
     /// The seconds between the log lines.
     /// </summary>
-    static readonly TimeSpan LogEvery = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan LogEvery = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// The hub.
@@ -52,6 +52,21 @@ sealed class ServerHubHost : IDisposable
     /// Ends the server with its host (<c>--stop-with-host</c>); null without it.
     /// </summary>
     readonly HostWatchdog? _watchdog;
+
+    /// <summary>
+    /// Dedicated server position history, independent of the web dashboard.
+    /// </summary>
+    readonly PlayerPositionHistory? _positions;
+
+    /// <summary>
+    /// Dedicated server 30-day economy statistics and monitoring, independent of the web dashboard.
+    /// </summary>
+    readonly Administration.EconomyMonitor? _economy;
+
+    /// <summary>
+    /// Dedicated server economy monitor, or null on client-hosted runs.
+    /// </summary>
+    internal Administration.EconomyMonitor? Economy => _economy;
 
     /// <summary>
     /// What the server says of itself to anyone who asks on its UDP port.
@@ -74,6 +89,11 @@ sealed class ServerHubHost : IDisposable
     long _loggedAt = Stopwatch.GetTimestamp();
 
     /// <summary>
+    /// Sends already counted in completed log intervals.
+    /// </summary>
+    long _loggedSends;
+
+    /// <summary>
     /// A host for a hub accepting on <paramref name="port"/> over the transport of <paramref name="options"/>, with the roster put in its player mode before
     /// the first client joins, the loose sound files of <paramref name="mods"/> named on the wire and the mods' <paramref name="commands"/> taken from
     /// players (docs/modding.md "Networked commands").
@@ -90,9 +110,14 @@ sealed class ServerHubHost : IDisposable
             Motd = options.Motd,
             ModParity = parity,
             HostToken = ResolveHostToken(options),
+            LocalSteamId = options.StopWithHost && SteamTransports.Wanted(options) ? SteamSession.Current?.Online?.LocalSteamId ?? 0 : 0,
             AdminPassword = ResolveAdminPassword(options),
             AllowlistFile = Multiplayer.ServerFiles.Allowlist,
             ModerationFile = Multiplayer.ServerFiles.Moderation,
+            RulesFile = Multiplayer.ServerFiles.Rules,
+            ChannelsFile = Multiplayer.ServerFiles.Channels,
+            PlayerChatChannels = options.PlayerChatChannels,
+            GlobalChatOptOut = options.GlobalChatOptOut,
             MaxPlayers = options.MaxPlayers,
             ChatLocalRadius = options.ChatLocalRadius,
             MeitouChatHighlight = !options.NoMeitouChatHighlight,
@@ -106,6 +131,11 @@ sealed class ServerHubHost : IDisposable
 
         _identity = new ServerIdentity(options, parity);
         if (listener is UdpServerListener udp) udp.Query = () => _identity.Info;
+        if (!options.StopWithHost)
+        {
+            _positions = new PlayerPositionHistory();
+            _economy = new Administration.EconomyMonitor();
+        }
         if (options.Public) _listing = new ServerListing(options.PublicPort ?? port);
     }
 
@@ -193,10 +223,44 @@ sealed class ServerHubHost : IDisposable
     public ReplicationHub Hub => _hub;
 
     /// <summary>
-    /// The world's tick profile over the time the last log line covers (<see cref="LogEvery"/>); null before the first line and when no tick ran
-    /// in that time. Written and read by the frame thread.
+    /// One log interval, complete or in progress. A paused interval has no profile and advances no game time.
     /// </summary>
-    internal TickWindow? Ticks { get; private set; }
+    internal sealed record Report(long At, long Epoch, double Seconds, double GameSeconds, double SendsPerSecond, TickWindow? Profile)
+    {
+        /// <summary>
+        /// Mean game milliseconds per step, the tick budget at 1x even across a cadence change.
+        /// </summary>
+        internal double? BudgetMs => Profile is null ? null : GameSeconds * 1000 / Profile.Ticks;
+
+        /// <summary>
+        /// Game seconds advanced per real second.
+        /// </summary>
+        internal double EffectiveSpeed => GameSeconds / Seconds;
+    }
+
+    /// <summary>
+    /// Last completed interval, shared by the dashboard history and live panel on the frame thread.
+    /// </summary>
+    internal Report? LastReport { get; private set; }
+
+    /// <summary>
+    /// Samples the current interval between ticks without resetting the log counters. Use the completed interval until enough time has
+    /// passed for a meaningful rate.
+    /// </summary>
+    internal Report? LiveReport(World world, long minimumMs)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(_loggedAt);
+        if (elapsed.TotalMilliseconds >= minimumMs) return Measure(world, elapsed.TotalSeconds);
+
+        return LastReport?.Epoch == world.Epoch ? LastReport : null;
+    }
+
+    /// <summary>
+    /// Tick and send rates share the same elapsed time for live figures and completed history.
+    /// </summary>
+    Report Measure(World world, double seconds) =>
+        new(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), world.Epoch, seconds, world.Profile.GameSeconds,
+            (Stats.Sends - _loggedSends) / seconds, TickWindow.Of(world));
 
     /// <summary>
     /// One loop frame: the hub takes the clients' messages and sends the state when it is due. <paramref name="tickMs"/> is the world's average
@@ -205,29 +269,38 @@ sealed class ServerHubHost : IDisposable
     public void Frame(World world, double tickMs)
     {
         _hub.Frame(world);
+        _positions?.Sample(_hub, world);
+        if (_economy is not null)
+        {
+            world.Economy ??= _economy;
+            _economy.Sample(world);
+        }
         _watchdog?.Observe(_hub.HostConnected, _hub.HostLeft);
         _identity.Update(_hub, world);
         TellHostOfListing();
-        if (Stopwatch.GetElapsedTime(_loggedAt) < LogEvery) return;
+        long now = Stopwatch.GetTimestamp();
+        var elapsed = Stopwatch.GetElapsedTime(_loggedAt, now);
+        if (elapsed < LogEvery) return;
 
-        _loggedAt = Stopwatch.GetTimestamp();
+        _loggedAt = now;
         string time = DateTime.Now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         var paths = world.SystemOf<Meitou.Simulation.Movement.MovementSystem>()?.Paths;
         string routes = $"routes {paths?.RoutesAccepted} accepted {paths?.RoutesRejected} rejected";
         Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"{time} {_hub.Stats.Summary()}; {routes}; world tick {tickMs:0.00} ms"));
-        LogTickProfile(world, time);
+        LogTickProfile(world, time, elapsed.TotalSeconds);
     }
 
     /// <summary>
     /// The line after the hub's: the world's tick profile summed since the last one (the loop keeps it on while the hub runs), as ms a tick by
     /// phase, system, slow world system and part (<see cref="TickProfileText.Summary"/>); none when no tick ran. The window is kept for the
-    /// dashboard (<see cref="Ticks"/>) and the profile then starts over.
+    /// dashboard (<see cref="LastReport"/>) and the profile then starts over.
     /// </summary>
-    void LogTickProfile(World world, string time)
+    void LogTickProfile(World world, string time, double seconds)
     {
-        Ticks = TickWindow.Of(world);
-        if (Ticks is { } window) Console.WriteLine($"{time} tickprof  {TickProfileText.Summary(window)}");
+        LastReport = Measure(world, seconds);
+        _loggedSends = Stats.Sends;
+        if (LastReport.Profile is { } window) Console.WriteLine($"{time} tickprof  {TickProfileText.Summary(window)}");
 
         world.Profile.Clear();
     }
@@ -251,5 +324,7 @@ sealed class ServerHubHost : IDisposable
         _listing?.Dispose();
         _hosting?.Dispose();
         _hub.Dispose();
+        _positions?.Dispose();
+        _economy?.Dispose();
     }
 }

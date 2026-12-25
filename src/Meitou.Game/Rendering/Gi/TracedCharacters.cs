@@ -32,8 +32,10 @@ sealed unsafe class TracedCharacters : IDisposable
         layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Float4 { vec4 v; };
         layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Word { uint v; };
         layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Words { uvec2 v; };
+        {{CharacterBulgeArena.OctDecodeGlsl}}
 
-        vec3 skinVertex(uvec2 vertices, mat4 model, uint boneBase, uint morphBase, uint f, uint index, out vec2 uv, out bool hidden, out mat3 turn)
+        vec3 skinVertex(uvec2 vertices, mat4 model, uint boneBase, uint morphBase, uint f, uint regions, uint index, out vec2 uv, out bool hidden,
+            out mat3 turn)
         {
             uvec2 at = offsetBy(vertices, index * {{GpuVertex.CharacterSize}}u);
             vec3 position = Float3(at).v;
@@ -50,24 +52,40 @@ sealed unsafe class TracedCharacters : IDisposable
                    + bones[b + ((packedBones >> 16u) & 255u)] * weights.z + bones[b + (packedBones >> 24u)] * weights.w;
             }
             vec3 local = position;
-            uint slot = floatBitsToUint(colour.x);
-            if (morphBase != 0u && slot != 0u && slot < 0x1000000u) local += deltas[morphBase + slot].xyz;
+            if (morphBase != 0u)
+            {
+                if ((morphBase & {{CharacterShaders.BulgeDeltaBit}}u) != 0u)
+                    local += uintBitsToFloat(bulgeDeltas[(morphBase & 0x7FFFFFFFu) + index].xyz);
+                else
+                {
+                    uint slot = floatBitsToUint(colour.x);
+                    if (slot != 0u && slot < 0x1000000u) local += deltas[morphBase + slot].xyz;
+                }
+            }
             uint marks = uint(colour.y + 0.5);
-            hidden = ((marks & (f >> 12u) & 15u) | ((marks >> 4u) & (f >> 18u) & 1023u) | ((marks >> 14u) & (f >> 28u) & 1u)) != 0u;
-            if ((f & {{CharacterShaders.HeadOnly}}u) != 0u) hidden = (marks & {{CharacterContent.HeadBit}}u) == 0u;
-            uint side = (f >> 16u) & 3u;
-            // On the body, bits 16-17 are its hidden hands (CharacterContent.BodyMark, HandShift); elsewhere the boots' collapsed side.
+            // The colour pass's hidden limbs, parts and regions (CharacterShaders.Vertex; regions: the body's, the job model's w).
             bool bodyVertex = (marks & {{CharacterContent.BodyMark}}u) != 0u;
-            if (bodyVertex && ((marks >> {{CharacterContent.HandShift}}u) & side) != 0u) hidden = true;
+            uint partBit = 1u << ((marks >> {{CharacterContent.PartShift}}u) & 15u) >> 1u;
+            uint regionBit = bodyVertex ? 1u << ((marks >> {{CharacterContent.RegionShift}}u) & 31u) >> 1u : 0u;
+            uint hiddenMarks = (marks & (f >> 12u) & 15u) | ((marks >> 14u) & (f >> 28u) & 1u) | (partBit & (f >> 18u) & 1023u);
+            hidden = (hiddenMarks | (regionBit & regions)) != 0u;
+            if ((f & {{CharacterShaders.HeadOnly}}u) != 0u) hidden = (marks & {{CharacterContent.HeadBit}}u) == 0u;
+            // The boots' collapsed side (the body has none).
+            uint side = (f >> 16u) & 3u;
             if (!bodyVertex && ((side == 1u && position.x >= 0.0) || (side == 2u && position.x < 0.0))) hidden = true;
             mat4 placed = model * sk;
             turn = mat3(placed);
             return (placed * vec4(local, 1.0)).xyz;
         }
 
-        // The vertex's own normal (snorm16 x 4 at byte 12), as stored.
-        vec3 sourceNormal(uvec2 vertices, uint index)
+        // The vertex's own normal (snorm16 x 4 at byte 12), or its GPU-baked bulge normal when bulged.
+        vec3 sourceNormal(uvec2 vertices, uint morphBase, uint index)
         {
+            if ((morphBase & {{CharacterShaders.BulgeDeltaBit}}u) != 0u)
+            {
+                uint packedN = bulgeDeltas[(morphBase & 0x7FFFFFFFu) + index].w;
+                if (packedN != {{CharacterBulgeArena.NormalUnchanged}}u) return octDecode(unpackSnorm2x16(packedN));
+            }
             uvec2 packed = Words(offsetBy(vertices, index * {{GpuVertex.CharacterSize}}u + 12u)).v;
             return vec3(unpackSnorm2x16(packed.x), unpackSnorm2x16(packed.y).x);
         }
@@ -88,6 +106,7 @@ sealed unsafe class TracedCharacters : IDisposable
         layout(set = 0, binding = 1, std430) readonly buffer Morphs { vec4 deltas[]; };
         struct Job { mat4 model; uvec2 vertices; uvec2 indices; uvec2 target; uint triangles; uint boneBase; uint morphBase; uint flags; uint first; uint pad1; };
         layout(set = 0, binding = 2, std430) readonly buffer Jobs { Job jobs[]; };
+        layout(set = 0, binding = 3, std430) readonly buffer BulgeDeltas { uvec4 bulgeDeltas[]; };
         layout(push_constant) uniform Count { uint jobCount; uint triangleCount; } pc;
         layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Corners { uvec3 v; };
         layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer OutPosition { vec3 v; };
@@ -111,6 +130,7 @@ sealed unsafe class TracedCharacters : IDisposable
             uint t = g - job.first;
             if (t >= job.triangles) return;
             mat4 model = mat4(vec4(job.model[0].xyz, 0.0), vec4(job.model[1].xyz, 0.0), vec4(job.model[2].xyz, 0.0), vec4(job.model[3].xyz, 1.0));
+            uint regions = uint(job.model[3].w + 0.5);   // the body's hidden regions (CharacterRenderer.AddRayPart)
             uvec3 tri = Corners(offsetBy(job.indices, t * 12u)).v;
             vec3 p[3];
             vec2 uv[3];
@@ -119,7 +139,7 @@ sealed unsafe class TracedCharacters : IDisposable
             {
                 bool h;
                 mat3 turn;
-                p[k] = skinVertex(job.vertices, model, job.boneBase, job.morphBase, job.flags, tri[k], uv[k], h, turn);
+                p[k] = skinVertex(job.vertices, model, job.boneBase, job.morphBase, job.flags, regions, tri[k], uv[k], h, turn);
                 hidden = hidden || h;
             }
             for (int k = 0; k < 3; k++)
@@ -149,6 +169,7 @@ sealed unsafe class TracedCharacters : IDisposable
         layout(set = 0, binding = 1, std430) readonly buffer Morphs { vec4 deltas[]; };
         struct Job { mat4 model; uvec2 vertices; uvec2 target; uint vertexCount; uint boneBase; uint morphBase; uint flags; uint first; uint pad0; uint pad1; uint pad2; };
         layout(set = 0, binding = 2, std430) readonly buffer Jobs { Job jobs[]; };
+        layout(set = 0, binding = 3, std430) readonly buffer BulgeDeltas { uvec4 bulgeDeltas[]; };
         layout(push_constant) uniform Count { uint jobCount; uint vertexCount; } pc;
         layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer OutPosition { vec3 v; };
         layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer OutUv { vec2 v; };
@@ -170,12 +191,13 @@ sealed unsafe class TracedCharacters : IDisposable
             uint v = g - job.first;
             if (v >= job.vertexCount) return;
             mat4 model = mat4(vec4(job.model[0].xyz, 0.0), vec4(job.model[1].xyz, 0.0), vec4(job.model[2].xyz, 0.0), vec4(job.model[3].xyz, 1.0));
+            uint regions = uint(job.model[3].w + 0.5);   // the body's hidden regions (CharacterRenderer.AddRayPart)
             vec2 uv;
             bool hidden;
             mat3 turn;
-            vec3 pos = skinVertex(job.vertices, model, job.boneBase, job.morphBase, job.flags, v, uv, hidden, turn);
+            vec3 pos = skinVertex(job.vertices, model, job.boneBase, job.morphBase, job.flags, regions, v, uv, hidden, turn);
             uvec2 to = offsetBy(job.target, v * {{Stride}}u);
-            // A hidden vertex writes NaN: Vulkan RT treats any triangle with a NaN vertex as inactive (never hit; Flags is in Piece so changes rebuild).
+            // A hidden vertex writes NaN: Vulkan RT treats any triangle with a NaN vertex as inactive (never hit; Flags and Regions are in Piece so changes rebuild).
             OutPosition(to).v = hidden ? vec3(uintBitsToFloat(0x7FC00000u)) : pos;
             OutUv(offsetBy(to, {{GpuVertex.UvOffset}}u)).v = uv;
         }
@@ -380,10 +402,11 @@ sealed unsafe class TracedCharacters : IDisposable
     int _held;
 
     /// <summary>
-    /// What a character's structure was built over: per geometry its group, level, unique vertex count, triangle count, hide flags (so a limb or
-    /// hide-mask change triggers a full build instead of a refit across active/inactive NaN triangles) and whether it is opaque.
+    /// What a character's structure was built over: per geometry its group, level, unique vertex count, triangle count, hide flags and hidden
+    /// regions (the job matrix's M44 as bits; so a limb, hide-mask or region change triggers a full build instead of a refit across active/inactive
+    /// NaN triangles) and whether it is opaque.
     /// </summary>
-    readonly record struct Piece(GpuObjectPart Group, int Level, int Vertices, int Triangles, uint Flags, bool Opaque);
+    readonly record struct Piece(GpuObjectPart Group, int Level, int Vertices, int Triangles, uint Flags, uint Regions, bool Opaque);
 
     /// <summary>
     /// A character's structure and the skinned vertices it is built over.
@@ -488,7 +511,10 @@ sealed unsafe class TracedCharacters : IDisposable
         _scratch = scratch;
         _surfels = new CharacterSurfels(ctx);
         _program = ctx.Shaders.Compute(SkinIndexed, "traced characters",
-            [(0, DescriptorType.StorageBuffer), (1, DescriptorType.StorageBuffer), (2, DescriptorType.StorageBuffer)]);
+        [
+            (0, DescriptorType.StorageBuffer), (1, DescriptorType.StorageBuffer), (2, DescriptorType.StorageBuffer),
+            (3, DescriptorType.StorageBuffer),
+        ]);
         _pipeline = ctx.Pipelines.Get(new ComputePipelineDesc(_program, "traced characters"));
     }
 
@@ -616,7 +642,8 @@ sealed unsafe class TracedCharacters : IDisposable
         foreach (var part in c.Parts)
         {
             int n = part.Group.Count[part.Level] / 3;
-            _pieces.Add(new Piece(part.Group, part.Level, VertexCount(part.Group), n, part.Flags, part.AlphaCut <= 0));
+            _pieces.Add(new Piece(part.Group, part.Level, VertexCount(part.Group), n, part.Flags, BitConverter.SingleToUInt32Bits(part.Model.M44),
+                part.AlphaCut <= 0));
             count += n;
         }
 
@@ -758,9 +785,11 @@ sealed unsafe class TracedCharacters : IDisposable
     void Record(CommandList cmd, CharacterRenderer people, long frame)
     {
         cmd.BeginLabel("traced characters");
+        _ctx.MarkStep(cmd, "gi scene, character skin");
         ClearNew(cmd);
         DispatchSkinning(cmd, people);
         cmd.Barrier(BarrierBatch.Full);
+        _ctx.MarkStep(cmd, "gi scene, character blas");
         RefitOrBuild(cmd, frame);
         Stamp(cmd, 1);
         cmd.EndLabel();
@@ -792,13 +821,15 @@ sealed unsafe class TracedCharacters : IDisposable
         var list = _ctx.Frame.Constants.Write<Job>(CollectionsMarshal.AsSpan(_jobs), 256);
         var palettes = people.RayBones;
         var morphs = people.RayMorphs is { Size: > 0 } m ? m : palettes;
+        var bulges = people.RayBulgeDeltas is { Size: > 0 } b ? b : morphs;
 
-        var infos = stackalloc DescriptorBufferInfo[3];
+        var infos = stackalloc DescriptorBufferInfo[4];
         infos[0] = new DescriptorBufferInfo(_ctx.Device.BufferAt(palettes.Buffer.Index), palettes.Offset, palettes.Size);
         infos[1] = new DescriptorBufferInfo(_ctx.Device.BufferAt(morphs.Buffer.Index), morphs.Offset, morphs.Size);
         infos[2] = new DescriptorBufferInfo(_ctx.Device.BufferAt(list.Handle.Index), list.Offset, (ulong)(_jobs.Count * Job.Size));
-        var writes = stackalloc WriteDescriptorSet[3];
-        for (int i = 0; i < 3; i++)
+        infos[3] = new DescriptorBufferInfo(_ctx.Device.BufferAt(bulges.Buffer.Index), bulges.Offset, bulges.Size);
+        var writes = stackalloc WriteDescriptorSet[4];
+        for (int i = 0; i < 4; i++)
         {
             writes[i] = new WriteDescriptorSet
             {
@@ -811,7 +842,7 @@ sealed unsafe class TracedCharacters : IDisposable
         }
 
         cmd.BindPipeline(_pipeline);
-        cmd.PushDescriptors(_program, 0, new ReadOnlySpan<WriteDescriptorSet>(writes, 3), GpuBindPoint.Compute);
+        cmd.PushDescriptors(_program, 0, new ReadOnlySpan<WriteDescriptorSet>(writes, 4), GpuBindPoint.Compute);
         var count = new Counts { Jobs = (uint)_jobs.Count, Vertices = (uint)_jobVertices };
         cmd.PushConstants(_program, GpuStage.Compute, in count);
         cmd.Dispatch((uint)((_jobVertices + 63) / 64));
@@ -903,9 +934,9 @@ sealed unsafe class TracedCharacters : IDisposable
     int _gatherSlots, _expandVertices;
 
     /// <summary>
-    /// This frame's palettes and morphs (the gather skins its surfels as the frame draws them).
+    /// This frame's palettes, morphs and bulge deltas (the gather skins its surfels as the frame draws them).
     /// </summary>
-    GpuBufferBinding _bones, _morphs;
+    GpuBufferBinding _bones, _morphs, _bulgeDeltas;
 
     /// <summary>
     /// Timestamp of the previous <see cref="PlanLight"/> call, for frame-rate-independent surfel temporal blending.
@@ -933,9 +964,9 @@ sealed unsafe class TracedCharacters : IDisposable
     public (int Slots, int Vertices) LightCounts => (_gatherSlots, _expandVertices);
 
     /// <summary>
-    /// This frame's palettes and morphs.
+    /// This frame's palettes, morphs and bulge deltas.
     /// </summary>
-    public (GpuBufferBinding Bones, GpuBufferBinding Morphs) Palettes => (_bones, _morphs);
+    public (GpuBufferBinding Bones, GpuBufferBinding Morphs, GpuBufferBinding BulgeDeltas) Palettes => (_bones, _morphs, _bulgeDeltas);
 
     /// <summary>
     /// The characters whose turn it is (<see cref="CharacterLightShaders.Period"/>) and whose parts' maps are made: their surfels to gather and their
@@ -948,6 +979,7 @@ sealed unsafe class TracedCharacters : IDisposable
         (_gatherSlots, _expandVertices) = (0, 0);
         _bones = people.RayBones;
         _morphs = people.RayMorphs is { Size: > 0 } m ? m : _bones;
+        _bulgeDeltas = people.RayBulgeDeltas is { Size: > 0 } b ? b : _morphs;
         CharacterLightShaders.StepFrameTime(ref _lastPlanTick, ref _frameSeconds);
 
         foreach (var (c, entry, _, skin) in _shown)

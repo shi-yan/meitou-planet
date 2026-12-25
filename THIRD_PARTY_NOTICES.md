@@ -37,15 +37,12 @@ THE SOFTWARE.
 ## AMD FidelityFX SDK
 
 `src/Meitou.Game/Rendering/Upscalers/FfxApi.cs` declares the FidelityFX API's type constants, flags and
-structures following the SDK's public headers (`ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`, SDK v1.1.4), and FSR 4's
-version query, override and upscale version descriptors and Vulkan backend type following FSR SDK 2.4.0's (`ffx_api.h`,
-`ffx_api_vk.h`, `ffx_upscale.h`). The FidelityFX library itself (`amd_fidelityfx_vk.dll`, or `libamd_fidelityfx_vk.so`) and
-FSR 4's upscaler library are not part of this repository; they are loaded at run time when the user provides them. The
-Linux `libamd_fidelityfx_vk.so` is an unofficial build of SDK 1.1.4
-modified for Linux (built from AMD's MIT-licensed source at tag v1.1.4 with `tools/patches/fidelityfx-sdk-1.1.4-linux.patch` by
-`tools/scripts/build-ffx-linux.sh`), not provided by AMD; the licence text
-travels with it as `LICENSE-FidelityFX.txt`. The Linux release zip includes that build, the Windows zip AMD's signed prebuilt DLL;
-both carry AMD's licence in `licenses/AMD`.
+structures following SDK 1.1.4's public headers (`ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`) and SDK 2.4.0's
+(`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`, `ffx_framegeneration.h`, `ffx_api_framegeneration_vk.h`).
+The Windows release includes AMD's signed SDK 1.1.4 and 2.4.0 Vulkan DLLs. Linux includes an unofficial SDK 1.1.4
+build from AMD's MIT-licensed source at tag v1.1.4, with the Linux and external-FG patches in `tools/patches/`,
+built by `tools/scripts/build-ffx-linux.sh`. Both releases carry AMD's licenses in `licenses/AMD`.
+No release includes a Linux FSR 4 library: the player supplies it. The libraries are downloaded or built during packaging and loaded at run time.
 
 ```
 Copyright (C) 2024 Advanced Micro Devices, Inc.
@@ -156,6 +153,7 @@ Used as packages (not copied into this repository); each is distributed under it
 | --- | --- | --- |
 | AndanteSoft.CoreMathSharp 1.0.0 (a managed port of CORE-MATH, with parts of musl) | `Meitou.Data`, `Meitou.Simulation` (correctly rounded float math) | MIT. Copyright (c) 2026 Andante, (c) 2023–2025 Alexei Sibidanov, (c) 2005–2020 Rich Felker, et al. |
 | StbImageSharp 2.30.16 | `Meitou.Data` (PNG/TGA/JPG/BMP textures) | Unlicense OR MIT |
+| SharpGLTF.Core 1.0.7 | `Meitou.Game` (static GLB models) | MIT. Copyright (c) 2026 Vicente Penades |
 | Silk.NET.Windowing, .Input 2.23.0 (and their Silk.NET dependencies: Core, Maths, GLFW, Input/Windowing Common and Glfw) | `src/Meitou.Game/Rendering/Display`, `src/Meitou.Game`, `tools/Meitou.ModelViewer` | MIT |
 | Ultz.Native.GLFW 3.4.0 (ships `glfw3.dll`) | `tools/Meitou.ModelViewer`, via Silk.NET | Zlib |
 | Silk.NET.Vulkan, .Vulkan.Extensions.KHR, .Vulkan.Extensions.EXT 2.23.0 | `src/Meitou.Game/Rendering` | MIT |
@@ -171,6 +169,7 @@ Used as packages (not copied into this repository); each is distributed under it
 | DiscordRichPresence 1.6.1.70 and Newtonsoft.Json 13.0.1 | `src/Meitou.Game/Host` (Discord desktop activity) | MIT |
 | Concentus 2.2.3 (pure-managed C# Opus codec) | `src/Meitou.Game/Audio`, `src/Meitou.Game/Multiplayer` (multiplayer proximity voice chat) | BSD-3-Clause |
 | Lib.Harmony 3.0.0-rc.7 (ships `0Harmony.dll` with MonoMod and Mono.Cecil merged in; notices under [Harmony](#harmony)) | `src/Meitou.Game` (Mods/; code mods patch the game through it) | MIT |
+| ZstdNet 1.6.0 with Zstandard | `src/Meitou.Simulation/Replication` (segment compression) | BSD-3-Clause, see below |
 | LiteNetLib 2.1.5 | `src/Meitou.Simulation/Replication/Transport` (the UDP replication transport: reliable-ordered channels, fragmentation, MTU discovery, keep-alive over UDP) | MIT. Copyright (c) 2025 Ruslan Pyrch |
 | BepuPhysics, BepuUtilities 2.4.0 | `src/Meitou.Simulation` (ragdoll physics); also in the code-mod reference package `Meitou.References`, with the licence text in its `licenses/Apache-2.0.txt` | Apache-2.0 |
 | Microsoft.Extensions.DependencyModel 9.0.9, Microsoft.DotNet.PlatformAbstractions 3.1.6 | `src/Meitou.Game`, via Silk.NET.Core | MIT |
@@ -423,4 +422,72 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## ZstdNet
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2016-2026, SKB Kontur
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Zstandard
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

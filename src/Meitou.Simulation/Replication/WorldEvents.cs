@@ -77,8 +77,7 @@ public abstract class WorldEvent
 
     /// <summary>
     /// Whether a client that sets <see cref="EventStreams.Derived"/> makes this event itself from the snapshots, so the server does not send it to
-    /// it (docs/replication.md "Derived effects"): the melee impact sounds and the knock-out sound, the parries' sparks and the blood marks but the
-    /// bursts.
+    /// it (docs/replication.md "Derived effects").
     /// </summary>
     public virtual bool Derivable => false;
 }
@@ -123,7 +122,7 @@ public sealed class SoundWorldEvent : WorldEvent
     public override WorldEventKind Kind => WorldEventKind.Sound;
 
     /// <inheritdoc />
-    public override bool Derivable => Sound.Kind is SoundKind.Blocked or SoundKind.Hit or SoundKind.Down or SoundKind.Alert
+    public override bool Derivable => Sound.Kind is SoundKind.Hit or SoundKind.Down or SoundKind.Alert
         or SoundKind.WallBroken or SoundKind.Shot or SoundKind.BoltStuck;
 }
 
@@ -178,9 +177,6 @@ public sealed class SparkWorldEvent(long tick, CharacterId who, Vector3 position
 
     /// <inheritdoc />
     public override WorldEventKind Kind => WorldEventKind.BlockSpark;
-
-    /// <inheritdoc />
-    public override bool Derivable => true;
 }
 
 /// <summary>
@@ -192,6 +188,15 @@ public sealed class FloaterWorldEvent(long tick, in Floater floater) : WorldEven
     /// The floater; on a replica its words are made again from its kind in the replica's language (<see cref="Floater.Phrase"/>).
     /// </summary>
     public Floater Floater { get; } = floater;
+
+    /// <summary>
+    /// This event with damage tint flags resolved for <paramref name="viewer"/>, or <c>this</c> when nothing changes.
+    /// </summary>
+    public FloaterWorldEvent ForViewer(EventViewer viewer)
+    {
+        var resolved = Floater.ForViewer(viewer.Faction, viewer.Seat, out bool changed);
+        return changed ? new FloaterWorldEvent(Tick, in resolved) : this;
+    }
 
     /// <inheritdoc />
     public override WorldEventKind Kind => WorldEventKind.Floater;

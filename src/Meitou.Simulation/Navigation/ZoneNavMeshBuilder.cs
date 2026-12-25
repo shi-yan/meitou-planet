@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using DotRecast.Recast;
 
 namespace Meitou.Simulation.Navigation;
@@ -62,9 +63,10 @@ internal static class ZoneNavMeshBuilder
         readonly float _pad;
 
         /// <summary>
-        /// Buckets the zone's triangles (<paramref name="verts"/>, <paramref name="indices"/>) and volumes by tile.
+        /// Buckets the zone's triangles (<paramref name="verts"/>, first <paramref name="indexCount"/> entries of <paramref name="indices"/>) and
+        /// volumes by tile.
         /// </summary>
-        public TileBuckets(ZoneGeometry g, NavBuildSettings s, int tilesPerSide, float tileWorld, float[] verts, int[] indices)
+        public TileBuckets(ZoneGeometry g, NavBuildSettings s, int tilesPerSide, float tileWorld, float[] verts, int[] indices, int indexCount)
         {
             _g = g;
             _tilesPerSide = tilesPerSide;
@@ -84,16 +86,16 @@ internal static class ZoneNavMeshBuilder
                 MeshSolids[i] = [];
             }
 
-            AddTriangles(verts, indices);
+            AddTriangles(verts, indices, indexCount);
             AddVolumes();
         }
 
         /// <summary>
         /// Buckets each triangle by its box.
         /// </summary>
-        void AddTriangles(float[] verts, int[] indices)
+        void AddTriangles(float[] verts, int[] indices, int indexCount)
         {
-            for (int t = 0; t < indices.Length; t += 3)
+            for (int t = 0; t < indexCount; t += 3)
             {
                 float x0 = float.MaxValue, x1 = float.MinValue, z0 = float.MaxValue, z1 = float.MinValue;
                 for (int k = 0; k < 3; k++)
@@ -177,13 +179,28 @@ internal static class ZoneNavMeshBuilder
         times = new NavBuildTimes();
         int tilesPerSide = TilesPerSide(g, s);
         float tileWorld = s.TileCells * s.CellSize;
-        var verts = g.Vertices.ToArray();
-        var indices = g.Indices.ToArray();
-        var areas = g.Areas.Select(a => (int)a).ToArray();
+        var verts = g.Vertices.Count == 0 ? [] : NavTilePool.Floats.Rent(g.Vertices.Count);
+        var indices = g.Indices.Count == 0 ? [] : NavTilePool.Ints.Rent(g.Indices.Count);
+        var areas = g.Areas.Count == 0 ? [] : NavTilePool.Ints.Rent(g.Areas.Count);
+        RcPolyMesh?[] meshes;
+        HeightGrid?[]?[] details;
+        try
+        {
+            CollectionsMarshal.AsSpan(g.Vertices).CopyTo(verts);
+            CollectionsMarshal.AsSpan(g.Indices).CopyTo(indices);
+            var areaSrc = CollectionsMarshal.AsSpan(g.Areas);
+            for (int i = 0; i < areaSrc.Length; i++) areas[i] = areaSrc[i];
 
-        // Bucket the triangles and the volumes by tile.
-        var buckets = new TileBuckets(g, s, tilesPerSide, tileWorld, verts, indices);
-        var (meshes, details) = BuildTiles(g, s, verts, indices, areas, buckets, tilesPerSide, tileWorld, times, reuse);
+            // Bucket the triangles and the volumes by tile.
+            var buckets = new TileBuckets(g, s, tilesPerSide, tileWorld, verts, indices, g.Indices.Count);
+            (meshes, details) = BuildTiles(g, s, verts, indices, areas, buckets, tilesPerSide, tileWorld, times, reuse);
+        }
+        finally
+        {
+            NavTilePool.Floats.Return(verts);
+            NavTilePool.Ints.Return(indices);
+            NavTilePool.Ints.Return(areas);
+        }
 
         var watch = Stopwatch.StartNew();
         var mesh = NavTileStitcher.Stitch(g, s, meshes, tilesPerSide, tileWorld, details);
@@ -277,16 +294,14 @@ internal static class ZoneNavMeshBuilder
         SeedPruner.Prune(mesh, g, s);
 
         // A ruin's floor outside its destroyed boundary lies under walls without collision: dropped, so no border closure or hull join keeps it
-        // again.
+        // again. Judged by area, as a thin strip along a zone border can have its centre in a wall and still join the two zones' floors (#3634).
         if (g.DestroyedOutline is { } outline)
         {
             for (int p = 0; p < mesh.PolygonCount; p++)
             {
-                if (mesh.Kept[p])
-                {
-                    var c = mesh.Centre(p);
-                    mesh.Kept[p] = NavGeometry.InsideOutline(outline, new Vector2(c.X, c.Z));
-                }
+                if (!mesh.Kept[p]) continue;
+                var corners = mesh.Polygons[p].Select(v => new Vector2(mesh.Vertices[v].X, mesh.Vertices[v].Z)).ToArray();
+                mesh.Kept[p] = NavGeometry.InsideShare(outline, corners) >= 0.5f;
             }
 
             mesh = mesh.WithoutPruned();

@@ -23,6 +23,11 @@ public sealed record ReplicaFrame(WorldSnapshot Previous, WorldSnapshot Current,
     public long Tick => Current.Tick;
 
     /// <summary>
+    /// Wire epoch and receive queue and decode timestamps, all from the receive thread.
+    /// </summary>
+    internal (int Epoch, long Queued, long Started) Timing { get; init; }
+
+    /// <summary>
     /// Which frame of the connection this is: 1 for the first applied, one more for each next (0 for a pair made elsewhere).
     /// </summary>
     public long Sequence { get; init; }
@@ -161,6 +166,8 @@ public sealed class ReplicaConnection : IDisposable
         _link.AdminAnswered += OnAdminAnswered;
         _link.ChatReceived += line => _chat.Enqueue(new ChatArrival(line, default) { Epoch = Latest?.Epoch ?? 0 });
         _link.ChatRefused += refusal => _chat.Enqueue(new ChatArrival(null, refusal));
+        _link.ChatChannelsReceived += _channelRosters.Enqueue;
+        _link.ChatChannelNoticeReceived += _channelNotices.Enqueue;
         _link.VoiceReceived += packet => Volatile.Read(ref _onVoice)?.Invoke(packet);
         _link.WarningReceived += _warnings.Enqueue;
         Remote = remote;
@@ -187,6 +194,11 @@ public sealed class ReplicaConnection : IDisposable
     /// The server's greeting when it sent one (<c>--motd</c>); null otherwise.
     /// </summary>
     public string? Motd => _link.Motd;
+
+    /// <summary>
+    /// The server's join rules when it sent any (<c>multiplayer/rules.txt</c>); null otherwise.
+    /// </summary>
+    public ServerRulesPayload? ServerRules => _link.ServerRules;
 
     /// <summary>
     /// Whether the link has ended: the server closed it or refused this client (a kick), or the network lost it.
@@ -294,7 +306,7 @@ public sealed class ReplicaConnection : IDisposable
     /// <summary>
     /// How many of the newest frames <see cref="Recent"/> holds.
     /// </summary>
-    const int RecentFrames = 12;
+    const int RecentFrames = 16;
 
     /// <summary>
     /// The newest frames of the current world, the oldest first, replaced whole by the receive thread: what the picture is chosen from
@@ -377,7 +389,11 @@ public sealed class ReplicaConnection : IDisposable
         _tick = tick;
 
         var previous = newWorld ? snapshot : _latest!.Current;
-        var frame = new ReplicaFrame(previous, snapshot, _epoch.Local, now, _interval) { Sequence = ++_sequence };
+        var frame = new ReplicaFrame(previous, snapshot, _epoch.Local, now, _interval)
+        {
+            Sequence = ++_sequence,
+            Timing = (epoch, _link.FrameQueuedAt, _link.FrameStartedAt),
+        };
         Volatile.Write(ref _recent, newWorld ? [frame] : [.. _recent.TakeLast(RecentFrames - 1), frame]);
         Volatile.Write(ref _latest, frame);
     }
@@ -452,6 +468,11 @@ public sealed class ReplicaConnection : IDisposable
     public HostReply? LastHostReply { get; private set; }
 
     /// <summary>
+    /// The last completed save answer, kept separately so a moderation reply in the same frame cannot hide it from the quicksave shortcut.
+    /// </summary>
+    internal HostReply? LastSaveReply { get; private set; }
+
+    /// <summary>
     /// The host replies so far, which numbers each (<see cref="HostReply.Serial"/>).
     /// </summary>
     int _hostReplies;
@@ -483,13 +504,14 @@ public sealed class ReplicaConnection : IDisposable
 
     /// <summary>
     /// Asks the server to carry out a host request (a moderation request refused unless <see cref="IsAdmin"/>, any other unless <see cref="IsHost"/>;
-    /// a feedback save goes through <see cref="AskHost"/>); the answer lands in <see cref="LastHostReply"/>.
+    /// a feedback save and the world settings go through <see cref="AskHost"/>); the answer lands in <see cref="LastHostReply"/>.
     /// </summary>
     public bool SendHostRequest(HostRequestKind kind, string text) => _link.SendHostRequest(kind, text);
 
     /// <summary>
     /// Sends a host request and waits for the server's answer of that kind; null when it could not be sent, the connection ended or no answer came
-    /// within <paramref name="timeout"/>. A feedback save's answer comes only here, never to <see cref="LastHostReply"/>.
+    /// within <paramref name="timeout"/>. A feedback save's and the world settings' answers come only here, never to
+    /// <see cref="LastHostReply"/>.
     /// </summary>
     public async Task<HostResult?> AskHost(HostRequestKind kind, string text, TimeSpan timeout)
     {
@@ -553,9 +575,14 @@ public sealed class ReplicaConnection : IDisposable
     /// </summary>
     void OnHostAnswered(HostRequestKind kind, HostResult result)
     {
-        if (kind == HostRequestKind.FeedbackSave) return;   // the feedback form's, through AskHost: not a server window's request
+        // The feedback form's and the settings menu's, through AskHost: not a server window's request.
+        if (kind is HostRequestKind.FeedbackSave or HostRequestKind.WorldSettings) return;
 
-        LastHostReply = new(kind, result, Interlocked.Increment(ref _hostReplies));
+
+        var reply = new HostReply(kind, result, Interlocked.Increment(ref _hostReplies));
+        if (kind == HostRequestKind.Save && result != HostResult.Soon) LastSaveReply = reply;
+
+        LastHostReply = reply;
     }
 
     /// <summary>
@@ -593,14 +620,45 @@ public sealed class ReplicaConnection : IDisposable
     readonly System.Collections.Concurrent.ConcurrentQueue<ChatArrival> _chat = new();
 
     /// <summary>
+    /// Updated custom chat channel rosters queued by the receive thread.
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentQueue<ChatChannelRoster> _channelRosters = new();
+
+    /// <summary>
+    /// Custom chat channel notices queued by the receive thread.
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentQueue<ChatChannelNotice> _channelNotices = new();
+
+    /// <summary>
     /// Sends a chat message on <paramref name="channel"/>; the server's line or refusal comes back through <see cref="TryTakeChat"/>.
     /// </summary>
     public bool SendChat(ChatChannel channel, string text) => _link.SendChat(channel, text);
 
     /// <summary>
+    /// Sends a chat message on custom channel <paramref name="channelId"/>.
+    /// </summary>
+    public bool SendCustomChat(ushort channelId, string text) => _link.SendCustomChat(channelId, text);
+
+    /// <summary>
+    /// Sends a custom chat channel action to the server.
+    /// </summary>
+    public bool SendChatChannelAction(ChatChannelActionKind kind, string channel, string arg = "", byte flags = 0) =>
+        _link.SendChatChannelAction(kind, channel, arg, flags);
+
+    /// <summary>
     /// Takes the oldest chat arrival not taken yet (game's thread); false when there is none.
     /// </summary>
     public bool TryTakeChat(out ChatArrival arrival) => _chat.TryDequeue(out arrival);
+
+    /// <summary>
+    /// Takes the oldest queued custom chat channel roster update (game's thread); false when there is none.
+    /// </summary>
+    public bool TryTakeChannelRoster(out ChatChannelRoster? roster) => _channelRosters.TryDequeue(out roster);
+
+    /// <summary>
+    /// Takes the oldest queued custom chat channel notice (game's thread); false when there is none.
+    /// </summary>
+    public bool TryTakeChannelNotice(out ChatChannelNotice? notice) => _channelNotices.TryDequeue(out notice);
 
     #endregion
 
@@ -621,6 +679,11 @@ public sealed class ReplicaConnection : IDisposable
     /// Tells the server the player confirmed the warning <paramref name="id"/>; until it hears, it shows the warning again on every join.
     /// </summary>
     public bool ConfirmWarning(long id) => _link.SendWarningSeen(id);
+
+    /// <summary>
+    /// Tells the server the player accepted its join rules matching <paramref name="hash"/>; until it hears, it requires acceptance on the next join.
+    /// </summary>
+    public bool ConfirmServerRules(string hash) => _link.SendRulesAccepted(hash);
 
     #endregion
 

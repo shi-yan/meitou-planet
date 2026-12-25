@@ -103,6 +103,11 @@ public sealed class WorldWeather
     string? _forcedWeather;
 
     /// <summary>
+    /// A fixed location to sample instead of the eye when the camera boom crosses a region boundary.
+    /// </summary>
+    internal Vector3? SamplePosition { get; init; }
+
+    /// <summary>
     /// The zone the camera of the last update is in (as <c>--zone</c> names it), null before the first.
     /// </summary>
     public ZoneCoordinate? CameraZone => _worldState.Eye is { } e ? WorldLayout.ZoneOf(e.X, e.Z) : null;
@@ -267,6 +272,7 @@ public sealed class WorldWeather
     public WeatherState Update(Vector3 eye, double hour, float sunHeight, bool held)
     {
         var worldState = _worldState;
+        eye = SamplePosition ?? eye;
         worldState.Eye = eye;
         worldState.Coastal = null;
         worldState.CoastWeight = 1;
@@ -281,6 +287,11 @@ public sealed class WorldWeather
         // in game minutes, so a start at --day 50 or a jump forward (the step keys, the time slider) passes through every change before it; a jump of
         // more than an hour then snaps everything.
         double from = worldState.Last?.Minutes ?? 0;
+
+        // A replica's clock steps back a few game minutes when its server stalled: the weather stands until the clock is past it again. Snapping
+        // there dropped every fade at once (ground dust takes up to 17 minutes to go).
+        if (worldState.Last is { } last && now.Minutes < from && from - now.Minutes < WeatherRegion.ClockCorrectionMinutes) now = last;
+
         for (double m = Math.Floor(from) + 1; m <= now.Minutes; m++)
         {
             var t = WeatherTime.FromHours(m / 60);

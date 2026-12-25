@@ -11,7 +11,8 @@ namespace Meitou.Simulation.Production;
 sealed class HeldOutpostViews
 {
     /// <summary>
-    /// The ticks between two looks for the held outposts (one game second).
+    /// The ticks between two looks for the held outposts (one game second), counted from tick 0 so every faction looks on the same tick and the walk
+    /// over the buildings (<see cref="TownLookup.CollectPlotOutposts"/>) serves them all.
     /// </summary>
     const long LookTicks = 30;
 
@@ -21,9 +22,14 @@ sealed class HeldOutpostViews
     readonly HashSet<int> _held = [];
 
     /// <summary>
-    /// The tick of the last look; long.MinValue / 2 before the first (far back, and the time since it does not overflow).
+    /// Scratch set reused during <see cref="Look"/> to compare before/after without per-look allocations.
     /// </summary>
-    long _lookedAt = long.MinValue / 2;
+    readonly HashSet<int> _next = [];
+
+    /// <summary>
+    /// The tick of the last look; -1 before the first.
+    /// </summary>
+    long _lookedAt = -1;
 
     /// <summary>
     /// Whether the last look found other outposts than the one before.
@@ -36,11 +42,22 @@ sealed class HeldOutpostViews
     (IReadOnlyList<OutpostSnapshot> Levels, IReadOnlyList<OutpostSnapshot> Outposts, IReadOnlyList<OutpostSnapshot> List)? _published;
 
     /// <summary>
-    /// Whether <paramref name="faction"/> holds a house in another faction's outpost, looked for again once <see cref="LookTicks"/> have passed.
+    /// Whether the last look found an outpost the faction holds a house in.
     /// </summary>
-    public bool Any(World world, int faction)
+    internal bool HoldsAny => _held.Count > 0;
+
+    /// <summary>
+    /// Whether this faction's look is due on <paramref name="world"/>'s current tick.
+    /// </summary>
+    internal bool NeedsLook(World world) => _lookedAt < 0 || world.Tick / LookTicks != _lookedAt / LookTicks;
+
+    /// <summary>
+    /// Whether <paramref name="faction"/> holds a house in another faction's outpost, looked for again once <see cref="LookTicks"/> have passed;
+    /// <paramref name="plotTowns"/> supplies the faction's pre-indexed plot outposts when available.
+    /// </summary>
+    public bool Any(World world, int faction, HashSet<int>? plotTowns)
     {
-        Look(world, faction);
+        Look(world, faction, plotTowns);
         return _held.Count > 0;
     }
 
@@ -61,14 +78,28 @@ sealed class HeldOutpostViews
     /// <summary>
     /// Looks for the held outposts again once <see cref="LookTicks"/> have passed.
     /// </summary>
-    void Look(World world, int faction)
+    void Look(World world, int faction, HashSet<int>? plotTowns)
     {
-        if (world.Tick - _lookedAt < LookTicks) return;
+        if (!NeedsLook(world)) return;
 
         _lookedAt = world.Tick;
-        var before = _held.ToHashSet();
-        _held.Clear();
-        TownLookup.HeldOutposts(world, faction, _held);
-        if (!_held.SetEquals(before)) _changed = true;
+        _next.Clear();
+        if (faction >= 0)
+        {
+            world.Players.InnRentals.TenantTowns(world, faction, _next);
+            if (plotTowns is not null)
+                foreach (int town in plotTowns) _next.Add(town);
+            if (_next.Count > 0)
+                _next.RemoveWhere(number => world.Buildings.FindTown(number) is not { } town || town.Owner == faction);
+        }
+
+        if (_held.Count == 0 && _next.Count == 0) return;
+
+        if (!_held.SetEquals(_next))
+        {
+            _held.Clear();
+            foreach (int town in _next) _held.Add(town);
+            _changed = true;
+        }
     }
 }

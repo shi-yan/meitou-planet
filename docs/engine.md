@@ -75,7 +75,7 @@ Only the custom start's character preview is drawn then, alone on its stage (`Wo
 The Meitou title waits for terrain, scenery, character assets and used textures (including deferred loads), then
 one full second of <40ms frames (max5s of ready content for frame pacing, so slow GPUs reach the menu). Its menu artwork/fonts/pipelines warm under the opaque cover too;
 streaming uploads retire and a compacting GC completes before that final smooth run.
-**GC:** the stock runtime (server GC, four heaps, gen0 budget at most 16 MB: `System.GC.Gen0MaxBudget`, GC threads not pinned: `System.GC.NoAffinitize`) in builds and release zips alike; the startup `gc` line names the collector (`GcName`).
+**GC:** the stock runtime (server GC, four heaps, gen0 budget at most 16 MB: `System.GC.Gen0MaxBudget`, GC threads not pinned: `System.GC.NoAffinitize`) in builds and release zips alike; the startup `gc` line names the collector (`GcName`). Dedicated servers (`--server`) finish loading in `GCLatencyMode.Interactive` rather than `SustainedLowLatency` so background Gen2 collections run before heap pressure forces blocking Gen2 stalls, and `server/Dockerfile` sets `DOTNET_GCHeapCount=8`, `DOTNET_GCNoAffinitize=1` and `DOTNET_GCHighMemPercent=0x61` (97).
 **Observed** (2026-10-24, play benchmark, 5 min, ~160 MB/s allocated, RTX 4090): the default budget let ~1 GB build up between collections, 27 gen0/gen1 collections paused
 20-190 ms (median ~26); at 16 MB, 330 collections paused 2.5 ms median and 31 ms at most, total pause about the same. 64 MB: max 122 ms; workstation concurrent GC: max 25 ms
 but 3.6 s of pauses in all; DATAS (`DynamicAdaptationMode=1`): max 66 ms. `System.GC.Gen0MaxBudget` is read from runtimeconfig (**Verified**: collection counts with
@@ -93,6 +93,21 @@ counted; play benchmark from an empty navmesh cache with DotRecast's own tile he
 and 0 of 10. The heap count and `ConserveMemory` stay as they are: **Observed** (same benchmark, pooled heightfields, one run each) 8 heaps halve
 the gen0 collections (330 for 699) for 2.2 s of pauses against 2.9 s, with longer single ones (gen0 21 ms for 14, gen1 52 for 42) and frame times
 within the runs' spread; `ConserveMemory` 5 changed nothing (2.9 s of pauses, no blocking gen2 either way).
+**Server near its memory limit** (**Observed**, a dedicated server with 300 bots, 11 GB `GCHeapHardLimit`, 6 heaps, one run each, collector events): once the
+collector's memory pressure reads 90 (a heap of 8 GB), gen2s turn blocking and compacting: 0.5 to 1.2 s of stopped world each, twice within 36 s. With
+`GCHighMemPercent` 97 it stayed at 88 with background gen2s alone over the same two minutes; `SustainedLowLatency` at 90 still had a blocking one.
+**Server gen0 budget:** a dedicated server's is 32 MB (`DOTNET_GCgen0MaxBudget=0x2000000`, which as an environment variable overrides the
+runtimeconfig's; set by `Relaunch.ServerSettings` and `server/Dockerfile`). **Observed** (2026-12-24, 112 active bots at x2 on a save with 6000
+buildings, 6 heaps, shared cache kept full by another process, ~220 MB/s allocated, one or two runs each):
+
+| Budget a heap | Ticks/s | gen0 + gen1 a minute | Time paused |
+| ---: | ---: | ---: | ---: |
+| 16 MB | 27.4, 27.6 | 140 | 1.4-1.6 % |
+| 32 MB | 28.6 | 69 | 0.9 % |
+| 64 MB | 28.7, 28.2 | 33 | 0.4-0.8 % |
+
+A gen1 pause takes ~9 ms at 16 MB and ~19 ms at 64 MB.
+
 **Thread priorities and GC:** no game thread runs below normal (the streaming, navmesh build, JIT warm-up and particle warm-up threads are normal;
 the render, render job, tick, simulation, particle and audio threads above normal). A collection first stops every thread running managed code
 (GC events `SuspendEEStart` to `SuspendEEStop`), and a below-normal thread that a busy CPU does not schedule holds that stop, every thread frozen
@@ -169,25 +184,55 @@ loading; warm-up renders the destination before descent. Errors drop the flight 
 `TitleComposition` shows the real world at a fixed spot near Okran's Shield (Okran's Pride),
 given as a viewer camera code (`TitleComposition.Spot`, the game's 45° lens), just after sunrise (`Sunrise + 0.75` h,
 the sun peeking over the hill right of the valley; clear weather, cloud coverage 0.38). The host's renderers stream round that camera as
-round any other; booting to the title starts the world there. Settings > Interface > Main menu scene, Where you left off (off by default; `UserConfig.MainMenuSceneFromSave`), replaces that spot at boot with one of the views in `TitleSpots`: the nearest within 10000 units to where the player's squad stood in the save Continue loads (of the player faction's live platoons in `quick.save`, the one nearest the CAMERA pivot, else the first in the squad order), else the nearest of the save's region (CAMERA `area`), else Okran's Pride; the wanderer, ridge and road fight are staged in it the same way. Everything below is presentation only, set
+round any other. Booting to the title starts the world there.
+
+**Verified** against the base game's `areasmap.tga` and BIOME_GROUP records via `BiomeMap`: each of the 69 named regions
+(excluding `NONE`) contains one title camera target. F10 (Ctrl+F10 on Metal) opens `TitleSceneMenu` with Okran's Pride
+first and the other regions in `TitleSpots` alphabetically. Only Okran's Pride adds a road fight and watchtower.
+Leviathan Coast stages two Leviathans. In the Deadlands bar the same wanderer stands on the layout's ground floor at
+the usual screen point, with the patrons behind and no outdoor ridge.
+
+**Observed** in `TitleSpots`, `PlayerInterface.MeitouMainMenu` and `TitleScreen`. Ashlands Christmas menu defaults on during the
+Christmas event and overrides both main menu style and location at startup, on return and when switched on. Turning it off
+restores the regular preferences. The tree, three snowmen and Thrall caps respect their individual switches.
+
+**Observed** in `TitleComposition` and `KenshmasOutfits`. The Ashlands Christmas scene puts a Santa hat on the wanderer and
+Santa jackets and white beards on the hunters. These costumes leave saved gear alone.
+
+**Verified** in a Vulkan title preview and its renderer counts (121 characters including the wanderer). `AshlandsSwarm` stages
+20 groups of five Thralls attacking one randomly equipped Tech Hunter each in the title's separate combat world, with five attack
+slots. Caps attach to the Thralls' necks. The snowmen's Fleece uses cool shadows and fine grain in `ChristmasMaterial`.
+Metal shares the staging and shader (runtime untested).
+
+Settings > Interface > Main menu scene > Where you left off (on by default, `UserConfig.MainMenuSceneFromSave`) uses
+`LastTitleRegion` on return to the menu and at startup. Leaving singleplayer or multiplayer records the region of the
+viewer's nearest living character within 30000 units of the camera pivot, else the first living character. It is kept under its
+English name in every language, as the views list it. Continue is independent.
+Until a region is recorded, Continue's `quick.save` supplies the nearest live platoon within that reach or the first in squad order.
+Its nearest view within 10000 units wins, then CAMERA `area`, then Okran's Pride.
+Config layout 12 enables this once for older files, which stored the old default even when untouched. Later choices persist.
+
+Everything below is presentation only, set
 while the title draws or shows and cleared when it closes; simulation and saves never see it:
-- `SkyClock.SunTurn` turns the sun path about the vertical (height unchanged) to ~26° right of the heading;
+- `SkyClock.SunTurn` turns the sun path about the vertical (height unchanged) to ~26° right of the heading in the default Okran's Pride view only;
   stars use the unturned path so their orientation stays continuous into the loading sky.
-- The sky renderer's `PlanetFill` (0.8; 0 in play) lights the moons from the viewer's side so their whole face reads,
+- In the default Okran's Pride view, the sky renderer's `PlanetFill` (0.8; 0 in play) lights the moons from the viewer's side so their whole face reads,
   and `PlanetTurn` (identity in play) moves them ~1.6° up and ~2.4° left in the view.
   Moon and character fill fade smoothly with sun height from the title's morning level to zero at the horizon.
-- The clouds drift right to left across the view at 125 units/s (`CloudWind`), faster than the game's wind.
-- Menu dust uses a separate particle renderer with the installed `kenshi_weather_dust1` system at 0.3 density,
-  warm tint and 24s wind gusts; it runs while paused and fades out as the camera tilts to the stars.
-- The shafts' air layer is raised to 2x and their strength to 1, so the hill the sun peeks over casts
-  visible rays through the haze; `FogVolumes.HidePlaced` leaves out the placed `fogfeatures.dat` volumes
-  (one stood as a dark dome where the sun is). `PostOptions.Balance` (1.1, 0.98, 0.88; 1 in play), a white balance
-  before the tone map, keeps the orange of a lower sun.
-- `WorldObjectRenderer.Staged` adds the foreground: a cliff top for the wanderer, the flat-topped hoodoo `FLatTop_Pillar01`
-  (drawn through its FOLIAGE_MESH record `FlatTop_Hoodoo01`, terrain texturing), its top ~45 units ahead at the bottom of the
-  frame and the block moved 125 units left, so its sheer right side drops to the valley just right of him; on that top, a
-  little scree and a stone scaled to pebbles, desert shrubs on its left and a tiny one at its right edge (FOLIAGE_MESH records
-  drawn as staged meshes), a few more on the far hill; and the
+- **Verified** in menu captures on Vulkan. Outdoor spots use a separate day-zero `WorldWeather` at the camera target
+  and scene hour, including regional fog, surfaces and particles. Switching views cuts directly to the new weather.
+  Regional outdoor spots draw the placed fog volumes from `fogfeatures.dat`. The indoor bar omits them and weather particles.
+  Arach and Ashlands show noon. Arach forces red rain and Floodlands light rain.
+- Okran's Pride keeps its clear sky, clouds drifting left at 125 units/s and `kenshi_weather_dust1` at 0.3 density
+  with a warm tint and 24s gusts. Dust runs while paused and fades as the camera tilts to the stars.
+- In the default Okran's Pride view, the shafts' air layer is raised to 2x and their strength to 1, so the hill the sun peeks over casts
+  visible rays through the haze, and `PostOptions.Balance` (1.1, 0.98, 0.88; 1 in play), a white balance
+  before the tone map, keeps the orange of a lower sun. `FogVolumes.HidePlaced` leaves out the placed `fogfeatures.dat` volumes
+  (one stood as a dark dome where the sun is).
+- **Verified** against `FLatTop_Pillar01.mesh` by intersecting the render triangles. The usual footing is on the crown at local X/Z (-30, -42).
+  The Swamp uses (-30, 155) near the edge overlooking Shark. `TitleComposition` puts the footing under the wanderer 44 units ahead, at 0.35 scale.
+  Scree, stones and shrubs sit where their screen rays hit that same mesh. A miss skips the prop.
+  `WorldObjectRenderer.Staged` draws the rock through its `FlatTop_Hoodoo01` FOLIAGE_MESH record. Okran's Pride also places the
   buildable `Watchtower` building on the valley floor ~2600 units ahead at the far right, yaw 145° from the view, laid out as a placed
   building (setting or clearing it lays their zones out again). The object streamer reads a staged FOLIAGE_MESH's TERRAIN
   texturing from `material type` (a map feature's from `texture mode`); without it the mesh loses its level indices and

@@ -63,7 +63,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     /// Only the offscreen recording launcher requests a staged population.
     /// </summary>
     readonly bool _filmRequested = host.WorldOptions.Headless && host.GameOptions.NewGame && !host.GameOptions.Server
-        && host.GameOptions.ControlDir is not null && Environment.GetEnvironmentVariable("MEITOU_PLANET_FILM") == "1";
+        && host.GameOptions.ControlPort is not null && Environment.GetEnvironmentVariable("MEITOU_PLANET_FILM") == "1";
 
     /// <summary>
     /// Owned independently of the render thread's terrain reader.
@@ -196,7 +196,9 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
             // A replica has no world: the server runs the population and the systems, the game keeps the content and the navmesh for its own picks.
             if (host.Replica is null)
             {
-                var built = host.Saves.BuildSystems(interactive);
+                var difficulty = StartDifficulty();
+                host.Saves.Difficulty = difficulty;
+                var built = host.Saves.BuildSystems(interactive, boot.Data, difficulty);
                 host.Population = built.Population;
                 if (host.Nav is not null) host.Population!.ZoneGate = zone => host.Nav.Walkability.World.Contains(zone);
 
@@ -317,6 +319,9 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
             Sunset = (float)clock.Sunset,
             FarTickPeriod = FarTickPeriod,
             Server = server,
+            ChatLocalRadius = host.GameOptions.ChatLocalRadius,
+            ChristmasParts = host.Config.ChristmasMask,
+            ChristmasSchedule = () => host.Config.ChristmasMask,
         };
         host.Duel.WorldSettings = settings;
 
@@ -351,12 +356,18 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     }
 
     /// <summary>
-    /// Applies the world switches, action log, terrain patch ground and fast speeds before the shared session setup.
+    /// Applies the world switches, ground item limit, action log, terrain patch ground and fast speeds before the shared session setup.
     /// </summary>
     internal void ConfigureWorldSession()
     {
         WorldSwitch.ApplyAll(host.Config, host.LocalSession.World);
+        host.LocalSession.GroundItemLimit = host.Config.GroundItemLimit;
         host.LocalSession.World.ActionLog = host.ActionLogs.Log;
+        if (host.ServerHub?.Economy is { } economy)
+        {
+            host.LocalSession.World.Economy = economy;
+            economy.Attach(host.LocalSession.World);
+        }
         FollowTerrainGround();
         host.Session.Simulation.SetFastSpeeds(host.Config.FastSpeed, host.Config.FastestSpeed);
         ConfigureSession();
@@ -393,6 +404,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         float? rendererlessRange = host.Gpu is null ? GameplaySettings.NpcRange(host.Install) : null;
         host.Session.NearReach = () => NearReach(rendererlessRange);
+        host.Session.ChristmasMask = () => host.Config.ChristmasMask;
         host.SyncGearDyeMode();
     }
 
@@ -436,6 +448,14 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     }
 
     /// <summary>
+    /// The per-world difficulty settings for a <c>--new-game</c> boot (<c>--world-setting</c>); defaults otherwise.
+    /// </summary>
+    Title.NewGameSettings StartDifficulty() =>
+        host.GameOptions.NewGame && host.GameOptions.WorldSettings.Count > 0
+            ? Title.NewGameSettings.FromArguments(host.GameOptions.WorldSettings)
+            : new();
+
+    /// <summary>
     /// The world's content as this scene loads it: its levels and the renderer's layouts, the body settings, and the nav zones reported to the host.
     /// </summary>
     WorldBootOptions BootOptions(GameDatabase gameDb, GroundHeights heights, WorldLevelData? levels) =>
@@ -444,12 +464,12 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
             Levels = levels,
             StagedPopulation = Filming,
             Layouts = host.Scene.Objects?.Layouts,
-            Bodies = BodyRates.Apply(host.Config, BodyOptions.Default with
+            Bodies = BodyRates.Apply(host.Config, StartDifficulty().ApplyTo(BodyOptions.Default with
             {
                 Dismemberment = host.Saves.Gameplay.Dismemberment,
                 Decapitation = host.Config.Decapitation,
                 AdvancedRagdolls = host.Config.AdvancedRagdolls,
-            }, includeLimits: !host.GameOptions.Server),
+            }), includeLimits: !host.GameOptions.Server),
             ZoneReady = ready => host.NavStreamer.NoteZoneReady(ready.Zone),
         };
 
@@ -468,6 +488,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         host.Loader.LoadingStep("interface");
         CreatePlayer();
+        host.Player.AdvancedOptions.NewGameOptions = host.Saves.Difficulty;
         if (context is not null) CreatePlayerOverlays(context);
         ConnectPicking();
         host.InterfaceServices.Configure(host.Player);
@@ -498,10 +519,6 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     {
         var bindings = host.Session.Bindings;
         UseSavedBindings(bindings, host.Install, host.Config, host.Modding.KeyActions);
-
-        // Right is the command button by default; older saved configs bound it to orbit (kept when Command has moved off it).
-        if (bindings.Get(InputAction.Command).Contains(Binding.Of(EngineButton.Right)))
-            bindings.Set(InputAction.Orbit, [.. bindings.Get(InputAction.Orbit).Where(b => !(b.IsMouse && b.Button == EngineButton.Right))]);
 
         // Left Control orbits as the middle button does (mouse_rotate, FUN_1403636c0: only code 0x1d); older saved configs had the middle
         // button alone.
@@ -547,6 +564,11 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Player.SpeedUnit = host.Config.SpeedUnit;
         host.Player.ShowNames = host.Config.ShowNames;
         host.Player.ShowModInformation = host.Config.ShowModInformation;
+        host.Player.ItemComparison = host.Config.ItemComparison;
+        host.Player.ItemComparisonDeltas = host.Config.ItemComparisonDeltas;
+        host.Player.ShowWorldRoads = host.Config.ShowWorldRoads;
+        host.Player.ShowTownLimits = host.Config.ShowTownLimits;
+        host.Player.WorldMap.SingleplayerMapPins = host.Config.SingleplayerMapPins;
         host.Player.PlayerTagRange = host.Config.PlayerTagRange;
         host.Player.PortraitBar.HighlightIdlePortraits = host.Config.HighlightIdlePortraits;
         host.Player.Floaters = host.Config.Floaters;
@@ -580,6 +602,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     void CreatePlayerOverlays(GpuContext context)
     {
         host.Player.Markers = host.Gpu.Markers ??= MarkerRenderer.Create(context, host.Assets.Find);
+        if (host.Player.Markers is { } markers) markers.Christmas = new ChristmasScene(host, markers.Models);
         host.BloodDecals.SetUpBlood(context);
         host.Trails.SetUpTrails(context);
         host.Gpu.HoverOutline ??= new HoverOutlineRenderer(context);
@@ -683,6 +706,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         if (start is not null)
         {
+            host.LocalSession.World.Player.BanditsLoot = host.Saves.Difficulty.BanditsLoot;
             // The staged population has no town list. Keep the site the new-game loader already drew with this world's seed.
             var placement = Filming && host.WorldOptions is { X: { } x, Z: { } z }
                 ? start with { ForceStartPos = true, StartPosition = new Vector2((float)x, (float)z) }

@@ -12,12 +12,13 @@ namespace Meitou.Simulation.Ai;
 /// <summary>
 /// A town's point outside its gates (<c>Town::getPositionOutsideTownGates(dist)</c>, <c>FUN_140927120</c> over <c>FUN_140929560</c>,
 /// docs/game/factions-squads-towns.md): the first of the town's gate set (its <c>is gateway</c> buildings, <see cref="TownBuilding.IsGateway"/>; Town
-/// <c>+0x390</c>, which <c>FUN_140929560</c> walks), in list order, that is a gate outside the walls (its own gate code 0) or a wall with an
-/// interior, moved <see cref="Offset"/> outward (<see cref="GatePoint"/>, <see cref="Away"/>); the town's position when there is none. It takes
-/// only the town, so every walker is given the same point (<b>Verified</b>; no walkability test anywhere, and the original's cache of the point is
-/// <b>Unknown</b>, not modelled). The patrols, the throwing out of an intruder (274), the travel rows 53 / 130, the war point and the homeward walks use it; for a town
-/// without gates the original's waypoint (Town <c>+0x38</c>) is the door point of the building under its position, for which the town's position
-/// stands (engine reading). Also holds the status-town gate reach (<see cref="NearGate"/>).
+/// <c>+0x390</c>, which <c>FUN_140929560</c> walks; the last built first in a player town, list order in a placed one) that is a gate outside the
+/// walls (its own gate code 0) or a wall with an interior, moved <see cref="Offset"/> outward (<see cref="GatePoint"/>, <see cref="Away"/>); the
+/// town's position when there is none. It takes only the town, so every walker is given the same point (<b>Verified</b>; no walkability test
+/// anywhere, and the original's cache of the point is <b>Unknown</b>, not modelled). The patrols, the throwing out of an intruder (274), the
+/// travel rows 53 / 130, the war point and the homeward walks use it; for a town without gates the original's
+/// waypoint (Town <c>+0x38</c>) is the door point of the building under its position, for which the town's position stands
+/// (engine reading). Also holds the status-town gate reach (<see cref="NearGate"/>).
 /// </summary>
 public static class TownExit
 {
@@ -115,18 +116,22 @@ public static class TownExit
     }
 
     /// <summary>
-    /// A player town's point outside its gates over the buildings of its gate set (<c>is gateway</c>) in list order: the first gate outside the
-    /// walls (<see cref="GatePoint"/>) or other linking building with an interior (<see cref="Away"/>); the town's centre with neither. A building
-    /// still under construction counts (<c>FUN_140929560</c> has no completion test, and an unfinished building has its doors); a ruin has no doors,
+    /// A player town's point outside its gates over the buildings of its gate set (<c>is gateway</c>), the last built first: the set is a hash
+    /// table whose new entries go to the front of its one chain, and a zone's buildings are made in the order of its list (<b>Verified</b>,
+    /// <c>FUN_140293bd0</c>, <c>FUN_14036d7e0</c>; two gates in one hash bucket can swap, not modelled). It gives the first gate outside the walls
+    /// (<see cref="GatePoint"/>) or other linking building with an interior (<see cref="Away"/>); the town's centre with neither. A building still
+    /// under construction counts (<c>FUN_140929560</c> has no completion test, and an unfinished building has its doors); a ruin has no doors,
     /// and one being rebuilt is left out too (engine choice). <paramref name="cache"/> is the caller's functionality cache (not shared between
     /// threads).
     /// </summary>
     public static Vector2 Of(World world, GameDatabase db, IGateRegions? regions, PlayerTown town, Dictionary<string, GameRecord?> cache)
     {
         var centre = Flat(town.Position);
-        foreach (var site in world.Buildings.All)
+        var sites = world.Buildings.All;
+        for (int i = sites.Count - 1; i >= 0; i--)
         {
-            if (site.Town != town.Number || site.Destroyed || site.Ruined) continue;
+            var site = sites[i];
+            if (site.Town != town.Number || site.Destroyed || site.Hibernated || site.Ruined) continue;
             if (db.Find(site.Record) is not { } r || !r.GetBool("is gateway")) continue;
 
             var at = Flat(site.Position);
@@ -140,12 +145,13 @@ public static class TownExit
 
     /// <summary>
     /// A town's point by its handle: a placed town's (destroyed buildings left out), a player town's over its sites built or not, ruins left out
-    /// (a gate outside the walls, or a building that links together with an interior). <paramref name="cache"/> is the caller's functionality
-    /// cache (not shared between threads).
+    /// (a gate outside the walls, or a building that links together with an interior), a nest's centre (it has no gates).
+    /// <paramref name="cache"/> is the caller's functionality cache (not shared between threads).
     /// </summary>
     public static Vector2 Of(World world, PopulationData data, IGateRegions? regions, CampaignTown town, Dictionary<string, GameRecord?> cache)
     {
         if (town.Site >= 0) return Of(data.Sites[town.Site], regions, world.Fixtures.IsDestroyed);
+        if (town.Nest > 0) return Centre(world, data, town);
 
         return world.Buildings.FindTown(town.PlayerTown) is { } player ? Of(world, data.Db, regions, player, cache) : default;
     }
@@ -184,14 +190,9 @@ public static class TownExit
     static bool IsGateway(PopulationData data, string id) => data.Db.Find(id)?.GetBool("is gateway") == true;
 
     /// <summary>
-    /// The centre of a town (its site's, else its player town's).
+    /// The centre of a town (a placed one's site, a nest's, a player town's); the map's origin for one that is not there.
     /// </summary>
-    public static Vector2 Centre(World world, PopulationData data, CampaignTown town)
-    {
-        if (town.Site >= 0) return Flat(data.Sites[town.Site].Position);
-
-        return world.Buildings.FindTown(town.PlayerTown) is { } t ? Flat(t.Position) : default;
-    }
+    public static Vector2 Centre(World world, PopulationData data, CampaignTown town) => AiSystem.TownCircle(data, world, town)?.Centre ?? default;
 
     /// <summary>
     /// A gate's point (<c>FUN_140929560</c>, <b>Verified</b> by disassembly): its first door's outer marker (<c>doorClosedPositionOut</c>
@@ -282,7 +283,7 @@ public static class TownExit
         for (int i = 0; i < sites.Count; i++)
         {
             var site = sites[i];
-            if (site.Town == 0 || site.Destroyed || !IsPlayerGate(data.Db, site.Record)) continue;
+            if (site.Town == 0 || site.Destroyed || site.Hibernated || !IsPlayerGate(data.Db, site.Record)) continue;
 
             lists ??= [];
             if (!lists.TryGetValue(site.Town, out var list)) lists[site.Town] = list = [];
@@ -311,7 +312,7 @@ public static class TownExit
         for (int i = 0; i < gates.Length; i++)
         {
             var site = gates[i];
-            if (site.Destroyed) continue;
+            if (site.Destroyed || site.Hibernated) continue;
 
             float d = Vector3.DistanceSquared(site.Position, at);
             if (d < bestD) (best, bestD) = (site, d);
