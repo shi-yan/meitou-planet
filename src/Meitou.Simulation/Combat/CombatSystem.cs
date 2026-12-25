@@ -1286,7 +1286,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         if (world.Planet is { } planet)
         {
             if (clear) cold.SurfaceRoute = null;
-            if (speed > 0) planet.Step(ref n, cold, prev[t].Surface, speed, step / speed);
+            if (speed > 0) planet.Step(world, ref n, cold, prev[t].Surface, speed, step / speed);
             return;
         }
 

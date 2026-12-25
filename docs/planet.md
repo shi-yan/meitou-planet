@@ -206,6 +206,11 @@ sweeps its scaled footprint against spherical wall segments, including walls acr
 local A* search detours around obstructions. Each tick checks the next leg against current geometry.
 Terrain edits affect slope checks only on their own face.
 
+**Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and MovementSystem.
+An AI walk to the same failed goal on the same face waits five seconds before retrying.
+Blocked pursuits retry after half a second while checking each direct stride. Missing geometry incurs no delay.
+Explicit player moves bypass both delays.
+
 **Verified** by [PlanetBuildingTests](../tests/Meitou.Tests/Simulation/PlanetBuildingTests.cs) with the installed
 Kenshi levels. A `WorldSession` constructed with `PlanetWorldSource` streams the Hub on +Y. A walker
 keeps its elevated building floor. A wall blocks a sweep on +Y and leaves the same X/Z on +X clear.

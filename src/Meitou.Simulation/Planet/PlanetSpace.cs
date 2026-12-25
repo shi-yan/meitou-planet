@@ -161,42 +161,49 @@ public sealed class PlanetSpace
                 continue;
             }
 
-            if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
-            {
-                cold.SurfaceGoal ??= PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
-                cold.SurfaceRoute = null;
-                actor.Flags = (ushort)((actor.Flags & ~(ushort)MoveFlags.AnyPath) | (ushort)MoveFlags.HasPath);
-            }
-
-            if (cold.SurfaceGoal is not { } target) continue;
-            if (!CharacterFacts.Conscious(cold))
-            {
-                next[i].Velocity = Vector3.Zero;
-                continue;
-            }
-
-            float speed = Math.Min(actor.MaxSpeed, SpeedMode.Cap(cold.ModeOverride ?? actor.Mode, actor.WalkSpeed));
-            if (!(speed > 0))
-            {
-                actor.Velocity = Vector3.Zero;
-                continue;
-            }
-
-            var result = Step(ref actor, cold, target, speed, world.StepSeconds(i));
-            if (result == WalkEnd.None) continue;
-
-            cold.SurfaceGoal = null;
-            cold.SurfaceRoute = null;
-            if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
-            else MovementSystem.FailWalk(world, i);
-
-            cold.WalkEnd = result;
+            Walk(world, i, cold, ref actor);
         }
     }
 
     /// <summary>
-    /// Consume the tick distance across waypoints. A blocked cached leg is replanned from the actual position.
+    /// Resolve the chart before checking whether this walk repeats an unreachable destination.
     /// </summary>
+    void Walk(World world, int i, CharacterCold cold, ref CharacterHot actor)
+    {
+        if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
+        {
+            cold.SurfaceGoal ??= PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
+            cold.SurfaceRoute = null;
+            actor.Flags = (ushort)((actor.Flags & ~(ushort)MoveFlags.AnyPath) | (ushort)MoveFlags.HasPath);
+        }
+
+        if (cold.SurfaceGoal is not { } target) return;
+
+        actor.Goal = new((float)target.X, (float)target.Z);
+        if (!CharacterFacts.Conscious(cold) || MovementSystem.WaitsAfterGivingUp(world, actor, cold))
+        {
+            actor.Velocity = Vector3.Zero;
+            return;
+        }
+
+        float speed = Math.Min(actor.MaxSpeed, SpeedMode.Cap(cold.ModeOverride ?? actor.Mode, actor.WalkSpeed));
+        if (!(speed > 0))
+        {
+            actor.Velocity = Vector3.Zero;
+            return;
+        }
+
+        var result = Step(world, ref actor, cold, target, speed, world.StepSeconds(i));
+        if (result == WalkEnd.None) return;
+
+        cold.SurfaceRoute = null;
+        if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
+        else MovementSystem.FailWalk(world, i);
+
+        cold.SurfaceGoal = null;
+        cold.WalkEnd = result;
+    }
+
     /// <summary>
     /// Follow a live character across seams using the same target resolution as the ordinary order and job handlers.
     /// </summary>
@@ -223,7 +230,7 @@ public sealed class PlanetSpace
         }
 
         float speed = Math.Min(actor.MaxSpeed, SpeedMode.Cap(cold.ModeOverride ?? actor.Mode, actor.WalkSpeed));
-        if (speed > 0) Step(ref actor, cold, target, speed, Math.Min(world.StepSeconds(i), (float)(distance / speed)));
+        if (speed > 0) Step(world, ref actor, cold, target, speed, Math.Min(world.StepSeconds(i), (float)(distance / speed)));
     }
 
     /// <summary>
@@ -251,7 +258,7 @@ public sealed class PlanetSpace
     /// <summary>
     /// Move one walking or pursuit step, following any outstanding detour.
     /// </summary>
-    internal WalkEnd Step(ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds)
+    internal WalkEnd Step(World world, ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds)
     {
         double budget = (double)speed * seconds;
         double radius = MovementSystem.Footprint(cold);
@@ -274,16 +281,16 @@ public sealed class PlanetSpace
                 // blocked stride every tick. A failed approach lets the job chooser try a different destination.
                 if (searched) return actor.Surface == start ? WalkEnd.Failed : WalkEnd.None;
 
-                searched = true;
-                var search = new PlanetDetour(Navigation, actor.Surface, radius);
-                cold.SurfaceRoute = search.Find(target);
-                if (cold.SurfaceRoute is null) return search.Pending ? WalkEnd.None : WalkEnd.Failed;
+                var result = Replan(world, actor, cold, target, radius);
+                if (cold.SurfaceRoute is null) return result;
 
+                searched = true;
                 continue;
             }
 
             actor.Surface = point with { Height = height };
             actor.Yaw = (float)step.Yaw;
+            cold.SurfaceSearchTick = 0;
             actor.Goal = new((float)target.X, (float)target.Z);
             budget -= travel;
             if (travel < remaining) continue;
@@ -294,5 +301,24 @@ public sealed class PlanetSpace
 
         actor.Velocity = new Vector3((float)StrictMath.Sin(actor.Yaw), 0, (float)StrictMath.Cos(actor.Yaw)) * speed;
         return WalkEnd.None;
+    }
+
+    /// <summary>
+    /// Space out failed pursuit searches while the direct stride remains blocked. Missing geometry can arrive on the next tick.
+    /// </summary>
+    WalkEnd Replan(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius)
+    {
+        cold.SurfaceRoute = null;
+        bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
+        if (pursuing && world.Tick < cold.SurfaceSearchTick) return WalkEnd.None;
+
+        var search = new PlanetDetour(Navigation, actor.Surface, radius);
+        cold.SurfaceRoute = search.Find(target);
+        if (cold.SurfaceRoute is not null || search.Pending) return WalkEnd.None;
+
+        if (pursuing)
+            cold.SurfaceSearchTick = world.Tick + (long)MathF.Ceiling(MovementSystem.RepathSeconds / world.TickSeconds);
+
+        return WalkEnd.Failed;
     }
 }

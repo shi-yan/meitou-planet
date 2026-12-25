@@ -446,6 +446,16 @@ public sealed class CharacterCold
     public Vector2 GivenUpGoal { get; set; }
 
     /// <summary>
+    /// Chart of the failed walk. Equal local coordinates on another chart are a different destination.
+    /// </summary>
+    internal PlanetFace? GivenUpFace { get; set; }
+
+    /// <summary>
+    /// Earliest tick to search again after a blocked planetary pursuit. Direct strides still run.
+    /// </summary>
+    internal long SurfaceSearchTick { get; set; }
+
+    /// <summary>
     /// The tick a walk sent to <see cref="GivenUpGoal"/> again asks for its path (<see cref="MovementSystem.BlockedRetrySeconds"/>); 0: no walk
     /// given up. Not hashed.
     /// </summary>

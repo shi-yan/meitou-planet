@@ -1385,9 +1385,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// and each try is a whole search (<b>Observed</b>, #1054: a pack beast herd's leader blocked where it stood asked for its 4,800-unit patrol
     /// path every other tick, 20-130 ms a search). A player's move order asks at once.
     /// </summary>
-    static bool WaitsAfterGivingUp(World world, in CharacterHot n, CharacterCold cold) =>
+    internal static bool WaitsAfterGivingUp(World world, in CharacterHot n, CharacterCold cold) =>
         world.Tick < cold.GivenUpRetryTick && n.Task == (byte)CharacterTask.GoTo && !cold.OrderMove
-        && Vector2.DistanceSquared(n.Goal, cold.GivenUpGoal) < 1;
+        && cold.SurfaceGoal?.Face == cold.GivenUpFace && Vector2.DistanceSquared(n.Goal, cold.GivenUpGoal) < 1;
 
     /// <summary>
     /// Books a walk the movement system gives up, so that one sent to the same goal again waits (<see cref="WaitsAfterGivingUp"/>).
@@ -1395,6 +1395,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     static void GiveUpWalk(World world, in CharacterHot n, CharacterCold cold)
     {
         cold.GivenUpGoal = n.Goal;
+        cold.GivenUpFace = cold.SurfaceGoal?.Face;
         cold.GivenUpRetryTick = world.Tick + (long)MathF.Ceiling(BlockedRetrySeconds / world.TickSeconds);
     }
 
