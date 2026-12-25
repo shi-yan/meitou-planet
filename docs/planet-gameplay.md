@@ -37,6 +37,16 @@ The flat terrain case checks both directions and the separation of the two crew 
 3. Run `zeppelin fly mars -80100 57024` and wait for the next hover. Run `zeppelin land`.
    When parked, use `zeppelin leave`. See [scout controls](../mods/Zeppelin/README.md#flying).
 
+**Observed** on the single crop with ordinary population enabled. Stage the pilot near +Y (142712, 57024)
+before the scout spawns. On Vulkan, two crew and one building material in the hold crossed at Z 59567.
+The pilot stayed in focus through 125 consecutive ticks. The distant shoreline shifted at the camera turn.
+
+**Observed** in a separate no-GPU flight from the same coast with a spawned gunner and one supplied
+building material in the pilot’s inventory. The first site refused landing. The clearing accepted both crew
+at 300 hull HP. After disembarking, order the pilot toward (−80084, 57089) and place a torch post
+(`5437-new_furniture_otto.mod`) at (−80074, 57092). Quickload restored both crew and the completed post.
+The scout respawned near the pilot.
+
 ## Offscreen filming
 
 Run `tools/planet-record.sh artifacts/take-01` with a new capture directory
@@ -66,7 +76,7 @@ near the corner toward +X (−146975, 147350) at automatic ocean cruise height.
 ## Remaining demo checks
 
 1. **Flight rehearsal.** Check tree clearance along the canyon, landing near buildings, walking
-   through the clearing and first construction in a populated session. Inspect terrain edits and
+   through the clearing and first construction in one populated flight from the Hub. Inspect terrain edits and
    distant shore transitions from altitude on Vulkan and Metal.
 2. **Continuous view.** Check [terrain materials](render-terrain.md#planetary-gameplay-window), reflections and foliage through the
    handoff. Measure live frame times with the loaded scout on a cold approach in both directions.
