@@ -57,8 +57,10 @@ scales rendered weather toward clear ocean, including particles still in flight.
 **Observed** in a staged Vulkan Wanderer session on the coordinated charts. Spawn near X 142712,
 Z 57024 on +Y, board two crew and transfer one building material to the hold. Fly toward +X
 (−79884, 57024) and then back toward +Y (142670, 57024). At Z 59560 the scout and pilot stayed
-in view across both 100-frame samples at one tick per frame. The home cliffs changed colour and
-water reflections shifted on return. The loaded scout also reached +Y (147370, 147370) and crossed
+in view across both 100-frame samples at one tick per frame. With [coastal lighting](render-water.md#planetary-crossings),
+the mean grayscale level of consecutive frames across the switch differed by 0.2/255 in both directions
+at 320×180. Distant silhouettes still appear abruptly on return. The loaded scout also reached
++Y (147370, 147370) and crossed
 near the corner toward +X (−146975, 147350) at automatic ocean cruise height.
 
 ## Remaining demo checks
@@ -89,8 +91,10 @@ trees.
 
 ## Full gameplay beyond the demo
 
-Use the [simulation checks](planet.md#jobs-combat-and-saves) as the baseline. Keep these checks
-separate from the recording milestone.
+The first end-to-end target is a self-sufficient Mars outpost. Gather local resources, keep workers
+fed and machines supplied, leave for Kenshi, save, reload and return to the same working settlement.
+Use the [simulation checks](planet.md#jobs-combat-and-saves) and [resource limits](planet.md#biomes-weather-and-resources)
+as the baseline.
 
 | Area | Completion check |
 |---|---|

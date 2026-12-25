@@ -28,11 +28,6 @@ internal readonly record struct PlanetLightFrame(float Yaw, Vector2 Pivot, Vecto
     internal Quaternion Rotation => Quaternion.CreateFromAxisAngle(Vector3.UnitY, Yaw);
 
     /// <summary>
-    /// Preserve time of day, latitude and any staged lighting.
-    /// </summary>
-    internal Vector3 Sun(SkyClock clock, float hour) => Vector3.Transform(clock.SunDirection(hour), Rotation);
-
-    /// <summary>
     /// Transform a position in the current chart into the ocean simulation's coordinates.
     /// </summary>
     internal Vector2 WavePoint(Vector2 point) => WaveOrigin + Vector2.Transform(point - Pivot, Matrix3x2.CreateRotation(Yaw));

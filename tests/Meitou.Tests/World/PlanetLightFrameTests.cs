@@ -1,6 +1,7 @@
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Game.Rendering.Frame;
+using Meitou.Game.Rendering.Sky;
 
 namespace Meitou.Tests.World;
 
@@ -28,7 +29,7 @@ public sealed class PlanetLightFrameTests
             var sun = clock.SunDirection(11);
             var heading = Vector3.Normalize(new Vector3(.4f, .2f, .8f));
             var view = Vector3.Transform(heading, Matrix4x4.CreateRotationY(turn));
-            var glint = Vector3.Reflect(frame.Sun(clock, 11), Vector3.UnitY);
+            var glint = Vector3.Reflect(Vector3.Transform(sun, frame.Rotation), Vector3.UnitY);
             float expected = Vector3.Dot(heading, Vector3.Reflect(sun, Vector3.UnitY));
             Assert.InRange(Math.Abs(expected - Vector3.Dot(view, glint)), 0, 1e-6f);
 
@@ -38,6 +39,53 @@ public sealed class PlanetLightFrameTests
             var local = frame.ToView(offset);
             Assert.InRange(Vector2.Distance(new(view.X, view.Z), frame.ToView(new(heading.X, heading.Z))), 0, 1e-6f);
             Assert.InRange(Vector2.Distance(frame.WavePoint(pivot + local), point + offset), 0, .04f);
+        }
+    }
+
+    /// <summary>
+    /// The off-centre east coast turn changes the SkyX +Z sample if the camera yaw leaks into the light calculation.
+    /// </summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(14)]
+    [InlineData(23)]
+    [InlineData(2)]
+    public void Rebase_preserves_light_strength_on_land_water_and_clouds(float hour)
+    {
+        var sun = new SkyClock(54, 5, 23).SunDirection(hour);
+        var mars = new SurfacePosition(PlanetFace.PositiveX, -WorldLayout.HalfWorldSize, 59560);
+        var frame = default(PlanetLightFrame).Cross(PlanetFace.PositiveY, mars, out _);
+        SkyRenderer.State At(PlanetLightFrame view) =>
+            SkyRenderer.PhysicalState(sun, view, 10000, Vector3.One, ExposureConstants.Default, 1, true, new(.5f), 60, true);
+
+        var before = At(default);
+        var after = At(frame);
+
+        Assert.Equal(Vector3.Transform(before.Sun, frame.Rotation), after.Sun);
+        Assert.Equal(Vector3.Transform(before.Light.Glint.Direction, frame.Rotation), after.Light.Glint.Direction);
+        Assert.Equal(before.SunLight, after.SunLight);
+        Assert.Equal(before.Light.Glint.Colour, after.Light.Glint.Colour);
+        Assert.Equal(before.CloudKey, after.CloudKey);
+        Assert.Equal(before.CloudZenith, after.CloudZenith);
+        Assert.Equal(before.Colours.Horizon, after.Colours.Horizon);
+        Assert.Equal(before.MinLuminance, after.MinLuminance);
+    }
+
+    /// <summary>
+    /// Generated charts must never borrow the home biome's sun multiplier. Both home modes preserve the night floor.
+    /// </summary>
+    [Fact]
+    public void Only_home_uses_the_biome_light_map_and_only_planetary_home_tapers_it()
+    {
+        const float floor = SkyRenderer.NightAmbientFloor;
+        Assert.Equal(1 + floor, SkyRenderer.AmbientMapMode(null, floor));
+        Assert.Equal(3 + floor, SkyRenderer.AmbientMapMode(PlanetFace.PositiveY, floor));
+
+        foreach (var face in Enum.GetValues<PlanetFace>())
+        {
+            if (face == PlanetFace.PositiveY) continue;
+
+            Assert.Equal(0, SkyRenderer.AmbientMapMode(face, floor));
         }
     }
 

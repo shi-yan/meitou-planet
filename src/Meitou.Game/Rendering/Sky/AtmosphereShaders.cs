@@ -72,14 +72,20 @@ static class AtmosphereShaders
 
     /// <summary>
     /// The Meitou night ambient floor (docs/render-sky.md): a texel of the ambient map with its colour raised, hue kept, to the luminance
-    /// <c>maps.z - 1</c> (<see cref="SkyRenderer.NightAmbientFloor"/>; 0 by day and in Faithful). <c>maps</c>: the <c>uAtmoMaps</c> values.
+    /// <c>fract(maps.z)</c> (<see cref="SkyRenderer.NightAmbientFloor"/>; 0 by day and in Faithful). <c>maps</c>: the <c>uAtmoMaps</c> values.
     /// </summary>
-    internal const string AmbientFloorFunction = """
+    internal static readonly string AmbientFloorFunction = $$"""
 
-        vec4 atmoAmbientFloor(vec4 am, vec4 maps)
+        vec4 atmoAmbientFloor(vec4 am, vec4 maps, vec2 xz)
         {
             float l = dot(am.rgb, vec3(0.2126, 0.7152, 0.0722));
-            return vec4(am.rgb * max(1.0, (maps.z - 1.0) / max(l, 1e-3)), am.a);
+            am.rgb *= max(1.0, fract(maps.z) / max(l, 1e-3));
+            if (maps.z < 3.0) return am;
+
+            // PlanetTerrain.CoastWeight in the home chart. Outside it, generated terrain has neutral light.
+            float distanceToEdge = maps.w - max(abs(xz.x), abs(xz.y));
+            float weight = clamp(distanceToEdge / {{F(PlanetTerrain.CoastWidth)}}, 0.0, 1.0);
+            return mix(vec4(1.0, 1.0, 1.0, 0.5), am, weight);
         }
         """;
 
@@ -159,7 +165,7 @@ static class AtmosphereShaders
         uniform vec4 uAtmoHaze;       // Kenshi haze: x 1 when on, y start, z end of the atmosphere fog, w weather fog density (1 / distance)
         uniform vec4 uAtmoHazeCloud;  // Kenshi haze: horizonClouds, rgb the cloud colour (a stand-in), a how far the haze is pulled to it
         uniform vec4 uAtmoAltitude;   // viewer: x the physical haze's share (0 the game's haze, 1 the physical), y haze strength (1 the game's), z how far the eye is above the game's camera heights (0 within them, 1 high above)
-        uniform vec4 uAtmoMaps;       // x irradiance cube, y specular cube, z ambient map present (0: none, else 1 + the night ambient floor); w half the world's width
+        uniform vec4 uAtmoMaps;       // x irradiance cube, y specular cube, z ambient mode (0 absent, 1 flat, 3 coastal) + night floor; w half the world's width
         uniform vec4 uAtmoAmbientShape;   // xyz the night ambient's shape (atmoShaped; 0: Faithful, or by day)
         uniform vec4 uAtmoNight;      // Meitou night air (docs/formats/sky.md "Night air"): rgb its colour at full night at the horizon, a its weight (0: Faithful, or by day)
         {{AtmosphereMedium.Uniforms}}
@@ -569,7 +575,7 @@ static class AtmosphereShaders
         vec4 atmoAmbientMapAt(vec3 world)
         {
             if (uAtmoMaps.z < 0.5) return vec4(1.0, 1.0, 1.0, 0.5);
-            return atmoAmbientFloor(texture(uAtmoAmbientMap, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w)), uAtmoMaps);
+            return atmoAmbientFloor(texture(uAtmoAmbientMap, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w)), uAtmoMaps, world.xz);
         }
         // The game's irradiance cube as it is: what the portraits' and the stage's own light takes at any hour.
         vec3 atmoCubeIrradiance(vec3 n)

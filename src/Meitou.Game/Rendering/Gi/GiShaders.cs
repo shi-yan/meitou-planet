@@ -331,7 +331,7 @@ static class GiShaders
         vec4 ambientMap(vec3 world)
         {
             if (maps.z < 0.5) return vec4(1.0, 1.0, 1.0, 0.5);
-            return atmoAmbientFloor(textureLod(uAtmoAmbientMap, (world.xz + maps.w) / (2.0 * maps.w), 0.0), maps);
+            return atmoAmbientFloor(textureLod(uAtmoAmbientMap, (world.xz + maps.w) / (2.0 * maps.w), 0.0), maps, world.xz);
         }
         vec3 skyIrradiance(vec3 n)
         {

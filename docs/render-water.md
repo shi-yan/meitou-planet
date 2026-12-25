@@ -7,10 +7,16 @@ gameplay water stays Y100. Evolution follows the game clock and stops paused.
 ## Planetary crossings
 
 **Verified** by [PlanetLightFrameTests](../tests/Meitou.Tests/World/PlanetLightFrameTests.cs).
-Following an actor across a face turns the sun and its mirror direction with the camera. The
+Following an actor across a face turns the sun and its mirror direction with the camera.
+SkyRenderer evaluates the fixed +Z sunlight sample, cloud colours and exposure in the clock's
+axes before rotating directions. At the same hour a chart turn preserves light strength. The
 [light frame](../src/Meitou.Game/Rendering/Frame/PlanetLightFrame.cs) anchors the ocean at the
 actor's location in both charts. Reversing at the same point restores the original axes. This
 is a local frame accumulated along the route. A distant camera jump resets it.
+
+**Observed** in SkyRenderer and AtmosphereShaders. Only +Y uses the home biome map in planetary
+play. Surface lighting, foam and GI hits blend the map's ambient colour and sun multiplier to
+neutral over the coastal half-zone. A flat world uses the original map through the edge.
 
 **Observed** in WorldFrame, SkyRenderer and WaterRenderer. The same rotation applies to shadows,
 stars, planets and planetshine. Both water modes fade to open sea by one zone from a chart edge.

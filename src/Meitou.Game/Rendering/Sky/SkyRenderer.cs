@@ -162,6 +162,11 @@ public sealed unsafe class SkyRenderer : IDisposable
     Vector3 _builtSun = new(float.NaN);
 
     /// <summary>
+    /// Reorient the light even when a paused camera crosses at a fixed hour.
+    /// </summary>
+    float _builtYaw;
+
+    /// <summary>
     /// The planetshine and ambient settings the physical state was last built with.
     /// </summary>
     (bool On, float Strength, Vector3 Albedo, bool Air, float Ambient, float NightAmbient) _builtPlanetshine;
@@ -720,6 +725,21 @@ public sealed unsafe class SkyRenderer : IDisposable
     internal PlanetLightFrame LightFrame { get; set; }
 
     /// <summary>
+    /// The terrain chart the camera draws. Only the home chart owns the game's biome lighting map.
+    /// </summary>
+    internal PlanetFace? LightingFace { get; set; }
+
+    /// <summary>
+    /// Encode the map mode below the shared night floor's unit range. Zero skips the lookup on generated terrain.
+    /// </summary>
+    internal static float AmbientMapMode(PlanetFace? face, float floor) => face switch
+    {
+        null => 1 + floor,
+        PlanetFace.PositiveY => 3 + floor,
+        _ => 0
+    };
+
+    /// <summary>
     /// The planetshine's strength: a multiple of the physical value (<see cref="Meitou.Data.World.Planetshine"/>).
     /// </summary>
     public float PlanetshineStrength { get; set; } = Enhancements.MeitouPlanetshineStrength;
@@ -1103,6 +1123,26 @@ public sealed unsafe class SkyRenderer : IDisposable
         /// The state is built; planetshine adds light of the planet in this state (<see cref="ShadowSunHeight"/>).
         /// </summary>
         public bool Valid, PlanetLit;
+
+        /// <summary>
+        /// SkyX samples sunlight with a fixed +Z offset. Rotate directions only after evaluating colours and exposure in the clock's axes.
+        /// </summary>
+        internal void Orient(PlanetLightFrame frame)
+        {
+            if (frame.Yaw == 0) return;
+
+            var turn = frame.Rotation;
+            Sun = Vector3.Transform(Sun, turn);
+            LightDirection = Vector3.Transform(LightDirection, turn);
+            CloudKeyDirection = Vector3.Transform(CloudKeyDirection, turn);
+            AmbientShape = Vector3.Transform(AmbientShape, turn);
+            Colours = Colours with { Sun = Sun };
+            Light = Light with
+            {
+                SunDirection = Vector3.Transform(Light.SunDirection, turn),
+                GlintDirection = Vector3.Transform(Light.GlintDirection, turn)
+            };
+        }
     }
 
     /// <summary>
@@ -1200,6 +1240,7 @@ public sealed unsafe class SkyRenderer : IDisposable
             CloudKeyDirection = sun,
             CloudAmbient = MeitouClouds.Ambient(sun, SkyColourMultiplier, Vector4.Zero)
         };
+        _state.Orient(LightFrame);
         _builtPhysical = false;
     }
 
@@ -1211,7 +1252,7 @@ public sealed unsafe class SkyRenderer : IDisposable
         // SkyX's sky does not depend on the eye's height (its camera is fixed); the light only changes with the sun and the weather.
         var planetshine = (Planetshine, PlanetshineStrength, PlanetAlbedo, NightAir, AmbientStrength, NightAmbientStrength);
         bool changed = !_builtPhysical || !ReferenceEquals(_builtWeather, Weather) || _builtTint != SkyColourMultiplier
-            || sun != _builtSun || _builtPlanetshine != planetshine;
+            || sun != _builtSun || LightFrame.Yaw != _builtYaw || _builtPlanetshine != planetshine;
         if (changed) RebuildPhysical(sun, fogDistance);
         else
         {
@@ -1226,41 +1267,40 @@ public sealed unsafe class SkyRenderer : IDisposable
     void RebuildPhysical(Vector3 sun, float fogDistance)
     {
         _builtSun = sun;
+        _builtYaw = LightFrame.Yaw;
         _builtWeather = Weather;
         _builtTint = SkyColourMultiplier;
         _builtPlanetshine = (Planetshine, PlanetshineStrength, PlanetAlbedo, NightAir, AmbientStrength, NightAmbientStrength);
         _builtPhysical = true;
+        _state = PhysicalState(sun, LightFrame, fogDistance, SkyColourMultiplier, Exposure, AmbientFor(sun.Y),
+            Planetshine, PlanetAlbedo, PlanetshineStrength, NightAir);
+    }
+
+    /// <summary>
+    /// Evaluate light and exposure once in celestial coordinates, then express the directions in the camera chart.
+    /// </summary>
+    internal static State PhysicalState(Vector3 sun, PlanetLightFrame frame, float fogDistance, Vector3 skyMultiplier,
+        ExposureConstants exposure, float ambient, bool planetshine, Vector3 albedo, float strength, bool nightAir)
+    {
         var sunLight = KenshiLighting.SunLight(sun);
         var lightDir = KenshiLighting.LightDirection(sun);
+
         // The ambient stays the game's: its factor comes from the sun's own (clamped) direction, never the planet's, whose height of 12 degrees
         // would raise the night ambient fivefold. The ambient sliders scale it.
-        float env = KenshiLighting.EnvironmentFactor(lightDir) * AmbientFor(sun.Y);
+        float env = KenshiLighting.EnvironmentFactor(lightDir) * ambient;
         float reference = Meitou.Data.World.Planetshine.Luminance(KenshiLighting.SunLight(Vector3.UnitY));
-        // Planetshine uses the fixed celestial catalogue. Evaluate in its axes and turn the result with the visible discs.
-        var turn = LightFrame.Rotation;
-        var inverse = Quaternion.Conjugate(turn);
-        var skySun = Vector3.Transform(sun, inverse);
-        var planet = SkyNightLight.ApplyPlanetshine(Planetshine, PlanetAlbedo, PlanetshineStrength, skySun,
-            Vector3.Transform(lightDir, inverse), sunLight, reference);
-        planet.LightDirection = Vector3.Transform(planet.LightDirection, turn);
-        planet.GlintDirection = Vector3.Transform(planet.GlintDirection, turn);
-        var night = SkyNightLight.NightAirAt(NightAir, PlanetAlbedo, PlanetshineStrength, skySun, reference);
-        var (cloudKeyDirection, cloudKey) = MeitouClouds.Key(sun, Vector3.Transform(SkyPlanet.All[0].Towards, turn), planet.CloudPlanet);
-        var tint = Vector3.One;   // the game tints only the cloud light (zenithLight, below), never the skydome (docs/formats/sky.md)
-        var zenith = SkyXModel.Colour(Vector3.UnitY, sun) * tint;
-        var flat = new Vector2(sun.X, sun.Z);
-        flat = flat.LengthSquared() > 1e-8f ? Vector2.Normalize(flat) : Vector2.UnitX;
-        var horizonA = SkyXModel.Colour(new Vector3(flat.X, 0.05f, flat.Y), sun);
-        var horizonB = SkyXModel.Colour(new Vector3(-flat.X, 0.05f, -flat.Y), sun);
-        var horizon = (horizonA + horizonB) * 0.5f * tint;
+        var planet = SkyNightLight.ApplyPlanetshine(planetshine, albedo, strength, sun, lightDir, sunLight, reference);
+        var night = SkyNightLight.NightAirAt(nightAir, albedo, strength, sun, reference);
+        var (cloudKeyDirection, cloudKey) = MeitouClouds.Key(sun, SkyPlanet.All[0].Towards, planet.CloudPlanet);
+        var (zenith, horizon) = SkyBands(sun);
         float twilight = 1 - Math.Clamp(MathF.Abs(sun.Y + 0.02f) / 0.35f, 0, 1);
         // For the code that still takes a sun colour and an ambient (the water): a white surface facing the sun reflects π · 0.96 · light;
         // the ambient is the irradiance cube's up and down faces (docs/formats/lighting.md) times the environment factor.
         var sunRadiance = planet.SunLight * (MathF.PI * (1 - KenshiLighting.DielectricSpecular));
-        var shape = Planetshine ? Vector3.Transform(NightAmbientShape.At(skySun), turn) : Vector3.Zero;
+        var shape = planetshine ? NightAmbientShape.At(sun) : Vector3.Zero;
         var ambientSky = new Vector3(1.09f, 1.20f, 1.51f) * (env * 0.96f * (1 + shape.Y));
         var ambientGround = new Vector3(1.11f, 1.05f, 0.96f) * (env * 0.96f * (1 - shape.Y));
-        _state = new State
+        var state = new State
         {
             Sun = sun,
             SunLight = planet.SunLight,
@@ -1269,11 +1309,11 @@ public sealed unsafe class SkyRenderer : IDisposable
             AmbientShape = shape,
             FogDistance = fogDistance,
             CloudSun = KenshiLighting.SunColour(sun),
-            CloudZenith = CloudLayer.ZenithLight(sun, SkyColourMultiplier),
+            CloudZenith = CloudLayer.ZenithLight(sun, skyMultiplier),
             CloudKey = cloudKey,
             CloudKeyDirection = cloudKeyDirection,
-            CloudAmbient = MeitouClouds.Ambient(sun, SkyColourMultiplier, night),
-            MinLuminance = KenshiLighting.MinLuminance(sun.Y, Exposure.Min, Exposure.NightDarkness),
+            CloudAmbient = MeitouClouds.Ambient(sun, skyMultiplier, night),
+            MinLuminance = KenshiLighting.MinLuminance(sun.Y, exposure.Min, exposure.NightDarkness),
             PlanetLit = planet.PlanetLit,
             Colours = new SkyColours(sun, zenith, horizon, sunRadiance, twilight),
             Light = new WorldLighting(planet.LightDirection, sunRadiance, ambientSky, ambientGround, horizon, fogDistance,
@@ -1281,6 +1321,22 @@ public sealed unsafe class SkyRenderer : IDisposable
             Valid = true,
             Night = night,
         };
+        state.Orient(frame);
+        return state;
+    }
+
+    /// <summary>
+    /// The game tints only the cloud light, never the skydome (docs/formats/sky.md).
+    /// </summary>
+    static (Vector3 Zenith, Vector3 Horizon) SkyBands(Vector3 sun)
+    {
+        var zenith = SkyXModel.Colour(Vector3.UnitY, sun);
+        var flat = new Vector2(sun.X, sun.Z);
+        flat = flat.LengthSquared() > 1e-8f ? Vector2.Normalize(flat) : Vector2.UnitX;
+        var a = SkyXModel.Colour(new Vector3(flat.X, 0.05f, flat.Y), sun);
+        var b = SkyXModel.Colour(new Vector3(-flat.X, 0.05f, -flat.Y), sun);
+
+        return (zenith, (a + b) * 0.5f);
     }
 
     #endregion
@@ -1364,6 +1420,7 @@ public sealed unsafe class SkyRenderer : IDisposable
         float hazeStart = HazeDistance * Meitou.Data.World.KenshiHaze.StartFraction;
         float hazeEnd = MathF.Min(HazeDistance, HazeDistance * Meitou.Data.World.KenshiHaze.EndFraction);
         var (cloud, pull) = HorizonClouds(s);
+        float nightFloor = Planetshine ? NightAmbientFloor * (1 - Math.Clamp(s.Sun.Y * 5, 0, 1)) : 0;
         return new AtmosphereUniforms(
             new Vector4(tau.X, tau.Y, tau.Z, SkyAtmosphere.MieZenithDepth),
             new Vector4(Physical ? 1f : 0f, MathF.Max(s.FogDistance, 1), ScaleHeightUnits, GrazingSun.Enabled ? 1f : 0f),
@@ -1379,8 +1436,7 @@ public sealed unsafe class SkyRenderer : IDisposable
             new Vector4(cloud.X, cloud.Y, cloud.Z, pull),
             new Vector4(KenshiHaze ? AltitudeWeight : 1f, MathF.Max(MeitouHaze ? HazeStrength : 1, 0), AltitudeWeight, 0),
             new Vector4(_textures.Irradiance is not null ? 1f : 0f, _textures.Specular is not null ? 1f : 0f,
-                _textures.Ambient is not null ? 1f + (Planetshine ? NightAmbientFloor * (1 - Math.Clamp(s.Sun.Y * 5, 0, 1)) : 0f) : 0f,
-                        AmbientMap.HalfWorld),
+                _textures.Ambient is null ? 0 : AmbientMapMode(LightingFace, nightFloor), AmbientMap.HalfWorld),
             s.Night);
     }
 

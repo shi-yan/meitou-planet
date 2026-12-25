@@ -593,6 +593,7 @@ static partial class WorldFrame
         // The atmosphere (SkyRenderer): sky tables, sun and ambient light for this sun and eye height. Thinner air higher up: the
         // haze takes longer to close in the higher the eye.
         var frame = gpu.Streamer?.LightFrame ?? default;
+        gpu.Sky.LightingFace = gpu.Streamer?.DrawnFace;
         gpu.Sky.LightFrame = frame;
         if (gpu.Water is { } water)
         {
@@ -600,12 +601,13 @@ static partial class WorldFrame
             water.Planetary = gpu.Streamer?.DrawnFace is not null;
         }
 
-        var sun = f.Sun = frame.Sun(f.Scene.Clock, f.Hour);
+        var sun = f.Scene.Clock.SunDirection(f.Hour);
         long skyStep = Stopwatch.GetTimestamp();
         bool held = post.InstantAdaptation;
         UpdateWeather(ref f, held, ref skyStep);
         SetNightSky(ref f);
         (f.Colours, f.Light) = gpu.Sky.Prepare(sun, eye.Y, f.FogDistance + 3 * Math.Max(eye.Y, 0));
+        f.Sun = f.Colours.Sun;
         SkyStep("sky tables", ref skyStep);
 
         // The game's exposure (0.55 over the mean luminance, clamped to its band) goes with the game's sky and light.

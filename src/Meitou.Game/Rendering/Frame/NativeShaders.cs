@@ -572,7 +572,7 @@ unsafe struct FrameConstants
     [FieldOffset(176)] public Vector4 AtmoAltitude;
 
     /// <summary>
-    /// <c>uAtmoMaps</c>: x irradiance cube, y specular cube, z ambient map present (0 none, else 1 + the night ambient floor), w half the world's
+    /// <c>uAtmoMaps</c>: x irradiance cube, y specular cube, z ambient mode (0 absent, 1 flat, 3 coastal) + night floor, w half the world's
     /// width.
     /// </summary>
     [FieldOffset(192)] public Vector4 AtmoMaps;
