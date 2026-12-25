@@ -113,6 +113,11 @@ public sealed class WorldWeather
     readonly Data.GameDatabase? _database;
 
     /// <summary>
+    /// Borrow only ordinary camera rain particles from the active install. Generated fronts never cause acid or regional hazards.
+    /// </summary>
+    readonly WeatherDef _rain;
+
+    /// <summary>
     /// Each weather's effect list, made once from its records (the launch's weathers: <see cref="ForNewWorld"/> keeps
     /// <see cref="WeatherWorld.Data"/>).
     /// </summary>
@@ -133,8 +138,17 @@ public sealed class WorldWeather
     /// <summary>
     /// Hooks <paramref name="world"/>'s scheduler; <paramref name="database"/> supplies the effects' records.
     /// </summary>
-    public WorldWeather(WeatherWorld world, Data.GameDatabase? database = null) =>
-        (_worldState, this._database) = (new WeatherWorldState(world), database);
+    public WorldWeather(WeatherWorld world, Data.GameDatabase? database = null)
+    {
+        _worldState = new WeatherWorldState(world);
+        _database = database;
+        var rain = world.Data.Weathers.FirstOrDefault(w => w.Effects.Any(e => e.Effect.Type == EffectType.CameraRain));
+        _rain = (rain ?? WeatherDef.Clear) with
+        {
+            AffectType = WeatherAffecting.Rain,
+            Effects = rain?.Effects.Where(e => e.Effect.Type == EffectType.CameraRain).ToArray() ?? []
+        };
+    }
 
     /// <summary>
     /// The weather scheduler's random seed (the default of <c>meitou-tools weather</c>, so the two agree).
@@ -178,7 +192,16 @@ public sealed class WorldWeather
     /// <summary>
     /// Previously emitted regional particles can outlive their weather, especially when paused across a crossing.
     /// </summary>
-    internal float WeatherOpacity => World.CameraOnMap ? _worldState.CoastWeight : 0;
+    internal float WeatherOpacity => World.CameraOnMap ? _worldState.CoastWeight : State.Wetness;
+
+    /// <summary>
+    /// Replace the unmapped camera's clear state without touching the running home schedule.
+    /// </summary>
+    internal void ApplyGenerated(MarsLandscape land, Vector3 target)
+    {
+        double hours = World.Time.Day * 24.0 + World.Time.Hours;
+        _worldState.Coastal = MarsWeather.At(land, target.X, target.Z, hours).Sky(_rain);
+    }
 
     /// <summary>
     /// Match the clear ocean at the edge of the home chart. Use the camera target so turning the boom cannot change the weather.
@@ -398,7 +421,7 @@ public sealed class WorldWeather
     public Meitou.Data.Particles.WeatherEffectInput EffectInput()
     {
         var s = State;
-        if (!World.CameraOnMap || _database is null) return Data.Particles.WeatherEffectInput.None;
+        if (_database is null || (!World.CameraOnMap && s.Rain <= 0)) return Data.Particles.WeatherEffectInput.None;
         // TODO(effects): the game gives each group the weather's effect strength (WeatherDef.EffectStrength); the groups take the strength s, as the
         // forced adapter did.
         return new Meitou.Data.Particles.WeatherEffectInput
@@ -416,7 +439,7 @@ public sealed class WorldWeather
     {
         if (World.ForcedWeather is not null) return EffectInput();
         var s = State;
-        if (!World.CameraOnMap || _database is null) return Data.Particles.WeatherEffectInput.None;
+        if (_database is null || (!World.CameraOnMap && s.Rain <= 0)) return Data.Particles.WeatherEffectInput.None;
         if (!_cameraEffectLists.TryGetValue(s.Weather, out var list))
             _cameraEffectLists[s.Weather] = list = [.. EffectsOf(s.Weather, s.Effects).Where(e => e.Effect.IsCameraCentric)];
         return new Meitou.Data.Particles.WeatherEffectInput

@@ -639,16 +639,18 @@ sealed class BuildingSync(GameHost host)
         // ask for the same ghost each frame: the last answer is kept.
         var machines = new Dictionary<string, MachineData?>(StringComparer.Ordinal);
         (PopulationData Data, ResourceField Field)? field = null;
-        (string Record, Vector3 At, PlacementReadout? Readout)? lastReadout = null;
+        (string Record, Vector3 At, ResourceField Source, PlacementReadout? Readout)? lastReadout = null;
         PlacementReadout? Readout(string record, Vector3 at)
         {
-            if (!host.OnHomeChart || host.PopData is not { } d) return null;
+            if (host.PopData is not { } d) return null;
             if (field?.Data != d) (field, lastReadout) = ((d, new ResourceField(d.Db, d.Biomes, d.ResourceNodes)), null);
-            if (lastReadout is { } last && last.Record == record && last.At == at) return last.Readout;
+            var source = field.Value.Field.ForFace(Chart, host.LocalWorld?.Planet?.Landscapes);
+            if (lastReadout is { } last && last.Record == record && last.At == at && last.Source == source) return last.Readout;
+
             if (!machines.TryGetValue(record, out var machine))
                 machines[record] = machine = db.Find(record) is { Type: Data.Fcs.FcsRecordType.Building } r ? MachineData.From(db, r) : null;
-            var readout = PlacementRules.Readout(machine, field.Value.Field, at);
-            lastReadout = (record, at, readout);
+            var readout = PlacementRules.Readout(machine, source, at);
+            lastReadout = (record, at, source, readout);
             return readout;
         }
         var nodeTypes = new Dictionary<string, int?>(StringComparer.Ordinal);
@@ -1233,7 +1235,7 @@ sealed class BuildingSync(GameHost host)
             if (!site.Complete) _unbuiltSites.Add(site.Id);
         objects.Rotors.Output ??= RotorOutputOf;
         objects.Rotors.Unbuilt ??= placed => _unbuiltSites.Contains(placed.PlacementId);
-        objects.Rotors.Wind ??= (x, z) => host.ViewWeather?.World is { } weather ? weather.WindAt(x, z) : (0, Vector2.Zero);
+        objects.Rotors.Wind ??= host.WindAt;
         float real = _rotorClock.IsRunning ? (float)Math.Min(_rotorClock.Elapsed.TotalSeconds, 0.25) : 0;
         _rotorClock.Restart();
         var sim = host.Session.Simulation;

@@ -71,6 +71,9 @@ public sealed class PlanetWorldSource
     World Create(WorldSettings settings, IEnumerable<ITickSystem>? systems, PlanetTerrain terrain)
     {
         var world = new World(settings, Walkability, systems, null, terrain);
+        if (Landscapes is not null) world.Planet!.Landscapes = Landscapes;
+        else if (Mars is not null) world.Planet!.Landscapes = new Dictionary<PlanetFace, MarsLandscape> { [Mars.Face] = Mars };
+
         world.Planet!.Navigation.AttachKenshi(_kenshi, HostStreamsLevels);
         world.Planet.Navigation.Canopy = _kenshi.CreateCanopy(Mars, Landscapes);
         return world;

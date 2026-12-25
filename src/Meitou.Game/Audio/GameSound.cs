@@ -144,7 +144,7 @@ sealed class GameSound(GameHost host)
         var clock = host.Session.Clock;
         Audio.Ambience.FixDelayedSuffix = host.Config.FixAmbienceSuffix;
         Audio.Ambience.FixWindStop = host.Config.FixWindStop;
-        Audio.Update(weather?.World.RegionAt(target.X, target.Z), weather?.State, clock.HourOfDay, clock.Sunrise, clock.Sunset,
+        Audio.Update(weather?.World.RegionAt(target.X, target.Z), host.ActiveWeather?.State, clock.HourOfDay, clock.Sunrise, clock.Sunset,
             eye.Y - host.ActiveGround(eye.X, eye.Z), realSeconds);
         World.Update(Audio, ears == eye ? target : ears, ears);
         Characters.Update(Audio, ears);

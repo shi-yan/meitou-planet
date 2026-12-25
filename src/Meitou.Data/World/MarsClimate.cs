@@ -46,6 +46,20 @@ public sealed class MarsClimate
     public string Biome(float x, float z) => Biomes[ClassAt(null, new(x, z))];
 
     /// <summary>
+    /// Productivity fades above the woodland band and vanishes at the summit threshold in both ground cover and farming.
+    /// </summary>
+    internal static float AltitudeFactor(float height) => Math.Clamp((4350 - height) / 2500, 0, 1);
+
+    /// <summary>
+    /// The same land mask and moisture used to paint this chart. Ocean cells contribute no freshwater or local weather.
+    /// </summary>
+    internal (byte Class, float Moisture) Sample(float x, float z)
+    {
+        int index = CellAt(null, new(x, z));
+        return (_grid[index], _moisture[index] / 255f);
+    }
+
+    /// <summary>
     /// A square of solid and blended biome patches. Native zones use their own coordinates.
     /// </summary>
     public IEnumerable<MapPatch> Materials(PlanetRegion? region, Vector2 corner, int width, string prefix)
@@ -214,7 +228,7 @@ public sealed class MarsClimate
         if (height <= WorldWater.Height) return 0;
 
         float shore = Math.Clamp((height - WorldWater.Height) / 24, 0, 1);
-        float altitude = Math.Clamp((4350 - height) / 2500, 0, 1);
+        float altitude = AltitudeFactor(height);
         float gentle = Math.Clamp((.64f - slope) / .52f, 0, 1);
         float valley = Math.Clamp((runoff - moisture) * .17f, 0, 1);
         float fertility = Math.Clamp(moisture * 1.28f + valley * .26f, 0, 1) * shore * altitude * gentle;

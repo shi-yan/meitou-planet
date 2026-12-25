@@ -1,4 +1,6 @@
 using System.Numerics;
+using Meitou.Data;
+using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Planet;
@@ -20,7 +22,7 @@ public sealed class MarsLandscapeTests : IDisposable
     /// <summary>
     /// Write wet woodland everywhere except the first two cells.
     /// </summary>
-    MarsClimate Climate()
+    internal MarsClimate TestClimate(byte moisture = byte.MaxValue)
     {
         string path = Path.Combine(_dir, "biomes.raw");
         int side = MapPatch.GridSize(MapKind.Biome);
@@ -29,9 +31,43 @@ public sealed class MarsLandscapeTests : IDisposable
         bytes[0] = 0;
         bytes[1] = 3;
         File.WriteAllBytes(path, bytes);
-        Array.Fill(bytes, byte.MaxValue);
+        Array.Fill(bytes, moisture);
         File.WriteAllBytes(path + ".wet", bytes);
         return new MarsClimate(path);
+    }
+
+    /// <summary>
+    /// Rebuilding a chart at the same clock time keeps the mineral map and weather. The same point along a shared edge agrees in both charts.
+    /// </summary>
+    [Fact]
+    public void Generated_fields_follow_the_globe_and_leave_water_empty()
+    {
+        var db = new GameDatabase();
+        var a = new MarsLandscape("", TestClimate(), db);
+        var b = new MarsLandscape("", TestClimate(), db) { Face = PlanetFace.NegativeY };
+        var rock = new Vector3(WorldLayout.HalfWorldSize, 500, 13000);
+        var next = PlanetSurface.Resolve(a.Face, rock.X + .01, rock.Z);
+        Assert.Equal(b.Face, next.Face);
+        var across = new Vector3((float)next.X, rock.Y, (float)next.Z);
+        const int iron = ResourceField.IronResource;
+        Assert.Equal(a.Resources.Yield(iron, rock), b.Resources.Yield(iron, across), 3);
+        Assert.Equal(MarsWeather.At(a, rock.X, rock.Z, 37).Rain, MarsWeather.At(b, across.X, across.Z, 37).Rain, 3);
+
+        var copy = new MarsLandscape("", TestClimate(), db);
+        var samples = Enumerable.Range(0, 64).Select(i => new Vector3(i * 600, 500, 2000)).ToArray();
+        var yields = samples.Select(p => a.Resources.Yield(iron, p)).ToArray();
+        Assert.Equal(yields, samples.Select(p => copy.Resources.Yield(iron, p)));
+        Assert.True(yields.Max() > yields.Min());
+
+        var mine = new MachineData { Id = "iron", Name = "Test Mine", Resource = iron, Function = MachineData.MineFunction };
+        var richest = samples.MaxBy(p => a.Resources.Yield(iron, p));
+        Assert.Equal(yields.Max(), PlacementRules.Readout(mine, a.Resources, richest)!.Value);
+
+        Assert.Equal(MarsWeather.At(a, 100, 200, 48), MarsWeather.At(copy, 100, 200, 48));
+        Assert.NotEqual(MarsWeather.At(a, 100, 200, 48), MarsWeather.At(a, 100, 200, 54));
+        Assert.Equal(default, MarsWeather.At(a, -147455, -147455, 48));
+        Assert.Equal(0, a.Resources.Yield(iron, new(-147455, 500, -147455)));
+        Assert.Equal(0, a.Resources.Yield(MachineData.WaterResource, new(100, WorldWater.Height, 200)));
     }
 
     /// <summary>
@@ -40,7 +76,7 @@ public sealed class MarsLandscapeTests : IDisposable
     [Fact]
     public void Climate_and_cover_use_chart_coordinates()
     {
-        var climate = Climate();
+        var climate = TestClimate();
         Assert.Empty(climate.Biome(-147455, -147455));
         Assert.Equal("5611-Newwworld.mod", climate.Biome(-147167, -147455));
         Assert.Equal("4442-Newwworld.mod", climate.Biome(0, 0));
@@ -64,7 +100,7 @@ public sealed class MarsLandscapeTests : IDisposable
         var catalog = FoliageCatalog.Load(db);
         string path = Path.Combine(_dir, "terrain.tif");
         File.WriteAllBytes(path, TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300)));
-        var mars = new MarsLandscape(path, Climate(), db);
+        var mars = new MarsLandscape(path, TestClimate(), db);
         var zone = WorldLayout.ZoneOf(0, 0);
         var trees = mars.Layout(zone, catalog, false, []);
         Assert.True(trees.InstanceCount > 0);
@@ -92,7 +128,7 @@ public sealed class MarsLandscapeTests : IDisposable
         var db = InstallData.BaseGame!;
         string path = Path.Combine(_dir, "terrain.tif");
         File.WriteAllBytes(path, TerrainTests.Tiff(3, 3, (_, _) => WorldLayout.HeightToRaw(300)));
-        var mars = new MarsLandscape(path, Climate(), db);
+        var mars = new MarsLandscape(path, TestClimate(), db);
         var zone = WorldLayout.ZoneOf(0, 0);
         var layout = mars.Layout(zone, FoliageCatalog.Load(db), false, []);
         using var map = TerrainHeightmap.OpenUnrepaired(path);

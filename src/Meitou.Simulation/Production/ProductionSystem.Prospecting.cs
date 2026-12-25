@@ -99,7 +99,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     void PublishProspect(World world, CharacterCold prospector, PlanetFace face, System.Numerics.Vector3 at, int seat)
     {
-        var resources = _resources.ForFace(face);
+        var resources = _resources.ForFace(face, world.Planet?.Landscapes);
         float skill = prospector.Stats?[StatsEnumerated.Science] ?? 0;
         var environment = new List<ProspectLine>(3);
         var (green, arid, swamp) = resources.Coverage(at.X, at.Z);
@@ -126,7 +126,7 @@ public sealed partial class ProductionSystem
     /// 2000</c> round the spot, s = science / 100. The field resources are read at every cell's centre by the spot's resources record
     /// (<c>uses_resources</c>), the rock ones list the rocks in range (<c>FUN_14049cd60</c>).
     /// </summary>
-    static ProspectMap SampleProspectMap(World world, PlanetFace face, ResourceField resources, System.Numerics.Vector3 at, float s)
+    ProspectMap SampleProspectMap(World world, PlanetFace face, ResourceField resources, System.Numerics.Vector3 at, float s)
     {
         int size = Math.Max(1, (int)(s * 246 + 6));
         float half = s * 6000 + 2000, extent = 2 * half, x0 = at.X - half, z0 = at.Z - half, cell = extent / size;
@@ -137,7 +137,7 @@ public sealed partial class ProductionSystem
         for (int k = 0; k < fields.Length; k++)
         {
             int resource = ProspectResources[k].Resource;
-            if (resource is MachineData.WaterResource or MachineData.GroundResource or ResourceField.StoneResource)
+            if (resources.SubsurfaceOre || resource is MachineData.WaterResource or MachineData.GroundResource or ResourceField.StoneResource)
             {
                 fields[k] = new float[size * size];
                 rocks[k] = [];
@@ -149,23 +149,30 @@ public sealed partial class ProductionSystem
         }
 
         for (int row = 0; row < size; row++)
+        for (int col = 0; col < size; col++)
         {
-            for (int col = 0; col < size; col++)
-            {
-                float x = x0 + (col + 0.5f) * cell, z = z0 + (row + 0.5f) * cell;
-                var point = terrain is null ? default : PlanetSurface.Resolve(face, x, z);
-                float y = terrain is null ? world.Walkability.TerrainHeight(x, z) : (float)terrain.Ground(point);
-                int i = row * size + col;
-                heights[i] = y;
+            float x = x0 + (col + 0.5f) * cell, z = z0 + (row + 0.5f) * cell;
+            var point = terrain is null ? new SurfacePosition(face, x, z) : PlanetSurface.Resolve(face, x, z);
+            float y = terrain is null ? world.Walkability.TerrainHeight(x, z) : (float)terrain.Ground(point);
+            int index = row * size + col;
+            heights[index] = y;
 
-                // The survey uses one resources record. Its coverage stops at the chart edge even though the relief continues.
-                if (!resources.HasMap || terrain is not null && point.Face != face) continue;
-
-                for (int k = 0; k < fields.Length; k++)
-                    if (fields[k] is { } field) field[i] = resources.FieldYield(ProspectResources[k].Resource, new(x, y, z), at);
-            }
+            var sample = new System.Numerics.Vector3((float)point.X, y, (float)point.Z);
+            var source = point.Face == face ? resources : _resources.ForFace(point.Face, world.Planet?.Landscapes);
+            SampleFields(source, fields, index, sample, point.Face == face ? at : sample);
         }
 
         return new ProspectMap(size, x0, z0, extent, heights, fields, rocks);
+    }
+
+    /// <summary>
+    /// Preserve the prospecting spot's home record on the same chart. Across an edge the cell owns both its coordinates and its resources.
+    /// </summary>
+    static void SampleFields(ResourceField source, float[]?[] fields, int index, System.Numerics.Vector3 sample, System.Numerics.Vector3 origin)
+    {
+        if (!source.HasMap) return;
+
+        for (int k = 0; k < fields.Length; k++)
+            if (fields[k] is { } field) field[index] = source.FieldYield(ProspectResources[k].Resource, sample, origin);
     }
 }

@@ -16,6 +16,11 @@ public sealed class PlanetSpace
     public PlanetTerrain Terrain { get; }
 
     /// <summary>
+    /// Generated charts supplied by this world, including when a replacement world loads a save.
+    /// </summary>
+    public IReadOnlyDictionary<PlanetFace, MarsLandscape> Landscapes { get; internal set; } = new Dictionary<PlanetFace, MarsLandscape>();
+
+    /// <summary>
     /// Shared surface collision and terrain queries.
     /// </summary>
     public PlanetNavigation Navigation { get; }

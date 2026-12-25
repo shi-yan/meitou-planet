@@ -93,12 +93,12 @@ trees.
 
 The first end-to-end target is a self-sufficient Mars outpost. Gather local resources, keep workers
 fed and machines supplied, leave for Kenshi, save, reload and return to the same working settlement.
-Use the [simulation checks](planet.md#jobs-combat-and-saves) and [resource limits](planet.md#biomes-weather-and-resources)
+Use the [simulation checks](planet.md#jobs-combat-and-saves) and [resources and weather](planet.md#biomes-weather-and-resources)
 as the baseline.
 
 | Area | Completion check |
 |---|---|
-| Survival and production | Give Mars its own resource fields, mineable nodes and weather. Run a working outpost through water, farming, hauling, production and power while the player travels away. |
+| Survival and production | Add visible, hand-mineable deposits. Run a working outpost through water, farming, hauling, production and power while the player travels away. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |

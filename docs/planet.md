@@ -39,7 +39,7 @@ and 4% on rock and ash. This affects cover, not temperature.
 `MEITOU_PLANET_CLIMATE` points to the class grid with moisture in its `.wet` companion.
 For a folder it names the directory of per-face grids. The renderer streams a seven-by-seven zone window on each generated chart.
 Foliage uses the same [climate and runoff rules](../src/Meitou.Data/World/MarsClimate.cs) and
-terrain heights. Climate paint does not supply simulation weather or resource fields.
+terrain heights. The same grids feed [resources and weather](#biomes-weather-and-resources).
 
 **Observed** in [PlanetCanopy](../src/Meitou.Simulation/Planet/PlanetCanopy.cs). The simulation
 reads the same placements as the renderer. Mars foot movement checks the scaled navigation cutters.
@@ -58,7 +58,8 @@ the same coast taper to the fine and coarse height windows.
 
 **Observed** through the [control channel](agent-playtest.md). To exercise a short crossing from the Hub,
 select the Wanderer, use `tp 147446 0` to reach the coast and `order move 147482 0` to cross it.
-On Mars use `tp -79884 57024` and `camera set --pos -79884 57024` to inspect land.
+For the single MOLA crop use `tp -79884 57024`. On the coordinated atlas that spot is ocean.
+For a woodland survey on the atlas use `tp -35280 -40176`, `camera focus c:0.0`, `prospect` and `step 60`.
 For the return use `tp -147446 0` and `order move -147482 0`. The two coast crossings are swimming.
 
 **Observed** with the 88° MOLA crop centred near 266.50° E, 16.41° S, sea +2,856 m, gain 0.50.
@@ -68,22 +69,27 @@ for the western rim. To inspect the dry branch, use `tp -22464 -33750` then
 
 ## Biomes, weather and resources
 
-**Observed** in the simulation and client. Only +Y has the installed biome groups, weather regions,
-hazard zones and natural resource nodes. Its weather schedule advances while the camera is away.
-Other charts show clear skies, no biome banner and no placement resource readout. They have no
-regional wind, rain or weather damage. Farms use the existing unmapped defaults for crop match
-and water use. Prospecting samples planetary elevation across chart edges, but the surveyed
-biome's resource values stop at the edge.
+**Observed** in [MarsResources](../src/Meitou.Data/Gameplay/Construction/MarsResources.cs) and
+[MarsWeather](../src/Meitou.Data/World/MarsWeather.cs). Only +Y owns installed biome groups,
+weather regions, hazard zones and natural rocks. The home schedule advances offscreen.
+Generated charts use the land mask and moisture for groundwater, fertility, crop mix and water
+consumption. Stone, iron, copper and carbon are underground fields for mining buildings.
+The noise uses planet coordinates, so deposits stay fixed across saves. Prospect shows its
+usual five layers with ore heatmaps on generated land. Region names remain unset there.
 
-**Verified** by [ProductionTests](../tests/Meitou.Tests/Simulation/ProductionTests.cs). At matching
-coordinates only the +Y well draws groundwater, its farm uses the biome's water multiplier and
-receives rain, and its worker experiences dust. The +X survey samples its own heightmap and
-reports no home ore, wind, water or fertility.
+**Observed** in WorldWeather and World.WeatherAt. Wind and rain fronts move with game hours.
+The camera drives clouds, wet surfaces, water ripples and ordinary rain particles. Machines sample
+their own positions even on a different chart from the camera. Oceans and charts without
+climate data have no generated resources or rain.
 
-**Observed** in the no-GPU Faithful client with the MOLA crop. At X −79884, Z 57024, the Wanderer
-prospected 46% water and 60% fertility on +Y, zero for both on +X and the original values on return.
-Forced dust and acid produced character notices only on +Y. With scheduled weather the wind read
-zero on +X and 31.2 units/s on return to +Y.
+**Verified** by [ProductionTests](../tests/Meitou.Tests/Simulation/ProductionTests.cs) and
+[MarsLandscapeTests](../tests/Meitou.Tests/World/MarsLandscapeTests.cs). Well placement,
+production and survey share groundwater. A passing shower supplies a Mars farm without
+applying home dust. Iron yields repeat after rebuilding the field and match across +X/−Y.
+
+**Observed** on Vulkan with the coordinated atlas. At +X (−35280, −40176), the Prospect window
+showed 64% water, 82% fertility, 100% stone, 18% iron and 28% copper. At (−17656, −28500)
+it showed 50% iron with a selectable heatmap. The same survey at sea returned five zeroes.
 
 ## Jobs, combat and saves
 

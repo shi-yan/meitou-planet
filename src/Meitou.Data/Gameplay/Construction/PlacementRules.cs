@@ -293,7 +293,7 @@ public static class PlacementRules
         if (machine.Resource == 0 || machine.Function == MachineData.NaturalMineFunction) return null;
 
         bool rockResource = machine.Resource is ResourceField.IronResource or ResourceField.CopperResource or ResourceField.CarbonResource;
-        if (!field.HasNodes && rockResource) return null;
+        if (!field.HasNodes && !field.SubsurfaceOre && rockResource) return null;
 
         return new(machine.Resource, Math.Clamp(field.Yield(machine.Resource, at), 0, 1));
     }

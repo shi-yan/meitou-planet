@@ -45,6 +45,13 @@ public sealed partial class World
     /// <summary>
     /// The installed regions and hazard zones cover the home chart only.
     /// </summary>
-    internal WeatherHere? WeatherAt(PlanetFace face, System.Numerics.Vector3 at) =>
-        face == PlanetFace.PositiveY ? Weather?.At(at.X, at.Z) : null;
+    internal WeatherHere? WeatherAt(PlanetFace face, System.Numerics.Vector3 at)
+    {
+        if (face == PlanetFace.PositiveY) return Weather?.At(at.X, at.Z);
+        if (Planet is null || !Planet.Landscapes.TryGetValue(face, out var land)) return null;
+
+        var local = MarsWeather.At(land, at.X, at.Z, GameHours);
+        var affect = local.Rain > 0 ? WeatherAffecting.Rain : WeatherAffecting.None;
+        return new WeatherHere(affect, local.Rain, 0, 0, local.WindSpeed, local.Rain);
+    }
 }

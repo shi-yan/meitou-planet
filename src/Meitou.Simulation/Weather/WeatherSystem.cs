@@ -91,13 +91,13 @@ public sealed class WeatherSystem(GameConstants constants) : ITickSystem
     /// </summary>
     public void SlowWorld(World world)
     {
-        if (world.Weather is not { } source) return;
+        if (world.Weather is null && world.Planet?.Landscapes.Count is not > 0) return;
 
         var table = world.Characters;
 
         // Each character every EveryTicks ticks on its slot's turn, with that many ticks of time.
         float dt = world.TickSeconds * EveryTicks;
-        var zones = source.Zones;
+        var zones = world.Weather?.Zones ?? [];
         for (int i = (int)(world.Tick % EveryTicks); i < table.HighWater; i += EveryTicks)
         {
             Bodies.HealthObservers.Before(world, i);
@@ -137,7 +137,8 @@ public sealed class WeatherSystem(GameConstants constants) : ITickSystem
         if (!race.ImmuneTo(WeatherAffecting.Acid)) AcidUnderfoot(world, i, cold, medical, race, here, outdoors, harm);
 
         // Local effects: the last unit of each kind that reaches the character (a later one replaces an earlier one's strength).
-        if (outdoors && zones.Count > 0) LocalEffects(world, i, cold, medical, race, zones, at, harm);
+        if (outdoors && zones.Count > 0 && next[i].Surface.Face == PlanetFace.PositiveY)
+            LocalEffects(world, i, cold, medical, race, zones, at, harm);
 
         RegionWeather(world, i, cold, medical, race, here, at, harm);
     }

@@ -243,7 +243,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             Status = (byte)(data.IsProducer ? 2 : 0),
         };
         var p = site.Position;
-        var resources = _resources.ForFace(site.Face);
+        var resources = _resources.ForFace(site.Face, world.Planet?.Landscapes);
         if (data.Farm is { } farm)
         {
             // Every farm alike (FUN_1400e8420 -> FUN_1400e82a0 -> ProductionBuilding::setupResources FUN_14029c670): a non-player farm gets

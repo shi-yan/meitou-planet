@@ -708,6 +708,11 @@ public sealed class ResourceField
     readonly BiomeMap? _map;
 
     /// <summary>
+    /// Generated charts carry spatial fields instead of Kenshi biome-group records and placed ore rocks.
+    /// </summary>
+    readonly World.MarsLandscape? _landscape;
+
+    /// <summary>
     /// The database the groups and resources records are found in.
     /// </summary>
     readonly GameDatabase _db;
@@ -749,19 +754,45 @@ public sealed class ResourceField
     }
 
     /// <summary>
-    /// Whether there is an areas map (without one every value is 0).
+    /// Bind the climate and face used by this landscape.
     /// </summary>
-    public bool HasMap => _map is not null;
+    internal ResourceField(World.MarsLandscape landscape, GameDatabase db) : this(db, null)
+    {
+        _landscape = landscape;
+        _unmapped = new ResourceField(db, null);
+    }
 
     /// <summary>
-    /// Whether rocks are known (without them IRON, COPPER and CARBON are 0).
+    /// Ore on generated terrain is a subsurface field suitable for mining buildings.
+    /// </summary>
+    public bool SubsurfaceOre => _landscape is not null;
+
+    /// <summary>
+    /// Whether there is an areas map (without one every value is 0).
+    /// </summary>
+    public bool HasMap => _map is not null || _landscape is not null;
+
+    /// <summary>
+    /// Whether placed rocks are known. Generated ore uses fields instead.
     /// </summary>
     public bool HasNodes => _nodes is not null;
 
     /// <summary>
     /// The installed areas map and natural nodes belong to Kenshi.
     /// </summary>
-    public ResourceField ForFace(World.PlanetFace face) => face == World.PlanetFace.PositiveY ? this : _unmapped ?? this;
+    public ResourceField ForFace(World.PlanetFace face) => ForFace(face, null);
+
+    /// <summary>
+    /// Select the field of a surveyed point or building, falling back to unmapped terrain on empty charts.
+    /// </summary>
+    public ResourceField ForFace(World.PlanetFace face, IReadOnlyDictionary<World.PlanetFace, World.MarsLandscape>? landscapes)
+    {
+        if (_landscape is { } current && current.Face == face) return this;
+        if (face == World.PlanetFace.PositiveY) return _landscape is null ? this : _unmapped!;
+        if (landscapes is not null && landscapes.TryGetValue(face, out var land)) return land.Resources;
+
+        return _unmapped ?? this;
+    }
 
     /// <summary>
     /// Rocks available to a prospecting survey on this chart.
@@ -791,7 +822,7 @@ public sealed class ResourceField
     /// </summary>
     public float Yield(int resource, System.Numerics.Vector3 at)
     {
-        if (resource is MachineData.WaterResource or MachineData.GroundResource or StoneResource)
+        if (SubsurfaceOre || resource is MachineData.WaterResource or MachineData.GroundResource or StoneResource)
             return FieldYield(resource, at, at);
         if (Resources(at.X, at.Z) is not { } r) return 0;
         if (_nodes is null || Prefix(resource).Length == 0) return 0;
@@ -816,6 +847,7 @@ public sealed class ResourceField
     /// </summary>
     public float FieldYield(int resource, System.Numerics.Vector3 at, System.Numerics.Vector3 recordAt)
     {
+        if (_landscape is { } land) return MarsResources.Yield(land, resource, at);
         if (Resources(recordAt.X, recordAt.Z) is not { } r) return 0;
         if (resource == StoneResource)
         {
@@ -876,7 +908,12 @@ public sealed class ResourceField
     /// The WATER or GROUND value at a position (<b>Observed</b>, <c>FUN_140a12ff0</c>): band x <c>&lt;p&gt; mult</c> + <c>&lt;p&gt; min</c>, the band
     /// 1 between the altitude min and max and ramping to 0 over the fade beyond them. 0 without a resources record.
     /// </summary>
-    public float Value(int resource, float x, float y, float z) => Resources(x, z) is { } r ? Value(r, resource, y) : 0;
+    public float Value(int resource, float x, float y, float z)
+    {
+        if (_landscape is { } land) return MarsResources.Yield(land, resource, new(x, y, z));
+
+        return Resources(x, z) is { } r ? Value(r, resource, y) : 0;
+    }
 
     /// <summary>
     /// The WATER or GROUND value of resources record <paramref name="r"/> at height <paramref name="y"/>; 0 for another resource.
@@ -902,8 +939,8 @@ public sealed class ResourceField
     public float CropMatch(FarmData farm, float x, float z, bool indoors)
     {
         if (indoors || !HasMap) return 1;   // without an areas map (a bare sandbox) there is no biome to match: engine choice
-        if (Resources(x, z) is not { } r) return 0;
-        return farm.Arid * r.GetFloat("arid") + farm.Green * r.GetFloat("green") + farm.Swamp * r.GetFloat("swamp");
+        var (green, arid, swamp) = Coverage(x, z);
+        return farm.Arid * arid + farm.Green * green + farm.Swamp * swamp;
     }
 
     /// <summary>
@@ -916,12 +953,20 @@ public sealed class ResourceField
     /// The crop coverages (<c>green</c>, <c>arid</c>, <c>swamp</c>) of the ground at a position (<b>Observed</b>, the prospecting window's
     /// Environment); all 0 without a resources record.
     /// </summary>
-    public (float Green, float Arid, float Swamp) Coverage(float x, float z) =>
-        Resources(x, z) is { } r ? (r.GetFloat("green"), r.GetFloat("arid"), r.GetFloat("swamp")) : default;
+    public (float Green, float Arid, float Swamp) Coverage(float x, float z)
+    {
+        if (_landscape is { } land) return MarsResources.Coverage(land.Climate, x, z);
+
+        return Resources(x, z) is { } r ? (r.GetFloat("green"), r.GetFloat("arid"), r.GetFloat("swamp")) : default;
+    }
 
     /// <summary>
     /// The biome group's <c>farm water usage</c> (1 without a group).
     /// </summary>
-    public float WaterUsage(float x, float z) =>
-        Group(x, z) is { } g && g.Floats.ContainsKey("farm water usage") ? g.GetFloat("farm water usage") : 1;
+    public float WaterUsage(float x, float z)
+    {
+        if (_landscape is { } land) return 1.5f - land.Climate.Sample(x, z).Moisture;
+
+        return Group(x, z) is { } g && g.Floats.ContainsKey("farm water usage") ? g.GetFloat("farm water usage") : 1;
+    }
 }

@@ -656,7 +656,12 @@ static partial class WorldFrame
         {
             float scheduleHour = f.WeatherHour ?? f.Hour;
             weather.Update(f.Eye, scheduleHour, f.Scene.Clock, held);
-            if (gpu.Streamer?.DrawnFace == PlanetFace.PositiveY) weather.ApplyCoast(f.Camera.Target);
+            if (gpu.Streamer?.DrawnFace is { } face)
+            {
+                if (face == PlanetFace.PositiveY) weather.ApplyCoast(f.Camera.Target);
+                else if (gpu.Streamer.Landscapes.TryGetValue(face, out var land)) weather.ApplyGenerated(land, f.Camera.Target);
+            }
+
             SkyStep("weather update", ref skyStep);
             weather.Apply(gpu.Sky);
             SkyStep("weather apply", ref skyStep);

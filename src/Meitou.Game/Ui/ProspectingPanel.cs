@@ -97,6 +97,8 @@ sealed class ProspectingPanel(PlayerInterface player)
         float best = float.MaxValue;
         foreach (var c in player.Selected())
         {
+            if (c.Face != player.Session.CurrentSnapshot.ViewFace) continue;
+
             float d = Vector3.DistanceSquared(c.Position, pivot);
             if (d < best) (nearest, best) = (c, d);
         }

@@ -827,6 +827,51 @@ public class ProductionTests
     }
 
     /// <summary>
+    /// A generated field drives the map, placement readout and machines. A front over +X waters its farm without borrowing home dust.
+    /// </summary>
+    [Fact]
+    public void Generated_survey_matches_placement_and_production_in_rain()
+    {
+        var db = Database(groundwater: true);
+        using var map = FlatMap();
+        using var rig = new Rig(db, Constants, [Well, Farm], town: 0, spacing: 0, terrain: new PlanetTerrain(map),
+            faces: [PlanetFace.PositiveX, PlanetFace.PositiveX], biomes: OreMap(db), extra: [new WeatherSystem(Constants)]);
+        var world = rig.World;
+        using var files = new World.MarsLandscapeTests();
+        var land = new MarsLandscape("", files.TestClimate(170), db);
+        world.Planet!.Landscapes = new Dictionary<PlanetFace, MarsLandscape> { [land.Face] = land };
+        world.Weather = new Storm();
+
+        // The test crop consumes one unit per step and collects three times the rain strength. Pick a shower with surplus.
+        world.GameHours = Enumerable.Range(0, 240).MaxBy(h => MarsWeather.At(land, At.X, At.Z, h).Rain);
+        var storm = MarsWeather.At(land, At.X, At.Z, world.GameHours);
+        Assert.True(storm.Rain > .5f);
+        var sky = storm.Sky(WeatherDef.Clear);
+        var simulation = world.WeatherAt(land.Face, At)!.Value;
+        Assert.Equal(simulation.Wetness, sky.Wetness);
+        Assert.Equal(simulation.WindSpeed, sky.WindSpeed);
+        Assert.Equal(simulation.Wetness * 100, sky.Rain);
+
+        var worker = rig.Add(0, StatsEnumerated.Science, 0);
+        world.Commands.Enqueue(new ProspectOrder(worker) { Tick = world.Tick });
+        world.RunTicks(60);
+
+        var report = Assert.IsType<ProspectReport>(world.Prospected);
+        var well = PlacementRules.Readout(rig.Machine(0).Data, land.Resources, At)!;
+        Assert.Equal(170f / 255, well.Value);
+        Assert.Equal(well.Value, rig.Machine(0).Yield);
+        Assert.Equal(well.Value, report.Resources[0].Value);
+        Assert.Equal(land.Resources.Yield(MachineData.GroundResource, At), report.Resources[1].Value);
+        Assert.All(report.Map!.Fields, field => Assert.NotNull(field));
+        Assert.All(report.Map.Fields[0]!, value => Assert.Equal(well.Value, value));
+        Assert.Equal(1, rig.Machine(1).CropMatch);
+        Assert.Equal(24f / MachineData.DaySeconds * (1.5f - well.Value), rig.Machine(1).WaterRate);
+        Assert.True(rig.Machine(1).Inputs[0].Level > 0);
+        Assert.True(report.WindSpeed > 0);
+        Assert.Equal(WeatherAffecting.Rain, world.Characters.Cold(worker.Slot)!.Weather);
+    }
+
+    /// <summary>
     /// An ore mine yields the nearest rock of its resource x (1 - (d² - 625) / (1500² - 625)) (docs/game/buildings-production.md "Resources"): the
     /// rock's own yield is the resources record's iron mult (0.6), 0.1 for copper which the record lacks; nothing beyond 1500, for a resource with no
     /// rock, or with no rock source at all.

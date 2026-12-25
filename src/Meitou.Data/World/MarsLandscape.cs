@@ -6,12 +6,27 @@ namespace Meitou.Data.World;
 /// Shared inputs for a generated chart’s rendering and collision. Each zone uses the same tapered height samples for ground cover and roots.
 /// Workers own their height readers and never touch the simulation's terrain cache or the home layout files.
 /// </summary>
-public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase db)
+public sealed class MarsLandscape
 {
     /// <summary>
     /// Chart addressed by this climate and heightmap.
     /// </summary>
     public PlanetFace Face { get; init; } = PlanetFace.PositiveX;
+
+    /// <summary>
+    /// Immutable climate inputs shared by the camera and the simulation.
+    /// </summary>
+    public MarsClimate Climate { get; }
+
+    /// <summary>
+    /// One immutable generated resource field shared by construction previews and production.
+    /// </summary>
+    public Gameplay.Construction.ResourceField Resources { get; }
+
+    /// <summary>
+    /// The terrain reader opens this file independently on each worker.
+    /// </summary>
+    readonly string _path;
 
     /// <summary>
     /// Preserve heights on shared land edges in coordinated exports.
@@ -21,7 +36,7 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     /// <summary>
     /// Biome index colours from the active mod list.
     /// </summary>
-    readonly IReadOnlyDictionary<string, uint> _colours = BiomeLand.ColoursOf(db);
+    readonly IReadOnlyDictionary<string, uint> _colours;
 
     /// <summary>
     /// Unpainted margin beyond the generated zone. There are no roads on this continent.
@@ -34,6 +49,17 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     public const int WindowZones = 7;
 
     /// <summary>
+    /// Share the same climate across cover, resources and weather without allocating more raster maps.
+    /// </summary>
+    public MarsLandscape(string path, MarsClimate climate, GameDatabase db)
+    {
+        _path = path;
+        Climate = climate;
+        _colours = BiomeLand.ColoursOf(db);
+        Resources = new(this, db);
+    }
+
+    /// <summary>
     /// Paint seven zones across. Retain overlapping paint tiles when moving the window.
     /// </summary>
     public GroundMaps Window(ZoneCoordinate centre, GroundMaps previous)
@@ -44,10 +70,10 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
         var (x, z) = WorldLayout.ZoneOrigin(start);
         var corner = new Vector2((float)x, (float)z);
         var biomes = MapPatches.Empty(MapKind.Biome);
-        foreach (var patch in climate.Materials(null, corner, side * WorldLayout.ZoneSize, "Mars/"))
+        foreach (var patch in Climate.Materials(null, corner, side * WorldLayout.ZoneSize, "Mars/"))
             biomes = biomes.With(patch);
 
-        using var map = TerrainHeightmap.OpenUnrepaired(path);
+        using var map = TerrainHeightmap.OpenUnrepaired(_path);
         var paint = MapPatches.Empty(MapKind.Paint);
         for (int j = 0; j < side; j++)
         for (int i = 0; i < side; i++)
@@ -82,7 +108,7 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     MapPatch Paint(ZoneCoordinate zone, HeightWindow window)
     {
         var (x, z) = WorldLayout.ZoneOrigin(zone);
-        return climate.Paint(null, new((float)x, (float)z), Key(zone), window.Raw, window.Columns);
+        return Climate.Paint(null, new((float)x, (float)z), Key(zone), window.Raw, window.Columns);
     }
 
     /// <summary>
@@ -90,7 +116,7 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     /// </summary>
     public GroupedFoliageZone Layout(ZoneCoordinate zone, FoliageCatalog catalog, bool farOnly, IReadOnlyList<FoliageTown> towns)
     {
-        using var map = TerrainHeightmap.OpenUnrepaired(path);
+        using var map = TerrainHeightmap.OpenUnrepaired(_path);
         var window = Read(map, zone);
         var ground = Ground(window);
         var paint = MapPatches.Empty(MapKind.Paint).With(Paint(zone, window));
@@ -126,7 +152,7 @@ public sealed class MarsLandscape(string path, MarsClimate climate, GameDatabase
     /// <summary>
     /// Water and unavailable records have no layers.
     /// </summary>
-    uint Colour(float x, float z) => _colours.GetValueOrDefault(climate.Biome(x, z));
+    uint Colour(float x, float z) => _colours.GetValueOrDefault(Climate.Biome(x, z));
 
     /// <summary>
     /// Include water in the set so the placement filter also runs along a shore with only one land biome.

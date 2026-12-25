@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using Meitou.Content;
 using Meitou.Data.Ogre;
 using Meitou.Game.Audio;
@@ -467,6 +468,19 @@ sealed partial class GameHost(
     /// Weather at the visible chart. The home scheduler remains active while looking elsewhere.
     /// </summary>
     internal WorldWeather? ViewWeather => OnHomeChart ? ActiveWeather : null;
+
+    /// <summary>
+    /// Match rotor animation and audio to the wind at each visible building.
+    /// </summary>
+    internal (float Speed, Vector2 Direction) WindAt(float x, float z)
+    {
+        if (OnHomeChart) return ActiveWeather?.World.WindAt(x, z) ?? default;
+        if (LocalWorld?.Planet is not { } planet || !planet.Landscapes.TryGetValue(LocalSession.ViewFace, out var land)) return default;
+
+        var weather = Data.World.MarsWeather.At(land, x, z, Session.Clock.TotalHours);
+        return (weather.WindSpeed, weather.Direction);
+    }
+
     /// <summary>
     /// The action log the session's worlds follow characters with (log_actions.txt; <c>--action-log</c>, F10 "Action log").
     /// </summary>
