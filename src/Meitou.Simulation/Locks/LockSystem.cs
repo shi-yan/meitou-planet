@@ -63,6 +63,9 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
     {
         foreach (var command in commands)
         {
+            // PlanetDoors handles surface movement and panel commands. Keep prison orders with their task owner.
+            if (world.Planet is not null && command is not (PickLockOrder or GetOutOrder or CageClickOrder or SetFreeOrder or GetInCageOrder)) continue;
+
             switch (command)
             {
                 case BuyBuilding buy:
@@ -136,6 +139,7 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
                     || !c.CarriedBy.IsNone)
                 continue;
 
+            if (!world.Buildings.OnWorkerFace(world, s, cage.Building)) continue;
             if (c.IsImprisoned && !PrisonerReaches(world, c, cage, table.Next[s].Position)) continue;
 
             // One picker per order (the nearest is not looked for: the first listed whose repertoire has row 76); a prisoner picks
@@ -253,12 +257,16 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
     public void SlowWorld(World world)
     {
         world.Fixtures.HoldCaged(world);
-        Doors(world);
-        Rounds(world);
-        ShackleWorkers(world);
-        Bashers(world);
-        ForcedLocks(world);
-        DoorLockJobs(world);
+        if (world.Planet is null)
+        {
+            Doors(world);
+            Rounds(world);
+            ShackleWorkers(world);
+            Bashers(world);
+            ForcedLocks(world);
+            DoorLockJobs(world);
+        }
+
         CageWorkers(world);
         Escapes.Step(world);
         LockPickers(world);
@@ -275,7 +283,8 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
         foreach (int s in table.Slots(ColdColumn.PickingLock))
         {
             if (!next[s].Alive || table.Cold(s) is not { PickingLock: { } id } c) continue;
-            if (world.Fixtures.Find(id) is not { } f || world.Offline.Frozen(f.Owner) || f.Kind == FixtureKind.Door && f.DoorBroken
+            if (world.Fixtures.Find(id) is not { } f || !world.Buildings.OnWorkerFace(world, s, f.Building)
+                || world.Offline.Frozen(f.Owner) || f.Kind == FixtureKind.Door && f.DoorBroken
                 || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone)
             {
                 c.PickingLock = null;

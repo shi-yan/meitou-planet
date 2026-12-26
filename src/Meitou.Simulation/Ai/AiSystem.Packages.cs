@@ -125,8 +125,16 @@ public sealed partial class AiSystem
     /// data in hand use <see cref="Crime.CrimeSystem.StandingTown(World, int)"/>); never pass <c>Next[slot].Position</c> and <c>cold.StatusTown</c>
     /// to <see cref="StatusTownAt"/> directly.
     /// </summary>
-    internal static CampaignTown StatusTownNow(PopulationData data, World world, int slot, CharacterCold cold) =>
-        StatusTownAt(data, world, world.Characters.Next[slot].Position, cold.StatusTown);
+    internal static CampaignTown StatusTownNow(PopulationData data, World world, int slot, CharacterCold cold)
+    {
+        ref readonly var actor = ref world.Characters.Next[slot];
+        if (actor.Surface.Face != default) return TownAt(data, world, actor.Position, actor.Surface.Face);
+
+        var held = cold.StatusTown;
+        if (held.PlayerTown > 0 && world.Buildings.FindTown(held.PlayerTown) is { Face: not default(Data.World.PlanetFace) }) held = CampaignTown.None;
+
+        return StatusTownAt(data, world, actor.Position, held);
+    }
 
     /// <summary>
     /// The status town a character holds (<see cref="CharacterCold.StatusTown"/>, written on the spotting pass, none in no town) or, while none was

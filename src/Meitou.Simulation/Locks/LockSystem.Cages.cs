@@ -78,7 +78,7 @@ public sealed partial class LockSystem
         {
             if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false, IsImprisoned: false } c
                     || !c.CarriedBy.IsNone
-                || !TaskStart.Eligible(world, c, row)) continue;
+                || !world.Buildings.OnWorkerFace(world, s, where.Building) || !TaskStart.Eligible(world, c, row)) continue;
             float d = Vector2.Distance(Flat(table.Next[s].Position), Flat(where.Position));
             if (d < bestDistance) (best, bestDistance) = (s, d);
         }
@@ -155,7 +155,8 @@ public sealed partial class LockSystem
             }
             else if (world.Fixtures.Find(c.EnteringCage!) is { Kind: FixtureKind.Cage } entering && FixtureRegistry.IsFree(table, entering))
                 cage = entering;
-            if (cage is null || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || c.IsImprisoned || !c.Carrying.IsNone
+            if (cage is null || !world.Buildings.OnWorkerFace(world, s, cage.Building)
+                || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || c.IsImprisoned || !c.Carrying.IsNone
                     && c.EnteringCage is not null)
             {
                 c.Freeing = CharacterId.None;

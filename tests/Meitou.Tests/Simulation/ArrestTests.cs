@@ -73,6 +73,39 @@ public class ArrestTests
     }
 
     /// <summary>
+    /// The standard planetary session runs police and prison upkeep. A home cage cannot claim a prisoner on another face.
+    /// </summary>
+    [Fact]
+    public void Planet_custody_requires_a_local_cage()
+    {
+        var data = Town();
+        var walk = new OpenGroundWalkability((_, _) => 150);
+        var built = StandardSystems.Build(data, walk, new StandardSystemOptions
+        {
+            Planetary = true,
+            Parts = StandardParts.Player | StandardParts.Carry | StandardParts.Crime | StandardParts.Dialogue | StandardParts.Trade
+        });
+        using var world = new SimWorld(new WorldSettings { Seed = 31 }, walk, built.Systems, null, new PlanetTerrain(_ => null));
+        Assert.NotNull(built.Arrest);
+        Assert.NotNull(built.Locks);
+        Assert.NotNull(built.Trade);
+        world.Fixtures.RegisterSite(world, data, 0);
+        var squad = new Squad { Id = 1000, TemplateId = "p", Faction = data.Relations.PlayerFaction };
+        world.Squads.Add(squad);
+        int city = data.FactionIndex("50-a");
+        var hero = Hero(world, data.Relations, city, squad, new(-200, 0), "hero", 2500, new Combatant());
+        var cage = world.Fixtures.Find("0.0:cageB")!;
+        PlanetGameplayTests.Place(world, hero, new(PlanetFace.PositiveX, cage.Position.X, cage.Position.Z, 150));
+        Assert.False(world.Fixtures.Imprison(world, hero, cage));
+        Assert.Null(world.Fixtures.FindCage(world, world.Characters.Cold(hero.Slot)!, cage.Position, null));
+
+        PlanetGameplayTests.Place(world, hero, new(PlanetFace.PositiveY, cage.Position.X, cage.Position.Z, 150));
+        Assert.True(world.Fixtures.Imprison(world, hero, cage));
+        world.RunTicks(3);
+        Assert.True(world.Characters.Cold(hero.Slot)!.IsImprisoned);
+    }
+
+    /// <summary>
     /// The town above: two city policemen and two player characters. One, wanted for 5000 and just booked, stands by the first policeman, who arrests
     /// him (fight, lift, carry, cage A); the other starts in cage B, picks its lock and gets out at tick 900 (an escape). Hashes at five checkpoints,
     /// pinned in <see cref="GoldenHashTests"/>.

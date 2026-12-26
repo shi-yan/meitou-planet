@@ -156,8 +156,10 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
     {
         var table = world.Characters;
         var c = table.Cold(slot)!;
-        if (order.Site is { } site && world.Fixtures.Find(site) is null || !order.Target.IsNone && !table.TryResolveNext(order.Target, out _))
+        if (order.Site is { } site && (world.Fixtures.Find(site) is not { } fixture || !world.Buildings.OnWorkerFace(world, slot, fixture.Building)))
             return OrderCheck.Gone;
+        if (!order.Target.IsNone && (!table.TryResolveNext(order.Target, out int t) || !table.SameFace(slot, t))) return OrderCheck.Gone;
+
         bool inPlace = ((LockWork)order.Detail!).Task == CharacterTask.Idle;
         return c.Medical is not { Incapacitated: true } && c.CarriedBy.IsNone && (inPlace || !c.IsImprisoned) ? OrderCheck.Run : OrderCheck.Blocked();
     }

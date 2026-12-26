@@ -694,6 +694,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
     {
         var table = world.Characters;
         if (!table.TryResolveNext(b.Witness, out int g) || !table.TryResolveNext(b.Culprit, out int t) || !Suspect(world, t)) return;
+        if (!table.SameFace(g, t)) return;
         var gc = table.Cold(g)!;
         bool fighting = table.Next[g].Task == (byte)CharacterTask.Attack || gc.InCombat;
         if (!fighting && Talks) return;   // the witness's dialogue event (CrimeSystem) decides, as the spotting's does
@@ -763,7 +764,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
             for (int k = 0; k < near.Count; k++)
             {
                 int w = near[k];
-                if (w == s || !next[w].Alive) continue;
+                if (w == s || !next[w].Alive || !table.SameFace(w, s)) continue;
                 // An animal looker never recognises (FUN_140856f00 returns at once, economy.md 11.8).
                 if (table.Cold(w) is not { IsPlayer: false, IsImprisoned: false, Medical.Incapacitated: false, CarriedBy.IsNone: true } wc
                     || !Crimes.Relations.Knows(wc.Faction) || SquadRegistry.IsAnimal(wc))
@@ -874,7 +875,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
         for (int k = 0; k < near.Count; k++)
         {
             int w = near[k];
-            if (w == s || !next[w].Alive) continue;
+            if (w == s || !next[w].Alive || !table.SameFace(w, s)) continue;
             if (table.Cold(w) is not { IsPlayer: false, IsImprisoned: false, Medical.Incapacitated: false, CarriedBy.IsNone: true, SlaveState: 0 } wc
                 || wc.Faction != c.SlaveOwner)
             {
@@ -1098,7 +1099,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
 
         bool capture = order.Row == TaskType.LiftPersonSnatchingAllowedInTownOnly;
         if (!table.TryResolveNext(order.Target, out int t) || t == slot || table.Cold(t) is not { IsImprisoned: false } tc) return OrderCheck.Gone;
-        if (capture && tc.Medical is { Dead: true }) return OrderCheck.Gone;
+        if (!table.SameFace(slot, t) || capture && tc.Medical is { Dead: true }) return OrderCheck.Gone;
         if (c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone) return OrderCheck.Blocked();
 
         return capture && !TargetInTown(world, slot, order) ? OrderCheck.Blocked() : OrderCheck.Run;
@@ -1216,7 +1217,8 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
             return End(world, a, ArrestEventKind.GaveUp);
         // a body handed over (213) or caged (112) may be dead
         bool deadEnds = a.Order.Row == TaskType.LiftPersonSnatchingAllowedInTownOnly;
-        if (!table.TryResolveNext(a.Target, out int t) || table.Cold(t) is not { } tc || deadEnds && tc.Medical is { Dead: true })
+        if (!table.TryResolveNext(a.Target, out int t) || table.Cold(t) is not { } tc
+            || !table.SameFace(g, t) || deadEnds && tc.Medical is { Dead: true })
             return End(world, a, ArrestEventKind.GaveUp);
         if (!ReferenceEquals(gc.OrderQueue.Front, a.Order) || !a.Order.Started) return Leave(world, a, g, t, gc);
 

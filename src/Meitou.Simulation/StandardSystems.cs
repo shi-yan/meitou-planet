@@ -787,9 +787,6 @@ public static class StandardSystems
                 if (_carry is not null) _carry.Crimes = _crime;
                 if (_ai is not null) _ai.Crimes = _crime;
 
-                // PlanetDoors owns the door registry. Prison logistics and police routes require home-map navigation.
-                if (_o.Planetary) return;
-
                 // Right after it: the police act on this tick's bookings and sightings; the lock orders (picking, getting out) report their crimes to
                 // it.
                 _systems.Add(StandardParts.Crime,
@@ -806,7 +803,7 @@ public static class StandardSystems
                         CombatConstants = _data.Combat.Constants
                     });
                 if (_bashCycle > 0) _locks.BashClipSeconds = _bashCycle;
-                if (_combat is not null) _combat.Locks = _locks;
+                if (!_o.Planetary && _combat is not null) _combat.Locks = _locks;
             }
         }
 

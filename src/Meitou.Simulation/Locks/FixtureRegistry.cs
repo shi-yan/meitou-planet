@@ -2728,6 +2728,8 @@ public sealed partial class FixtureRegistry
     /// </summary>
     bool Admits(World world, CharacterCold carrier, Fixture f, bool occupied, Func<Fixture, bool>? skip)
     {
+        if (world.Planet is not null && world.Buildings.SiteFace(f.Building) != world.Characters.WorkerFace(carrier)) return false;
+
         int faction = carrier.Faction;
         if (IsFree(world.Characters, f) == occupied || !occupied && !Reachable(world, f, faction) || skip?.Invoke(f) == true) return false;
 
@@ -3093,7 +3095,8 @@ public sealed partial class FixtureRegistry
     bool Imprison(World world, CharacterId prisoner, Fixture cage, float prisonTime, CharacterId? carrier, bool splitSquad, bool putIn)
     {
         var table = world.Characters;
-        if (cage.Kind != FixtureKind.Cage || !IsFree(table, cage) || !table.TryResolveNext(prisoner, out int s))
+        if (cage.Kind != FixtureKind.Cage || !IsFree(table, cage) || !table.TryResolveNext(prisoner, out int s)
+            || !world.Buildings.OnWorkerFace(world, s, cage.Building))
             return false;
 
         var c = table.Cold(s)!;
