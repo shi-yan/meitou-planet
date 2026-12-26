@@ -2,6 +2,7 @@ using Meitou.Data.World;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Locks;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Player;
 
@@ -38,7 +39,7 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
     }
 
     /// <summary>
-    /// Take the closest conscious enemy with an unobstructed approach. Equal distances keep the lower slot.
+    /// Take the closest conscious enemy with a clear approach or a fortification the raiding party can attack. Equal distances keep the lower slot.
     /// </summary>
     static void Consider(int slot, ref (World world, CombatSystem combat, int i, CharacterCold cold, double best, int target) scan)
     {
@@ -55,9 +56,26 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
 
         var origin = table.Previous[scan.i].Surface;
         double distance = PlanetSurface.Distance(origin, other.Surface);
-        if (distance >= scan.best || scan.world.Planet!.Navigation.Sweep(origin, other.Surface, 0) != PlanetNavigation.Passage.Clear) return;
+        if (distance >= scan.best) return;
+
+        var passage = scan.world.Planet!.Navigation.Sweep(origin, other.Surface, 0);
+        if (passage == PlanetNavigation.Passage.Pending) return;
+        if (passage == PlanetNavigation.Passage.Blocked && !SiegeTarget(scan.world, scan.i, scan.cold, slot, target)) return;
 
         scan.best = distance;
         scan.target = slot;
+    }
+
+    /// <summary>
+    /// A locked route to a defender starts the normal melee plan, which must breach the gate before pursuit can begin.
+    /// </summary>
+    static bool SiegeTarget(World world, int attacker, CharacterCold cold, int defender, CharacterCold target)
+    {
+        var table = world.Characters;
+        if (!target.IsPlayer || cold.Fighter!.IsAnimal || !table.OnHome(attacker) || !table.OnHome(defender)) return false;
+        if (world.Squads.Find(cold.SquadId) is not { War.IsSet: true }) return false;
+
+        return world.SystemOf<LockSystem>() is { } locks
+            && locks.BlockedForFight(world, table.Previous[attacker].Position, defender, table.Previous[defender].Position, cold);
     }
 }
