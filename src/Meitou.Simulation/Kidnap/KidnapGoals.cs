@@ -150,7 +150,7 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
     /// </summary>
     static void Consider(int v, ref Search search)
     {
-        if (v == search.Slot) return;
+        if (v == search.Slot || !search.World.Characters.SameFace(search.Slot, v)) return;
 
         float distance = Vector2.DistanceSquared(search.At, Flat(search.World.Characters.Next[v].Position));
         if (distance > search.Distance || distance == search.Distance && v < search.Best) return;
@@ -288,7 +288,8 @@ internal sealed class KidnapGoals(KidnapSystem kidnap, CarrySystem carry, Popula
         if (VictimOf(plan) is not { Character: { } victim } target || Worked(ask.Slot, victim)) return false;
 
         var table = world.Characters;
-        if (!table.TryResolveNext(victim, out int v) || !kidnap.IsVictim(world, v, table.Cold(ask.Slot)!.Faction)) return false;
+        if (!table.TryResolveNext(victim, out int v) || !table.SameFace(ask.Slot, v)) return false;
+        if (!kidnap.IsVictim(world, v, table.Cold(ask.Slot)!.Faction)) return false;
         if (!carry.BeginPickUp(world, ask.Slot, victim, CharacterTask.Idle, kidnap: true, source: TaskSource.Goal, row: TaskType.LiftPerson))
             return false;
 

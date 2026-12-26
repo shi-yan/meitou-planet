@@ -1042,7 +1042,7 @@ public class ProductionTests
         var data = SyntheticTown.Data(SyntheticTown.Database());
         using var population = new PopulationSystem(data);
         var carry = new CarrySystem(Constants, BodyOptions.Default, 1) { PlayerLiftsOnly = true };
-        var duties = new PlanetMeals(data, population, carry);
+        var duties = new Meitou.Simulation.Kidnap.TownDutySystem(data, population, carry) { Planetary = true };
         using var map = FlatMap();
         var feed = new FeedSystem(new ItemFactory(db!, Constants));
         using var rig = new Rig(db!, Constants, ["868-gamedata.base"], terrain: new PlanetTerrain(map),

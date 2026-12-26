@@ -609,18 +609,10 @@ public static class StandardSystems
                 _carry.Assembly = new CharacterAssembly(_data);
                 _carry.Data = _data;
                 _systems.Add(StandardParts.Carry, _carry);
-                if (_o.Planetary)
+                if (_o.Planetary && _population is not null && Has(StandardParts.Construction))
                 {
-                    if (_population is not null && Has(StandardParts.Construction))
-                    {
-                        var doors = new Locks.LockSystem(_data.Bodies.Constants, _data.BodyOptions);
-                        _systems.Add(StandardParts.Construction, new Planet.PlanetDoors(doors));
-                    }
-
-                    if (_population is not null && Has(StandardParts.Ai) && Has(StandardParts.Feed))
-                        _systems.Add(StandardParts.Carry, new Planet.PlanetMeals(_data, _population, _carry));
-
-                    return;
+                    var doors = new Locks.LockSystem(_data.Bodies.Constants, _data.BodyOptions);
+                    _systems.Add(StandardParts.Construction, new Planet.PlanetDoors(doors));
                 }
 
                 // Raiders lifting the downed and carrying them to a cage of their faction: right after the carry system, whose lift and links it
@@ -631,7 +623,12 @@ public static class StandardSystems
                 // Town goals of AI squads outside the act-outs (removing downed intruders, caging them, fetching food): after the kidnapping, with
                 // the same lift; nothing in the hash until one runs.
                 if (_population is not null && Has(StandardParts.Ai))
-                    _systems.Add(StandardParts.Carry, _townDuty = new Kidnap.TownDutySystem(_data, _population, _carry) { Deeds = _deeds });
+                {
+                    _townDuty = new Kidnap.TownDutySystem(_data, _population, _carry) { Deeds = _deeds, Planetary = _o.Planetary };
+                    _systems.Add(StandardParts.Carry, _townDuty);
+                }
+
+                if (_o.Planetary) return;
 
                 // The zones' blood smell and the blood hunters (goal 176); nothing in the hash until a corpse has flies or someone bleeds.
                 if (Has(StandardParts.Ai)) _systems.Add(StandardParts.Carry, new SmellSystem(_data, _population));
