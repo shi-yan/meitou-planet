@@ -408,10 +408,11 @@ Single-character clans do not exercise group routing.
 
 **Observed** with five-member Nobodies clans, 13 cyclic spawn choices and 1,166 town characters.
 In 125 seconds of group moves from 100 clients, all 500 members displaced over ten units.
-The final minute averaged 29.95 ticks/s with p99 start delay 5.30 s among moves that started.
-Of 10,235 individual walks, 3,077 failed, including 2,254 after displacement.
+The final minute averaged 30.02 ticks/s with p99 start delay 6.60 s among moves that started.
+Of 10,270 individual walks, 863 failed and 1,078 finished. The other 8,329 had no terminal
+result before replacement or the end of the run. A lower failure count alone cannot establish arrival.
 In a separate 260-second run with 50 such clans attacking nearby NPCs in five waves, all 250
-entered combat. The final minute averaged 14.97 ticks/s with p99 tick time 111 ms.
+entered combat. The final minute averaged 30 ticks/s with p99 tick time 31.2 ms.
 
 **Observed** in three 260-second runs with 100 clients on the same setup. Five waves of 20 began
 attacking nearby NPCs at 45-second intervals starting at second 25. Over seconds 60–255, synchronous
@@ -477,8 +478,8 @@ NPCs have separate slots for three new combat or treatment searches at 16 pops e
 continuations at 48 each. For each patient the nearest new medic and oldest continuing request
 compete with fighters in submission order. Additional medics fill spare slots in submission order.
 Each medic keeps its own route and the [patient selection rules](game/ai-tasks.md#medic-jobs) still apply.
-Player searches for those tasks and GoTo try 16 pops immediately,
-then use three new slots at 64 pops each and three continuations at 96 each. Shared requests use
+Player searches for those tasks and GoTo try eight pops immediately,
+then use three new slots at 48 pops each and three continuations at 72 each. Shared requests use
 the highest priority still waiting that tick. All retain the same total search limit. Followers
 and hauling bypass the queue. Tick profiles separate streaming, strides, detours and followers
 under movement.

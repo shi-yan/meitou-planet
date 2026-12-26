@@ -289,7 +289,7 @@ internal sealed class PlanetRoutes
         route = null;
         if (schedule == Schedule.Player)
         {
-            route = search.Find(lattice, null, pops: 16);
+            route = search.Find(lattice, null, pops: 8);
             if (route is not null || !search.More) return false;
             if (!search.Inland)
             {
@@ -549,8 +549,8 @@ internal sealed class PlanetRoutes
         int Dispatch()
         {
             int count = 0;
-            AddRow(Schedule.Player, true, 96, ref count);
-            AddRow(Schedule.Player, false, 64, ref count);
+            AddRow(Schedule.Player, true, 72, ref count);
+            AddRow(Schedule.Player, false, 48, ref count);
             AddRow(Schedule.Combat, true, 48, ref count);
             AddRow(Schedule.Npc, true, 24, ref count);
             AddRow(Schedule.Combat, false, 16, ref count);
