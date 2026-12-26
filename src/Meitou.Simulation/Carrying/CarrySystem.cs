@@ -45,7 +45,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     #region State
 
     /// <summary>
-    /// Use player-directed lifts, rescue jobs and loot orders without autonomous NPC searches or stealth knockouts.
+    /// Use player-directed lifts, rescue jobs and loot orders and stealth knockouts without autonomous NPC searches.
     /// </summary>
     internal bool PlayerLiftsOnly { get; init; }
 
@@ -595,7 +595,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
                 case CloseContainer when world.Players.SeatOf(command) is { } seat:
                     seat.OpenLoot = seat.OpeningLoot = CharacterId.None;
                     break;
-                case StealthKoOrder ko when !PlayerLiftsOnly:
+                case StealthKoOrder ko:
                     BeginKnockOut(world, ko);
                     break;
                 case PutDownOrder put:
@@ -778,7 +778,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         var table = world.Characters;
         var cold = table.Cold(slot)!;
         if (PlayerLiftsOnly && order.Detail != RescueButton
-            && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject or TaskType.LootTarget or TaskType.KidnapOrder))
+            && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject or TaskType.LootTarget
+                or TaskType.KidnapOrder or TaskType.StealthKnockout))
             return OrderCheck.Gone;
 
         if (order.Detail == RescueButton)
@@ -811,7 +812,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
                 if (!opens) return OrderCheck.Gone;
                 return cold is { Medical.Incapacitated: false, Inventory: not null } && cold.CarriedBy.IsNone ? OrderCheck.Run : OrderCheck.Blocked();
             case TaskType.StealthKnockout:
-                if (!CanBeKnockedOut(tc)) return OrderCheck.Gone;
+                if (!table.SameFace(slot, target) || !CanBeKnockedOut(tc)) return OrderCheck.Gone;
                 return CanRunKnockOut(cold) ? OrderCheck.Run : OrderCheck.Blocked();
         }
         return OrderCheck.Gone;
@@ -1153,7 +1154,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     public void Schedule(World world)
     {
-        if (!PlayerLiftsOnly) ScheduleKnockOuts(world);
+        ScheduleKnockOuts(world);
         var table = world.Characters;
         var next = table.Next;
         float dt = world.TickSeconds;

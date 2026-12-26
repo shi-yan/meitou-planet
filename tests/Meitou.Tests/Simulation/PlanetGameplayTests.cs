@@ -149,6 +149,28 @@ public class PlanetGameplayTests
     }
 
     /// <summary>
+    /// The knockout order must reach a local target and ignore a target on another face at the same coordinates.
+    /// </summary>
+    [Fact]
+    public void Knockout_orders_are_local_to_the_attackers_face()
+    {
+        using var world = Session(out _, true);
+        var party = world.Squads.Find(world.Player.Squad)!;
+        var attacker = party.Members[0];
+        var target = party.Members[1];
+        Place(world, attacker, new(PlanetFace.PositiveX, 0, 0, 100));
+        Place(world, target, new(PlanetFace.PositiveY, 0, 5, 100));
+        world.Commands.Enqueue(new StealthKoOrder([attacker], target) { Tick = world.Tick });
+        world.RunTick();
+        Assert.NotEqual((byte)CharacterTask.StealthKo, world.Characters.Previous[attacker.Slot].Task);
+
+        Place(world, target, new(PlanetFace.PositiveX, 0, 5, 100));
+        world.Commands.Enqueue(new StealthKoOrder([attacker], target) { Tick = world.Tick });
+        world.RunTick();
+        Assert.Equal((byte)CharacterTask.StealthKo, world.Characters.Previous[attacker.Slot].Task);
+    }
+
+    /// <summary>
     /// Approach and lift across the seam, cross with the passenger, reload and set them down across the edge.
     /// </summary>
     [Fact]

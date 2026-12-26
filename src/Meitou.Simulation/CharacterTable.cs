@@ -2980,6 +2980,11 @@ public sealed class CharacterTable
         Planetary && TryResolveNext(worker.Id, out int slot) ? Next[slot].Surface.Face : PlanetFace.PositiveY;
 
     /// <summary>
+    /// Local interaction orders use coordinates on a single chart. Check the live positions even during a crossing tick.
+    /// </summary>
+    internal bool SameFace(int a, int b) => !Planetary || Next[a].Surface.Face == Next[b].Surface.Face;
+
+    /// <summary>
     /// Original settlements and their job sites belong to the home chart.
     /// </summary>
     internal bool OnHome(int slot) => !Planetary || Previous[slot].Surface.Face == PlanetFace.PositiveY;

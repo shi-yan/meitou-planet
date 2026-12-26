@@ -214,7 +214,7 @@ public sealed partial class CarrySystem
             // Only the target's sensing the attacker cancels the walk (FUN_14034cd80, no combat-state test of either side: orders beat goals); the
             // roll's fight zero is in Strike.
             if (cold.Medical is not { Incapacitated: false } || !table.TryResolveNext(cold.CarryTarget, out int t) || table.Cold(t) is not { } target
-                || !CanBeSwungAt(target) || Senses(world, table, t, i))
+                || !table.SameFace(i, t) || !CanBeSwungAt(target) || Senses(world, table, t, i))
             {
                 End(world, i);
                 continue;
@@ -375,7 +375,8 @@ public sealed partial class CarrySystem
         float length = KnockoutSeconds / KnockoutPlaySpeed;
         float before = cold.LiftTime;
         cold.LiftTime += dt;
-        if (cold.Medical is not { Incapacitated: false } || !table.TryResolveNext(cold.CarryTarget, out int t) || table.Cold(t) is not { } target)
+        if (cold.Medical is not { Incapacitated: false } || !table.TryResolveNext(cold.CarryTarget, out int t)
+            || !table.SameFace(i, t) || table.Cold(t) is not { } target)
         {
             End(world, i);
             return;
