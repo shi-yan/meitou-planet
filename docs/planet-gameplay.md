@@ -17,12 +17,13 @@ police, jail and NPC kidnapping. The [town duties](../src/Meitou.Simulation/Kidn
 on the globe cover player food retrieval and NPC cage delivery. [PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs)
 controls doors while [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.cs) handles cage orders and release.
 
-**Observed** in [PopulationSystem](../src/Meitou.Simulation/Population/PopulationSystem.cs),
-[PopulationCampaigns](../src/Meitou.Simulation/Population/PopulationCampaigns.cs) and
-[AiSystem.TownAt](../src/Meitou.Simulation/Ai/AiSystem.Packages.cs). Faction campaigns run on the globe.
-Kenshi raids use home-face towns and local marches. **Verified** by
-[PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs). A player at matching
-coordinates on another face cannot activate an empty home outpost.
+**Verified** by [PlanetRaidTests](../tests/Meitou.Tests/Simulation/PlanetRaidTests.cs) with base-game
+campaigns requested directly on flat terrain. Anti-Slavers from Spring and United Cities hunters from
+Heng march to a player wind generator on +Y, fight the Wanderer and win with open defences.
+Advancing the clock past the withdrawal period releases the platoons. The Anti-Slavers delay
+when the only defender is on +X. On a server, the hunters wait to announce until the remote
+camera returns to +Y, even at identical coordinates. [SeatCameras](../src/Meitou.Simulation/Population/SeatCameras.cs)
+keeps off-face views out of Kenshi town queries.
 
 ## Town gameplay
 
