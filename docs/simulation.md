@@ -315,6 +315,10 @@ A departed character is back at the first check after its squad is attended agai
 is, its hunger alone stopped while unattended (`MedicalContext.HungerStopped`). Nothing of this is saved: after a load unattended characters depart immediately on load (`DepartOnLoad`). A prisoner suspended by `freezeOffline` keeps the cage occupied while untargetable. Another arrest cannot
 replace that prisoner in the same cage. Bases are not touched: machines run on ([`freezeOffline`](replication.md#server-rules) still pauses them).
 
+**Observed** in `OfflineDepartures`. On a planet, the leave warning for an incapacitated character
+queries nearby enemies by surface address. The departure check measures distance along the surface
+and includes the height difference. Both checks work across face boundaries.
+
 **Offline cages** (**Engine**, a server's rule, off by default: `--offline-cages-open`, `offlineCagesOpen` in
 [`meitou.server.json`](dedicated-server.md#server-config); `ServerScaling.OfflineCagesOpen`). Only a cage's owner can unlock it, and few characters
 can pick a player-built cage, pole or peeler (its lock takes the clan's door lock level), so a player character held in another clan's could wait

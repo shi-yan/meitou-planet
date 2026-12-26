@@ -1,4 +1,3 @@
-using System.Numerics;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Carrying;
@@ -347,7 +346,7 @@ sealed class OfflineDepartures
 
                 if (_threatened.Contains(slot)) continue;
 
-                bool near = Vector3.DistanceSquared(prev[x].Position, prev[slot].Position) <= DangerRadius * DangerRadius;
+                bool near = table.DistanceSquared(prev[x], prev[slot]) <= DangerRadius * DangerRadius;
                 if (!away && near && CharacterFacts.RegardsEnemy(world, memory, data.Relations, x, other, slot, cold, true))
                     _threatened.Add(slot);
             }
@@ -364,7 +363,8 @@ sealed class OfflineDepartures
         var prev = table.Previous;
         var pos = prev[slot].Position;
         var state = new NearbyEnemyState(this, world, data, slot, cold, world.SystemOf<CombatSystem>(), world.SystemOf<DialogueSystem>()?.Memory);
-        world.Grid.QueryWithin(pos.X, pos.Z, DangerRadius, ref state, CheckNearbyEnemy);
+        if (world.Planet is null) world.Grid.QueryWithin(pos.X, pos.Z, DangerRadius, ref state, CheckNearbyEnemy);
+        else world.Grid.QuerySurface(prev[slot].Surface, DangerRadius, ref state, CheckNearbyEnemy);
         return state.Found;
     }
 
