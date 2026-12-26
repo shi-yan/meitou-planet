@@ -123,4 +123,4 @@ as the baseline.
 | Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and [building shadows](render-objects.md#fade-in) on both backends. |
 | Navigation and views | Verify [long trips and camera tracking](planet.md#jobs-combat-and-saves), picking across seams and [terrain and vegetation streaming](render-terrain.md#planetary-gameplay-window) when switching squads. |
 | Persistence | Round-trip [settlements on replacement terrain](planet.md#jobs-combat-and-saves) and [airborne craft with crew and cargo](../mods/Zeppelin/README.md#saving-a-flight). Check slopes, flooding, attachments and projectile expiry. |
-| Multiplayer | Repeat the [two-client server checks](planet.md#single-world-simulation) with GPU rendering. Inspect independent terrain streaming, construction, crossings and reconnect on both screens. |
+| Multiplayer | Check [two Vulkan clients](planet.md#single-world-simulation) on separate faces, shared construction and reconnect. Inspect frame continuity during live crossings on both screens. |

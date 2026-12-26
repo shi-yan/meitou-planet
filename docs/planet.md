@@ -302,6 +302,13 @@ mine one. Both seats retained the shared roster. Following a swimmer from +X to 
 second camera on the working mine. After server save, reload and guest reconnect, both clients saw
 the new unfinished stool at (−34838, −43344) on +X. The +Y view still showed only the mine.
 
+**Observed** on a GTX 1080 Ti with the same server and two Vulkan clients using
+`--headless --size 1280x720 --fps-limit 20 --low-end --texture-quality 4 --radius 0.6`.
+Paired screenshots showed the +X settlement and +Y mine simultaneously. Both clients rendered the
+same new shack scaffold on +X before and after server reload and guest reconnect. Following a swimmer
+across the seam both ways left the other camera at the mine. Just inside +Y, `camera` still reported
++X as `drawnFace` over open water. The next sample five seconds later showed +Y.
+
 **Verified** by [PlanetCombatTests](../tests/Meitou.Tests/Simulation/PlanetCombatTests.cs).
 Idle NPCs search by arc distance for an enemy with a clear direct approach. Pursuit, melee hit boxes,
 retaliation and animation root motion cross face edges. Actors at the same local coordinates on remote
