@@ -144,7 +144,13 @@ public sealed class TerrainHeightmap : IDisposable
     /// <see cref="HeightAt(double, double)"/> under <paramref name="patches"/> in place of the layer's: the ground as another set of patches makes
     /// it.
     /// </summary>
-    public float HeightAt(double x, double z, TerrainPatches patches)
+    public float HeightAt(double x, double z, TerrainPatches patches) => HeightAt(x, z, patches, null);
+
+    /// <summary>
+    /// A resident window already includes repair and the supplied patches. Interpolate raw values before scaling on both paths so a ray's
+    /// result is independent of tile residency. At a rounded tile edge the required cell can fall outside the window.
+    /// </summary>
+    internal float HeightAt(double x, double z, TerrainPatches patches, HeightWindow? window)
     {
         ArgumentNullException.ThrowIfNull(patches);
         double scale = (Size - 1) / (double)WorldLayout.WorldSize;
@@ -152,8 +158,26 @@ public sealed class TerrainHeightmap : IDisposable
         double v = Math.Clamp((z + WorldLayout.HalfWorldSize) * scale, 0, Size - 1);
         int c = Math.Min((int)u, Size - 2), r = Math.Min((int)v, Size - 2);
         double fu = u - c, fv = v - r;
-        double h = Sample(c, r, patches) * (1 - fu) * (1 - fv) + Sample(c + 1, r, patches) * fu * (1 - fv) +
-                   Sample(c, r + 1, patches) * (1 - fu) * fv + Sample(c + 1, r + 1, patches) * fu * fv;
+        if (window is { Step: 1 })
+        {
+            int i = c - window.Column0, j = r - window.Row0;
+            if ((uint)i < window.Columns - 1 && (uint)j < window.Rows - 1)
+            {
+                var raw = window.Raw;
+                int a = j * window.Columns + i, b = a + window.Columns;
+                return Interpolate(raw[a], raw[a + 1], raw[b], raw[b + 1], fu, fv);
+            }
+        }
+
+        return Interpolate(Sample(c, r, patches), Sample(c + 1, r, patches), Sample(c, r + 1, patches), Sample(c + 1, r + 1, patches), fu, fv);
+    }
+
+    /// <summary>
+    /// Bilinear height from four neighbouring raw samples in row order.
+    /// </summary>
+    static float Interpolate(ushort a, ushort b, ushort c, ushort d, double fu, double fv)
+    {
+        double h = a * (1 - fu) * (1 - fv) + b * fu * (1 - fv) + c * (1 - fu) * fv + d * fu * fv;
         return (float)(h * (WorldLayout.MaxHeight / ushort.MaxValue));
     }
 

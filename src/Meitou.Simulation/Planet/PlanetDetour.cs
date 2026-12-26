@@ -112,12 +112,12 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     {
         grid = null;
         const int horizon = 16 * Spacing;
-        var aim = SurfaceMotion.Towards(start, goal);
+        var aim = SurfaceMotion.Towards(start, _frame, goal);
         double distance = PlanetSurface.Distance(start, goal);
         var target = goal;
         for (double d = horizon; d < distance; d += horizon)
         {
-            target = navigation.Destination(start, aim.Advance(d).Position);
+            target = navigation.Destination(start, aim.Sample(_frame, d));
             if (Check(target, target) != Passage.Blocked) break;
             if (d >= 4 * horizon) return null;
 
@@ -200,14 +200,15 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
 
         _best.TryGetValue(cell, out var known);
         var point = (known?.Point ?? Project(cell)) with { Height = WorldWater.Height };
-        double cost = parent.Cost + PlanetSurface.Distance(parent.Point, point);
+        double length = PlanetSurface.Distance(parent.Point, point);
+        double cost = parent.Cost + length;
         if (known is not null && known.Cost <= cost) return;
         Inland = Inland && KenshiNavigation.Covers(point);
         if (inlandOnly && !Inland) return;
 
         if (Math.Max(Math.Abs(point.X - start.X), Math.Abs(point.Z - start.Z)) >= WorldLayout.ZoneSize / 2) _local = false;
 
-        var passage = navigation.Sweep(parent.Point, point, radius, out double height);
+        var passage = navigation.Sweep(parent.Point, point, radius, out double height, length);
         if (passage == Passage.Pending) Pending = true;
         if (passage != Passage.Clear) return;
 

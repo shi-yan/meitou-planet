@@ -169,22 +169,23 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// <summary>
     /// Return the floor reached by this leg, including an elevated floor in a building.
     /// </summary>
-    internal Passage Sweep(SurfacePosition from, SurfacePosition to, double radius, out double height)
+    internal Passage Sweep(SurfacePosition from, SurfacePosition to, double radius, out double height, double? length = null)
     {
         height = WorldWater.Height;
         if (Loaded is not null && !Resident(from, to)) return Passage.Pending;
         if (WallBetween(from, to, radius)) return Passage.Blocked;
 
         if (from.Face == to.Face && !terrain.HasTerrain(from.Face) && !_charts.ContainsKey(from.Face)) return Passage.Clear;
-        double distance = PlanetSurface.Distance(from, to);
+        double distance = length ?? PlanetSurface.Distance(from, to);
         const double spacing = WorldLayout.SampleSpacing / 4.0;
         var previous = from;
         if (distance > spacing)
         {
-            var motion = SurfaceMotion.Towards(from, to);
+            var frame = PlanetSurface.Frame(from);
+            var motion = SurfaceMotion.Towards(from, frame, to);
             for (double d = spacing; d < distance; d += spacing)
             {
-                var sample = motion.Advance(d).Position;
+                var sample = motion.Sample(frame, d);
                 var result = Segment(previous, sample, radius, out height);
                 if (result != Passage.Clear) return result;
 

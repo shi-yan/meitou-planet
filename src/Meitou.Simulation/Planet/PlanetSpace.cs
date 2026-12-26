@@ -31,6 +31,11 @@ public sealed class PlanetSpace
     readonly HashSet<PlanetZone> _active = [];
 
     /// <summary>
+    /// Town selections made before the destination polygons arrived. Only the original, unmoved character can claim the floor.
+    /// </summary>
+    readonly List<(CharacterId Id, SurfacePosition Point, float TownY)> _spawns = [];
+
+    /// <summary>
     /// Terrain-only floor samplers for local work spots on charts without original level geometry.
     /// </summary>
     internal IReadOnlyDictionary<PlanetFace, OpenGroundWalkability> WorkFloors { get; }
@@ -124,6 +129,44 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
+    /// A joining squad can be placed on terrain before its town streams in. Keep the town height used by CharacterPlacement.
+    /// </summary>
+    internal void TrackTownSpawn(CharacterTable table, CharacterId[] members, float townY)
+    {
+        foreach (var id in members)
+        {
+            if (CharacterPlacement.Eligible(table, id, out int slot) is null) continue;
+
+            var point = table.Next[slot].Surface;
+            if (point.Face == PlanetFace.PositiveY && Navigation.Mesh(point)?.Walk.AwaitsMesh((float)point.X, (float)point.Z) == true)
+                _spawns.Add((id, point, townY));
+        }
+    }
+
+    /// <summary>
+    /// Repair an unreachable provisional height once, before movement, without cancelling commands received during streaming.
+    /// </summary>
+    void ResolveTownSpawns(CharacterTable table)
+    {
+        for (int i = _spawns.Count - 1; i >= 0; i--)
+        {
+            var (id, point, townY) = _spawns[i];
+            if (CharacterPlacement.Eligible(table, id, out int slot) is not null && table.Next[slot].Surface == point
+                && Navigation.Mesh(point) is { } mesh)
+            {
+                float x = (float)point.X, z = (float)point.Z;
+                if (mesh.Walk.AwaitsMesh(x, z)) continue;
+
+                if (!mesh.Walk.TryStand(x, z, (float)point.Height, out _)
+                    && mesh.Walk.TryStand(x, z, mesh.Walk.GroundHeight(x, z, townY), out float floor))
+                    table.Next[slot].Surface = point with { Height = floor };
+            }
+
+            _spawns.RemoveAt(i);
+        }
+    }
+
+    /// <summary>
     /// Integrate surface travel in slot order at the movement barrier, before any action observes the new positions.
     /// </summary>
     internal void Move(World world)
@@ -139,6 +182,7 @@ public sealed class PlanetSpace
 
         Terrain.Stream(_active);
         Navigation.Stream(world, this);
+        ResolveTownSpawns(table);
         world.Profile.Part("planet stream");
 
         var combat = world.SystemOf<Combat.CombatSystem>();

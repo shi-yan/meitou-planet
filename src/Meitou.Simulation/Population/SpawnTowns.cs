@@ -47,6 +47,7 @@ internal sealed class SpawnTowns(List<TownSite> towns)
         var at = towns[choice].Position;
         if (CharacterPlacement.Place(world, members, at) == 0) return;
 
+        world.Planet?.TrackTownSpawn(world.Characters, members, at.Y);
         world.SystemOf<PopulationSystem>()?.DiscoverBiomeTowns(world, new Vector2(at.X, at.Z), seat.Faction);
     }
 }

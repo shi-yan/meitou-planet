@@ -345,7 +345,17 @@ internal sealed class PlanetRoutes
         /// <summary>
         /// A fresh job gets a short first turn. Long searches then progress in submission order.
         /// </summary>
-        readonly Work?[] _batch = new Work[2 * Lanes * (int)Schedule.Player];
+        const int Slots = 2 * Lanes * (int)Schedule.Player;
+
+        /// <summary>
+        /// Selected requests in publication order.
+        /// </summary>
+        readonly Work?[] _batch = new Work[Slots];
+
+        /// <summary>
+        /// Worker order, independent of publication order.
+        /// </summary>
+        readonly (Work Job, int Pops)[] _dispatch = new (Work, int)[Slots];
 
         /// <summary>
         /// Stable order even when cancelled walks leave holes in the request table.
@@ -407,6 +417,7 @@ internal sealed class PlanetRoutes
         internal void Advance(World world, PlanetRoutes routes)
         {
             Array.Clear(_batch);
+            Array.Clear(_dispatch);
             _responders.Clear();
             foreach (var job in _slices.Values)
             {
@@ -417,9 +428,10 @@ internal sealed class PlanetRoutes
             foreach (var job in _responders.Values) Select(job);
 
             _tick++;
-            if (!Array.Exists(_batch, static job => job is not null)) return;
+            int count = Dispatch();
+            if (count == 0) return;
 
-            world.ParallelFor(Lanes, RunLane);
+            world.ParallelFor(count, RunSearch);
             foreach (var job in _batch)
             {
                 if (job?.Result is not { } answer) continue;
@@ -487,28 +499,45 @@ internal sealed class PlanetRoutes
         }
 
         /// <summary>
-        /// Fights and the resulting injuries cannot consume the NPC walking slots. Player orders retain their own budget.
+        /// Schedule the largest budgets first. A worker finishing early can take any remaining search.
+        /// Publication still follows the original batch order.
         /// </summary>
-        void RunLane(int lane)
+        int Dispatch()
         {
-            RunPair(Schedule.Player, lane, 64, 96);
-            RunPair(Schedule.Combat, lane, 16, 48);
-            RunPair(Schedule.Npc, lane, 8, 24);
+            int count = 0;
+            AddRow(Schedule.Player, true, 96, ref count);
+            AddRow(Schedule.Player, false, 64, ref count);
+            AddRow(Schedule.Combat, true, 48, ref count);
+            AddRow(Schedule.Npc, true, 24, ref count);
+            AddRow(Schedule.Combat, false, 16, ref count);
+            AddRow(Schedule.Npc, false, 8, ref count);
+            return count;
+        }
+
+        /// <summary>
+        /// Queue only occupied slots. Each frontier has exactly one owner until the barrier.
+        /// </summary>
+        void AddRow(Schedule priority, bool continuing, int pops, ref int count)
+        {
+            int first = Offset(priority) + (continuing ? Lanes : 0);
+            for (int i = first; i < first + Lanes; i++)
+            {
+                if (_batch[i] is { } job) _dispatch[count++] = (job, pops);
+            }
+        }
+
+        /// <summary>
+        /// Run one independent slice.
+        /// </summary>
+        void RunSearch(int index)
+        {
+            var (job, pops) = _dispatch[index];
+            job.Run(pops);
         }
 
         /// <summary>
         /// Each queued priority owns two rows. Immediate searches never enter the batch.
         /// </summary>
         static int Offset(Schedule priority) => ((int)priority - 1) * 2 * Lanes;
-
-        /// <summary>
-        /// The first row starts new searches and the second advances older ones.
-        /// </summary>
-        void RunPair(Schedule priority, int lane, int initial, int continuing)
-        {
-            int index = Offset(priority) + lane;
-            _batch[index]?.Run(initial);
-            _batch[index + Lanes]?.Run(continuing);
-        }
     }
 }

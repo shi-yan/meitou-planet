@@ -10,9 +10,15 @@ public readonly record struct SurfaceMotion(SurfacePosition Position, double Yaw
     /// <summary>
     /// Aim along the shorter arc, retaining the supplied heading when the destination has no tangent direction.
     /// </summary>
-    public static SurfaceMotion Towards(SurfacePosition start, SurfacePosition target, double fallback = 0)
+    public static SurfaceMotion Towards(SurfacePosition start, SurfacePosition target, double fallback = 0) =>
+        Towards(start, PlanetSurface.Frame(start), target, fallback);
+
+    /// <summary>
+    /// Aim from an existing tangent frame at the start of a sampled arc.
+    /// </summary>
+    internal static SurfaceMotion Towards(SurfacePosition start, in SurfaceFrame frame, SurfacePosition target, double fallback = 0)
     {
-        var local = PlanetSurface.Frame(start).Local(PlanetSurface.Direction(target));
+        var local = frame.Local(PlanetSurface.Direction(target));
         return new(start, local.X == 0 && local.Z == 0 ? fallback : StrictMath.Atan2(local.X, local.Z));
     }
 
@@ -24,7 +30,27 @@ public readonly record struct SurfaceMotion(SurfacePosition Position, double Yaw
         if (!double.IsFinite(distance)) throw new ArgumentOutOfRangeException(nameof(distance));
         if (distance == 0) return this;
 
-        var frame = PlanetSurface.Frame(Position);
+        var next = Project(PlanetSurface.Frame(Position), distance, out var tangent);
+        var heading = PlanetSurface.Frame(next).Local(tangent);
+
+        return new(next, StrictMath.Atan2(heading.X, heading.Z));
+    }
+
+    /// <summary>
+    /// Sample an arc without building the destination frame or resolving its heading. All samples share the frame at Position.
+    /// </summary>
+    internal SurfacePosition Sample(in SurfaceFrame frame, double distance)
+    {
+        if (!double.IsFinite(distance)) throw new ArgumentOutOfRangeException(nameof(distance));
+
+        return distance == 0 ? Position : Project(frame, distance, out _);
+    }
+
+    /// <summary>
+    /// Rotate the radius and forward vector together in the great-circle plane.
+    /// </summary>
+    SurfacePosition Project(in SurfaceFrame frame, double distance, out Vector3d tangent)
+    {
         // Preserve exact cardinal directions on zone boundaries, even after a face reverses an axis.
         double headingPi = Yaw / Math.PI;
         double x = StrictMath.SinPi(headingPi);
@@ -34,9 +60,8 @@ public readonly record struct SurfaceMotion(SurfacePosition Position, double Yaw
         double sin = StrictMath.SinPi(arcPi);
         double cos = StrictMath.CosPi(arcPi);
         var up = frame.Up * cos + forward * sin;
-        var next = PlanetSurface.FromCartesian(up * PlanetSurface.Radius) with { Height = Position.Height };
-        var heading = PlanetSurface.Frame(next).Local(forward * cos - frame.Up * sin);
+        tangent = forward * cos - frame.Up * sin;
 
-        return new(next, StrictMath.Atan2(heading.X, heading.Z));
+        return PlanetSurface.FromCartesian(up * PlanetSurface.Radius) with { Height = Position.Height };
     }
 }

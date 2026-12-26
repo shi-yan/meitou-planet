@@ -48,8 +48,7 @@ public static class CharacterPlacement
         int placed = 0;
         foreach (var id in characters)
         {
-            if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { Medical.Dead: false } cold) continue;
-            if (!cold.CarriedBy.IsNone || cold.InSomething != HeldState.None) continue;
+            if (Eligible(table, id, out int slot) is not { } cold) continue;
 
             var spot = spots[placed++];
             if (!world.Walkability.IsWalkable(spot.X, spot.Y)) spot = first;
@@ -60,6 +59,16 @@ public static class CharacterPlacement
         }
 
         return placed;
+    }
+
+    /// <summary>
+    /// Recheck the same identity and freedom of movement when finishing placement on a newly loaded floor.
+    /// </summary>
+    internal static CharacterCold? Eligible(CharacterTable table, CharacterId id, out int slot)
+    {
+        if (!table.TryResolveNext(id, out slot) || table.Cold(slot) is not { Medical.Dead: false } cold) return null;
+
+        return cold.CarriedBy.IsNone && cold.InSomething == HeldState.None ? cold : null;
     }
 
     /// <summary>

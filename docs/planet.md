@@ -371,6 +371,12 @@ The fallback search expands at most 1,024 queue entries on a 9-unit tangent grid
 or long detours. Unqualified spatial objects and events belong to +Y. Planetary
 subscriptions follow squad members. The [separate processes](#native-face-worlds) exercise a different mode.
 
+**Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs). When a player
+selects a different starting town on +Y before its mesh arrives, terrain height can leave a
+squad member under a floor. Before the first stride on the loaded mesh, an unmoved member
+whose height fails the standing check gets the walkable layer selected using the town height.
+The correction preserves orders.
+
 ### Dedicated server load
 
 **Observed** on Linux, i7-7700K, 32 GB RAM, Release, populated planetary save, three simulation
@@ -399,6 +405,13 @@ from 13 to 332 ms including loading, with an 811 ms maximum. In the final minute
 13 to 200 ms. At 32 clients p99 was 865 ms including loading and 139 ms in the final minute.
 These timings exclude network and input queuing. Walk failures remained frequent.
 Single-character clans do not exercise group routing.
+
+**Observed** with five-member Nobodies clans, 13 cyclic spawn choices and 1,166 town characters.
+In 125 seconds of group moves from 100 clients, all 500 members displaced over ten units.
+The final minute averaged 29.95 ticks/s with p99 start delay 5.30 s among moves that started.
+Of 10,235 individual walks, 3,077 failed, including 2,254 after displacement.
+In a separate 260-second run with 50 such clans attacking nearby NPCs in five waves, all 250
+entered combat. The final minute averaged 14.97 ticks/s with p99 tick time 111 ms.
 
 **Observed** in three 260-second runs with 100 clients on the same setup. Five waves of 20 began
 attacking nearby NPCs at 45-second intervals starting at second 25. Over seconds 60–255, synchronous
@@ -459,6 +472,14 @@ then use three new slots at 64 pops each and three continuations at 96 each. Sha
 the highest priority still waiting that tick. All retain the same total search limit. Attacks
 against moving opponents, followers and hauling bypass the queue. Tick profiles separate
 streaming, strides, detours and followers under movement.
+
+**Observed** in PlanetRoutes and [CrimeSystem](../src/Meitou.Simulation/Crime/CrimeSystem.cs).
+Workers take individual searches in descending order of pop budget. Results still publish in
+queue order. With at least 32 nearby candidates for a non-sneaking player, workers also check
+witness visibility. Reactions run in slot order after all sight checks finish.
+[PlanetTerrain](../src/Meitou.Data/World/PlanetTerrain.cs) publishes occupied tiles for rays.
+Rays interpolate the same four raw samples from a resident tile or the source map, then apply
+height scaling and coastal taper. Arc samples share the starting frame and skip destination yaw.
 
 **Observed** with [planet-bench.py](../tools/planet-bench.py). Load the same save in a fresh Release
 client for each run. Use `--no-gpu --low-end --texture-quality 4 --no-audio --control-port 38742`

@@ -87,31 +87,39 @@ public sealed class PlanetTerrain
     readonly LinkedList<(PlanetZone Zone, HeightWindow Heights)> _tiles = [];
 
     /// <summary>
-    /// Occupied zones are outside the eviction queue. Only the tick thread changes the working set.
+    /// Occupied zones are outside the eviction queue. The tick thread publishes a new dictionary on changes so rays can read the previous one.
     /// </summary>
-    readonly Dictionary<PlanetZone, HeightWindow> _occupied = [];
+    volatile Dictionary<PlanetZone, HeightWindow> _occupied = [];
 
     /// <summary>
     /// Keep each active actor's source tile resident. Return vacated tiles to the bounded cache.
     /// </summary>
     public void Stream(IReadOnlySet<PlanetZone> active)
     {
-        foreach (var zone in _occupied.Keys.Where(z => !active.Contains(z)).ToArray())
+        var current = _occupied;
+        Dictionary<PlanetZone, HeightWindow>? changed = null;
+        foreach (var zone in current.Keys)
         {
-            Remember(zone, _occupied[zone]);
-            _occupied.Remove(zone);
+            if (active.Contains(zone)) continue;
+
+            changed ??= new(current);
+            Remember(zone, current[zone]);
+            changed.Remove(zone);
         }
 
         foreach (var zone in active)
         {
-            if (_occupied.ContainsKey(zone)) continue;
+            if (current.ContainsKey(zone)) continue;
             if (_maps[(int)zone.Face] is not { Size: WorldLayout.HeightmapSize } source) continue;
 
             var patches = Patches(zone.Face);
             var window = Tile(source, zone, patches);
             _tiles.RemoveFirst();
-            _occupied.Add(zone, window);
+            changed ??= new(current);
+            changed.Add(zone, window);
         }
+
+        if (changed is not null) _occupied = changed;
     }
 
     /// <summary>
@@ -154,7 +162,7 @@ public sealed class PlanetTerrain
 
         _patches[face] = patches;
         GroundGeneration++;
-        foreach (var zone in _occupied.Keys.Where(z => z.Face == face).ToArray()) _occupied.Remove(zone);
+        _occupied = _occupied.Where(pair => pair.Key.Face != face).ToDictionary();
 
         var node = _tiles.First;
         while (node is not null)
@@ -238,12 +246,15 @@ public sealed class PlanetTerrain
     public double TravelHeight(SurfacePosition point) => Math.Max(Ground(point), WorldWater.Height);
 
     /// <summary>
-    /// Immutable height source for parallel ray tests. Never touches tile residency.
+    /// Read the occupied snapshot without changing residency. Unoccupied points use the source map.
     /// </summary>
     public double RayHeight(SurfacePosition point)
     {
         point.Validate();
         var source = _maps[(int)point.Face];
-        return source is null ? 0 : Weight(point) * source.HeightAt(point.X, point.Z, Patches(point.Face));
+        if (source is null) return 0;
+
+        _occupied.TryGetValue(point.Zone, out var window);
+        return Weight(point) * source.HeightAt(point.X, point.Z, Patches(point.Face), window);
     }
 }

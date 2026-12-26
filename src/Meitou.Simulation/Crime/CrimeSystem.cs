@@ -72,6 +72,11 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     readonly List<int> _nearWitnesses = [];
 
     /// <summary>
+    /// Visibility by index in the current witness list. Workers write separate elements before any reactions.
+    /// </summary>
+    bool?[] _visible = [];
+
+    /// <summary>
     /// The faction relations the crime rules read.
     /// </summary>
     public FactionRelations Relations => Factions.Relations;
@@ -715,38 +720,25 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     {
         var table = world.Characters;
         var next = table.Next;
-        var at = next[culprit].Position;
-        bool sneaking = (c.Orders & CharacterOrders.Sneak) != 0;
-        float stealth = sneaking ? Orders.Stealth(c) : 0;
-        var culpritId = table.IdOf(culprit);
         int bodySlot = -1;
         CharacterCold? body = carrying && table.TryResolveNext(c.Carrying, out bodySlot) ? table.Cold(bodySlot) : null;
         var memory = premises ? world.SystemOf<Dialogue.DialogueSystem>()?.Memory : null;
-        float maxRange = Settings.Sight * MathF.Max(1, table.MaxVisionRangeMult);
-        var near = _nearWitnesses;
-        near.Clear();
-        if (table.Planetary) world.NextGrid().QuerySurface(next[culprit].Surface, maxRange, ref near, Collect);
-        else
-        {
-            world.NextGrid().QueryWithin(at.X, at.Z, maxRange, ref near, Collect);
-            near.Sort();
-        }
 
-        static void Collect(int slot, ref List<int> dst) => dst.Add(slot);
+        GatherWitnesses(world, culprit);
+
+        var near = _nearWitnesses;
+        bool batch = table.Planetary && near.Count >= 32 && (c.Orders & CharacterOrders.Sneak) == 0 && world.Players.Includes(c);
+        if (batch) CheckSight(world, culprit, c);
 
         for (int k = 0; k < near.Count; k++)
         {
             int w = near[k];
             if (w == culprit || !next[w].Alive || MayWitness(table, w, c) is not { } wc) continue;
+
+            bool? seen = batch ? _visible[k] : null;
+            if (!(seen ?? Visible(world, w, wc, culprit, c))) continue;
+
             int wf = wc.Faction;
-            float range = AggroSystem.RangeOf(wc, Settings.Sight);
-            var suspect = table.RelativePosition(next[w], next[culprit]);
-            if (sneaking)
-            {
-                float v = SightRay.Sees(world, w, culprit, next[w].Position, suspect, range, stealth);
-                if (v <= 0 || !Spotted(world, w, culpritId)) continue;
-            }
-            else if (SightRay.Sees(world, w, culprit, next[w].Position, suspect, range) <= 0) continue;
             if (body is not null && !Friendly(wf, c.Faction)) MindCarried(world, culprit, c, w, wc, body, bodySlot);
             if (premises && !Bodies.CharacterFacts.RegardsEnemy(world, memory, Relations, w, wc, culprit, c, disguise: true)
                 && Trespasses(world, w, culprit))
@@ -754,6 +746,51 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
             if (c.Pending is { } p) React(world, w, wc, culprit, c, p, world.Tick + every);
         }
     }
+
+    /// <summary>
+    /// Gather nearby slots in reaction order.
+    /// </summary>
+    void GatherWitnesses(World world, int culprit)
+    {
+        var table = world.Characters;
+        var next = table.Next;
+        float maxRange = Settings.Sight * MathF.Max(1, table.MaxVisionRangeMult);
+        var near = _nearWitnesses;
+        near.Clear();
+        if (table.Planetary) world.NextGrid().QuerySurface(next[culprit].Surface, maxRange, ref near, Collect);
+        else
+        {
+            var at = next[culprit].Position;
+            world.NextGrid().QueryWithin(at.X, at.Z, maxRange, ref near, Collect);
+            near.Sort();
+        }
+
+        static void Collect(int slot, ref List<int> dst) => dst.Add(slot);
+    }
+
+    /// <summary>
+    /// Planetary player sight rays read immutable terrain. Leave contested stealth, witness eligibility at reaction time and all effects serial.
+    /// </summary>
+    void CheckSight(World world, int culprit, CharacterCold c)
+    {
+        int count = _nearWitnesses.Count;
+        if (_visible.Length < count) Array.Resize(ref _visible, count * 2);
+
+        var table = world.Characters;
+        world.ParallelFor(count, k =>
+        {
+            int w = _nearWitnesses[k];
+            _visible[k] = w != culprit && table.Next[w].Alive && MayWitness(table, w, c) is { } wc
+                ? Visible(world, w, wc, culprit, c)
+                : null;
+        });
+    }
+
+    /// <summary>
+    /// Apply the same tangent projection, sight range and occlusion to serial and batched witnesses.
+    /// </summary>
+    bool Visible(World world, int w, CharacterCold wc, int culprit, CharacterCold c) =>
+        SuspectView(world, w, culprit, c, AggroSystem.RangeOf(wc, Settings.Sight)) > 0;
 
     /// <summary>
     /// The character in slot <paramref name="w"/> as a witness of <paramref name="c"/>'s crime (<see cref="Witnesses"/>' tests on the witness): an

@@ -23,11 +23,16 @@ public static class SurfaceRay
     /// <summary>
     /// Inverse projection for a point on a local firing line.
     /// </summary>
-    internal static SurfacePosition At(SurfacePosition origin, Vector3 point)
+    internal static SurfacePosition At(SurfacePosition origin, Vector3 point) => At(origin, PlanetSurface.Frame(origin), point);
+
+    /// <summary>
+    /// Use the same launch axes for the whole ray, including samples on another face.
+    /// </summary>
+    static SurfacePosition At(SurfacePosition origin, in SurfaceFrame frame, Vector3 point)
     {
         var delta = new Vector2(point.X - (float)origin.X, point.Z - (float)origin.Z);
         var ray = new SurfaceMotion(origin, StrictMath.Atan2(delta.X, delta.Y));
-        return ray.Advance(delta.Length()).Position with { Height = point.Y };
+        return ray.Sample(frame, delta.Length()) with { Height = point.Y };
     }
 
     /// <summary>
@@ -39,11 +44,12 @@ public static class SurfaceRay
         building = false;
         ready = true;
         int count = Math.Max(1, (int)MathF.Ceiling(step.Length() / spacing));
-        var previous = At(origin, from);
+        var frame = PlanetSurface.Frame(origin);
+        var previous = At(origin, frame, from);
         for (int i = 1; i <= count; i++)
         {
             float t = (float)i / count;
-            var point = At(origin, from + step * t);
+            var point = At(origin, frame, from + step * t);
             if (planet.LoadedZones is { } loaded && !loaded.Contains(point.Zone))
             {
                 ready = false;
