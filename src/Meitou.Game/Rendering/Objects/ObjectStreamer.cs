@@ -176,6 +176,11 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     readonly Dictionary<ZoneCoordinate, Zone> _zones = [];
 
     /// <summary>
+    /// Old runtime poses for the first streaming pass after a chart switch.
+    /// </summary>
+    BuildingCrossing? _crossing;
+
+    /// <summary>
     /// The zone layouts running on workers, by coordinate.
     /// </summary>
     readonly Dictionary<ZoneCoordinate, Task<ZoneObjects>> _jobs = [];
@@ -232,6 +237,11 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         /// The zone's coordinate (-1, -1 for the landmark pseudo-zone).
         /// </summary>
         public required ZoneCoordinate Coordinate;
+
+        /// <summary>
+        /// Original arrival times during the temporary layout and the first fill of its replacement.
+        /// </summary>
+        internal Dictionary<string, long>? CrossingAges;
 
         /// <summary>
         /// The zone's origin in the world (x, z, world units).
@@ -483,6 +493,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     /// </summary>
     internal void ChangeChart(IEnumerable<ZoneCoordinate> projected)
     {
+        _crossing = new BuildingCrossing(objects, _zones.Values);
         foreach (var zone in projected) EnsurePopulated(zone);
         var zones = _zones.Keys.Concat(_jobs.Keys).Concat(_runtimeJobs.Select(job => job.Zone)).Distinct().ToArray();
         Reload(zones);
@@ -768,6 +779,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             }
             catch (AggregateException e)
             {
+                Drop(coordinate);
                 Console.WriteLine($"warning   zone {coordinate}: {e.InnerException?.Message ?? e.Message}");
             }
         }
@@ -784,6 +796,9 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             if (Paused && distance > PausedReach) continue;
             var landmarkClass = Landmarks;
             var extra = _staged;
+            if (_crossing is not null && _crossing.Project(objects, coordinate, out var ages) is { } carried)
+                Add(carried, ages);
+
             _jobs[coordinate] = BackgroundWork.Run(() =>
             {
                 var laid = objects.BuildZone(coordinate);
@@ -793,6 +808,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
                 return laid;
             });
         }
+        _crossing = null;
         Wanted = wanted.Count(w => !_jobs.ContainsKey(w.Coordinate));
         foreach (var zone in _zones.Values.ToArray())
             if (NearZone(zone.X0, zone.Z0, eye) > range + WorldLayout.ZoneSize) Drop(zone.Coordinate);
@@ -823,14 +839,21 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     /// <summary>
     /// Takes a worker's layout as the zone (replacing any older one) and queues its instances to be made.
     /// </summary>
-    void Add(ZoneObjects laid)
+    void Add(ZoneObjects laid, Dictionary<string, long>? ages = null)
     {
+        if (_zones.TryGetValue(laid.Zone, out var previous))
+        {
+            ages = previous.CrossingAges;
+            Drop(laid.Zone);
+        }
+
         var (x0, z0) = WorldLayout.ZoneOrigin(laid.Zone);
         var zone = new Zone
         {
-            Coordinate = laid.Zone, X0 = x0, Z0 = z0, Interiors = [.. laid.Interiors], GateHulls = [.. laid.GateHulls], Ruins = [.. laid.Ruins],
+            Coordinate = laid.Zone, X0 = x0, Z0 = z0, CrossingAges = ages,
+            Interiors = [.. laid.Interiors], GateHulls = [.. laid.GateHulls], Ruins = [.. laid.Ruins],
         };
-        if (laid.Interiors.Count > 0 || _zones.TryGetValue(laid.Zone, out var old) && old.Interiors.Length > 0) InteriorVersion++;
+        if (laid.Interiors.Count > 0) InteriorVersion++;
         _zones[laid.Zone] = zone;
         _fills.Enqueue(new Fill { Zone = zone, Laid = laid });
     }
@@ -859,6 +882,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
                 else f.Zone.Stand.Add(Make(f.Laid.Stand[i - real], stand: true, f.Zone));
                 if ((f.Index & 63) == 0 && watch.Elapsed.TotalMilliseconds >= budgetMs) return;
             }
+            if (!_jobs.ContainsKey(f.Zone.Coordinate)) f.Zone.CrossingAges = null;
             _fills.Dequeue();
         }
     }
@@ -876,6 +900,12 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         if (terrainMode) mesh.KeepLevelIndices = true;
         var inst = new Instance { Placed = p, Mesh = mesh, Transform = p.Transform, Centre = p.Transform.Translation, TerrainMode = terrainMode,
             Stand = stand };
+        if (zone.CrossingAges?.TryGetValue(p.PlacementId, out long since) == true)
+        {
+            inst.Appeared = since;
+            inst.Left = Environment.TickCount64;
+        }
+
         zone.Unresolved.Add(inst);
         return inst;
     }

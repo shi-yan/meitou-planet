@@ -16,7 +16,14 @@ The 1537² fine grid covers six zones across at native spacing or twelve at redu
 1537² grid at 144 units per sample covers 48 zones across to include oblique views. Both grids share the view chart's axes.
 Terrain, reflections, shadow cascades and water use the same height textures. The far shadow sweep
 uses the projected coarse grid padded to its existing texture size. A chart change invalidates cached cascades and movers. A single speculative read prepares the nearest edge within one zone.
-An unprepared crossing can wait for the destination upload before drawing in the new frame.
+An unprepared crossing queues an urgent read and waits for the upload. The `terrain switch` log
+measures the render thread's wait and upload submission, excluding the rest of the frame.
+
+**Observed** in [PlanetWindowBorder](../src/Meitou.Game/Rendering/Terrain/PlanetWindowBorder.cs).
+Large overhangs project disjoint rows on up to four workers. The atlas reads each source tile
+once under a lock. In 12 isolated chart reads at the +X/+Y edges and corners on an eight-thread
+host, median preparation took 649 ms against 972 ms serially. Fine and horizon grid hashes matched.
+Each read used a fresh reader with warm filesystem caches and native detail.
 
 **Observed** in [PlanetHorizon](../src/Meitou.Game/Rendering/Terrain/PlanetHorizon.cs) and TerrainShaders.
 The camera turns between tangent frames at a crossing. The chart grids have different skew, so
@@ -35,6 +42,15 @@ Complete neighbouring zones inside the fine blend band project source trees and 
 Each source uses its own outpost clearings. During a crossing, mesh groups within one zone of the
 camera target keep their fade ages and move into the new culling boxes until replacement layouts arrive.
 Grass pages rebuild against the new grid.
+
+**Observed** on Vulkan at 1280×720 on a GTX 1080 Ti. Near +X (147438, −1350), crossing to −Y
+and back kept a [player gate](render-objects.md#fade-in) and its shadow visible. The camera
+reported wind near 38.55 and cloud density near 0.199 on both sides. Uploaded grass pages
+fell from 63 to zero at the edge, resumed by 0.7 s and returned to 63 by 1.8 s in both directions.
+At Z −52200, with the eye 717 units above the target, the distant ridge stayed in view.
+Prepared terrain switches took 1.9–2.1 ms on the repeat high pass. Teleporting between distant
+edge sites and immediately walking across held the render thread for 618–854 ms over three switches.
+Terrain paint continued to settle after a teleport.
 
 **Verified** by [PlanetClientTests](../tests/Meitou.Tests/Simulation/PlanetClientTests.cs).
 Render snapshots include nearby actors across the edge in both interpolation ticks. Building placement

@@ -107,6 +107,11 @@ grey hole for ~3 s; after, nothing of the bar until it appears whole.
 
 ## Fade in
 
+**Observed** in [BuildingCrossing](../src/Meitou.Game/Rendering/Objects/BuildingCrossing.cs).
+On a planetary chart change, the first streaming pass carries resolved runtime parts to matching
+placements. Each part follows the placement's translation and rotation. The temporary mesh layout
+and its replacement inherit the building's fade time. The worker supplies fresh interiors and gate hulls.
+
 Engine choice (the original shows a streamed object at once). In the game an object fades in over 0.5 s (`WorldObjectRenderer.AppearFade`,
 `InteractiveAppearFade`) from the moment it is drawable (`ObjectStreamer.Instance.Appeared`: its mesh resolved, or its textures came in); a
 building held back until its last part was in ([Arriving buildings](#arriving-buildings)) counts from its release, with what stands in it. The

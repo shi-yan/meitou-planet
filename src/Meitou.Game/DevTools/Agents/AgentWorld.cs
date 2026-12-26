@@ -168,9 +168,37 @@ sealed class AgentWorld(GameHost host)
             w.WriteNumber("fov", Math.Round(host.Camera.FieldOfView * 180 / MathF.PI, 1));
             w.WriteString("focus", host.Player.Follow is { } f ? $"c:{f.Slot}.{f.Generation}" : null);
             w.WriteBoolean("settled", CameraSettled);
+            WritePlanetView(w);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// The rendered chart can trail the camera during a control step. Report actual uploads, weather and shadow redraw counters.
+    /// </summary>
+    void WritePlanetView(Utf8JsonWriter w)
+    {
+        if (host.Gpu is not { Streamer.DrawnFace: { } drawn } gpu) return;
+
+        w.WriteStartObject("planet");
+        w.WriteString("drawnFace", drawn.ToString());
+        if (gpu.Foliage is { } foliage) w.WriteNumber("grassPages", foliage.UploadedGrassPages);
+        if (host.ActiveWeather is { } weather)
+        {
+            w.WriteNumber("rain", weather.State.Rain);
+            w.WriteNumber("cloudDensity", weather.State.CloudDensity);
+            w.WriteNumber("windSpeed", weather.State.WindSpeed);
+        }
+
+        if (gpu.Shadow is { } shadow)
+        {
+            w.WriteStartArray("cascadeDraws");
+            foreach (int count in shadow.CascadeDraws) w.WriteNumberValue(count);
+            w.WriteEndArray();
+        }
+
+        w.WriteEndObject();
     }
 
     /// <summary>

@@ -752,6 +752,11 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         _gpuCull is { TallyFrames: > 0 } g ? (g.Tally[0, 0] + g.Tally[0, 2] + 2.0 * g.Tally[0, 4]) / g.TallyFrames : null;
 
     /// <summary>
+    /// Pages with uploaded buffers, excluding jobs still generating or waiting for space.
+    /// </summary>
+    internal int UploadedGrassPages => _zones.Values.Sum(z => z.Pages.Values.Count(page => page.Buffers is not null));
+
+    /// <summary>
     /// A line about the content: zones laid out, their meshes and grass pages, the meshes resident and the catalog's layers.
     /// </summary>
     public string Describe() =>

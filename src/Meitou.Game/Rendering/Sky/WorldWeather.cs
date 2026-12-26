@@ -202,10 +202,24 @@ public sealed class WorldWeather
     /// <summary>
     /// Replace the unmapped camera's clear state without touching the running home schedule.
     /// </summary>
-    internal void ApplyGenerated(MarsLandscape land, Vector3 target)
+    internal void ApplyGenerated(IReadOnlyDictionary<PlanetFace, MarsLandscape> lands, PlanetFace view, Vector3 target)
     {
+        // Interpolating the camera can put the pivot just across the edge even after the tracked actor has crossed.
+        if (!(Math.Max(Math.Abs(target.X), Math.Abs(target.Z)) < WorldLayout.WorldSize)) return;
+
+        var owner = PlanetSurface.Resolve(view, target.X, target.Z);
+        if (!lands.TryGetValue(owner.Face, out var land)) return;
+
         double hours = World.Time.Day * 24.0 + World.Time.Hours;
-        _worldState.Coastal = MarsWeather.At(land, target.X, target.Z, hours).Sky(_rain);
+        var sample = MarsWeather.At(land, (float)owner.X, (float)owner.Z, hours);
+        if (owner.Face != view)
+        {
+            // A positive 2D rotation in X/Z undoes a positive yaw about Y.
+            var turn = Matrix3x2.CreateRotation((float)PlanetSurface.ChartTurn(view, owner));
+            sample = sample with { Direction = Vector2.TransformNormal(sample.Direction, turn) };
+        }
+
+        _worldState.Coastal = sample.Sky(_rain);
     }
 
     /// <summary>

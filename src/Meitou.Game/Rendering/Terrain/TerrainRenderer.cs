@@ -492,7 +492,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// (so no frame waits for the whole upload).
     /// </summary>
     public void BeginFineUpload(HeightWindow window, TerrainHeightBounds.Patch patch, UploadQueue uploads, Action? done = null) =>
-        UploadFine(window, patch, uploads,
+        UploadFine(window, uploads,
             texture =>
             {
                 _retired.Add((_fineTexture, _frameNumber));
@@ -532,7 +532,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// Uploads a fine window as <see cref="BeginFineUpload"/> does, but hands it to <paramref name="ready"/> instead of drawing it.
     /// </summary>
     public void BeginFineStandby(HeightWindow window, TerrainHeightBounds.Patch patch, UploadQueue uploads, Action<FineStandby> ready) =>
-        UploadFine(window, patch, uploads, texture => ready(new FineStandby(texture, window, patch)), null);
+        UploadFine(window, uploads, texture => ready(new FineStandby(texture, window, patch)), null);
 
     /// <summary>
     /// Draws <paramref name="next"/> from now on (no upload: it is resident) and returns the window it replaces as a standby.
@@ -609,7 +609,8 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// </summary>
     internal void ChangeChart(PlanetWindows.Chart chart, UploadQueue uploads, Action done)
     {
-        UploadFine(chart.Fine, chart.Bounds.Measure(chart.Fine), uploads, texture =>
+        // The worker already included the fine samples in the new bounds pyramid.
+        UploadFine(chart.Fine, uploads, texture =>
         {
             using (var batch = _gpu.Uploads.Begin())
             {
@@ -700,7 +701,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// <summary>
     /// Queues a window's upload: its texture, then slabs of 192 rows, then <paramref name="finish"/> and <paramref name="done"/>.
     /// </summary>
-    void UploadFine(HeightWindow window, TerrainHeightBounds.Patch patch, UploadQueue uploads, Action<TerrainTexture> finish, Action? done)
+    void UploadFine(HeightWindow window, UploadQueue uploads, Action<TerrainTexture> finish, Action? done)
     {
         const int slabRows = 192;
         TerrainTexture? texture = null;

@@ -685,7 +685,7 @@ static partial class WorldFrame
             if (gpu.Streamer?.DrawnFace is { } face)
             {
                 if (face == PlanetFace.PositiveY) weather.ApplyCoast(f.Camera.Target);
-                else if (gpu.Streamer.Landscapes.TryGetValue(face, out var land)) weather.ApplyGenerated(land, f.Camera.Target);
+                else weather.ApplyGenerated(gpu.Streamer.Landscapes, face, f.Camera.Target);
             }
 
             SkyStep("weather update", ref skyStep);

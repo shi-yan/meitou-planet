@@ -271,6 +271,11 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `world [--near <id\|x z>] [--radius] [--kind] [--limit]` | by limit | any character or building in the **loaded** zones, with state |
 | `combat-status [--id <id>]` | small, read-only | stance flags, status, target, nearest hostile, damage dealt/taken over 5 s and 30 s (approximate: hp drops sampled at the 4 Hz control poll, bleeding counts, healing not subtracted), blows thrown/landed/blocked/parried (exact counters), `warn[]`. The same data is the `combat` field of `observe --brief`. No fleeing state exists, so none is reported. The window counters start at game load |
 | `ui-tree`, `screenshot` | medium / expensive | only for UI work or when the screen is the question |
+
+**Observed** in `AgentWorld`. On a rendered planet, `camera` includes `planet.drawnFace`, uploaded
+`grassPages`, `rain`, `cloudDensity`, `windSpeed` and cumulative `cascadeDraws` where available.
+A control step can advance the camera before the renderer changes face.
+
 Tips: poll with `--brief --changed`; filter big replies with `jq` before they reach your context; read numbers, not pictures; `observe` and `world` only see loaded zones (to find something far away, `tp` there, wait a few seconds, scan again). Identify characters by `.name` and `.faction`, not by `hostile` (it read false for groups that then attacked). Only SELECTED characters report limbs, inventory and skills (`select --squad`). `score.kills` counts hostile non-animal characters seen dead since the load; a knock-out (`ko`) is not a kill.
 
 ## 6. Orders, combat, safety loop

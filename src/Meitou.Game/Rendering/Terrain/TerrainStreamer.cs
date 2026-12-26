@@ -430,6 +430,8 @@ public sealed class TerrainStreamer : IDisposable
     /// </summary>
     void SwitchView(PlanetWindows planet, Vector3 eye)
     {
+        var previous = DrawnFace;
+        long start = Stopwatch.GetTimestamp();
         ChangeChart(planet, eye);
         while (DrawnFace.HasValue && DrawnFace != ViewFace)
         {
@@ -443,6 +445,12 @@ public sealed class TerrainStreamer : IDisposable
             ApplyFinishedJob();
             ApplyFinishedRefresh();
             ChangeChart(planet, eye);
+        }
+
+        if (previous.HasValue && previous != DrawnFace)
+        {
+            double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            BackgroundWork.Log($"planet    terrain switch {previous} to {DrawnFace} held the render thread for {elapsed:F1} ms");
         }
     }
 

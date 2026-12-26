@@ -360,7 +360,7 @@ sealed class WorldObjects : IDisposable
     /// <summary>
     /// The runtime placements in a zone (from the snapshot).
     /// </summary>
-    IReadOnlyList<BuildingPlacement> RuntimeIn(ZoneCoordinate zone) => _runtimeByZone.TryGetValue(zone, out var list) ? list : [];
+    internal IReadOnlyList<BuildingPlacement> RuntimeIn(ZoneCoordinate zone) => _runtimeByZone.TryGetValue(zone, out var list) ? list : [];
 
     /// <summary>
     /// The level buildings the level editor cleared (docs/game/level-editor.md), by key; replaced whole on every change,

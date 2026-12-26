@@ -74,6 +74,9 @@ sealed class CameraSync(GameHost host)
             streamer.ViewFace = local.ViewFace;
             streamer.LightFrame = local.LightFrame;
             host.ActiveObjects?.ShowLevel(local.ViewFace);
+            // A late step has already passed the ordinary building diff. Publish the new poses before the first zone layout.
+            if (afterCamera) host.BuildingSync.UpdateBuildings();
+
             var target = local.Camera.Current.Target;
             host.Gpu.Foliage?.ChangeLandscape(streamer, new(target.X, target.Z));
         }

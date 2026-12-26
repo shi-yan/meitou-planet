@@ -63,6 +63,8 @@ NPC spawns. It exercises the crew, demo wildlife and collision geometry separate
 A paused control step updates the chart before the next command. The chase camera uses the tracked pilot's
 height on the crossing frame. Within the home coast band, the camera target's distance from the edge
 scales rendered weather toward clear ocean, including particles still in flight. The home schedule continues.
+On generated terrain a camera pivot interpolated over an edge samples the neighbouring chart's
+climate and rotates the prevailing wind back into the view frame.
 
 **Observed** in a staged Vulkan Wanderer session on the coordinated charts. Spawn near X 142712,
 Z 57024 on +Y, board two crew and transfer one building material to the hold. Fly toward +X
@@ -118,7 +120,7 @@ as the baseline.
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow [travelling squads](planet.md#travelling-squads) through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check [doors, locks, first aid, stealth, crime](planet.md#jobs-combat-and-saves), hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
-| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and shadow continuity on both backends. |
+| Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and [building shadows](render-objects.md#fade-in) on both backends. |
 | Navigation and views | Verify long trips, picking, camera tracking and switching between distant squads. Check terrain and vegetation streaming with multiple occupied faces. |
 | Persistence | Round-trip settlements, crew, cargo and craft through saves. Exercise replacement terrain under attached buildings, steep slopes and flooded sites. Define in-flight recovery for craft and projectiles. |
 | Multiplayer | Run a dedicated world and two remote GPU clients on different faces. Verify map agreement, independent zone subscriptions, construction, crossings, save and reconnect. |

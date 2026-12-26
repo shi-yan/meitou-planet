@@ -90,7 +90,7 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
         }
 
         var (column, row) = Origin(eye, cells, step);
-        return BackgroundWork.Run(() => Read(face, column, row, cells, step));
+        return BackgroundWork.RunUrgent(() => Read(face, column, row, cells, step));
     }
 
     /// <summary>
