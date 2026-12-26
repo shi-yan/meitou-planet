@@ -11,11 +11,11 @@ factions and NPCs. The separate face servers, projected landing zones and script
 settlements, production, combat, rescue and saves across charts. [Two remote clients](planet.md#single-world-simulation)
 can work on different continents. New terrain has no seeded towns or native population.
 
-**Observed** in [GameSaves](../src/Meitou.Game/Host/GameSaves.cs),
-[StandardSystems](../src/Meitou.Simulation/StandardSystems.cs) and
-[CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs). Planetary sessions omit standard dialogue,
-trade, police arrests, NPC abductions and stealth knockouts, including on Kenshi. Player loot and kidnapping
-orders, crime reports and bounties have [separate coverage](planet.md#jobs-combat-and-saves).
+**Observed** in [GameSaves](../src/Meitou.Game/Host/GameSaves.cs) and
+[StandardSystems](../src/Meitou.Simulation/StandardSystems.cs). Planetary sessions run dialogue, trade,
+police, jail and NPC kidnapping. The [town duties](../src/Meitou.Simulation/Kidnap/TownGoals.cs)
+on the globe cover player food retrieval and NPC cage delivery. [PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs)
+controls doors while [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.cs) handles cage orders and release.
 
 **Observed** in [PopulationSystem](../src/Meitou.Simulation/Population/PopulationSystem.cs),
 [PopulationCampaigns](../src/Meitou.Simulation/Population/PopulationCampaigns.cs) and
@@ -26,10 +26,23 @@ coordinates on another face cannot activate an empty home outpost.
 
 ## Town gameplay
 
-**Observed** in [DialogueOrders](../src/Meitou.Simulation/Dialogue/DialogueOrders.cs) and
-[DialogueSystem.InTalkRange](../src/Meitou.Simulation/Dialogue/DialogueSystem.cs). Trade uses
-the Talk order. Talk range currently compares local coordinates and height. Two characters
-at matching coordinates on different faces must not be able to interact.
+**Verified** with the no-GPU Wanderer start. A Talk order from the Hub spawn reached the bartender
+inside the bar and opened the shop through a reply. Buying two building materials and selling one
+preserved both balances and the remaining stock across quicksave and reload. Selling the last unit
+restored both balances and the initial stock count.
+
+**Verified** by [TradeTests](../tests/Meitou.Tests/Simulation/TradeTests.cs),
+[PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs) and
+[ArrestTests](../tests/Meitou.Tests/Simulation/ArrestTests.cs). A chart change blocks a pending sale.
+Talk range, knockout orders and cage admission exclude matching coordinates on a different face.
+
+**Verified** in a no-GPU Squin session with teleportation for encounter setup. A witnessed assault
+triggered an alarm and a 500-cat bounty. A guard carried the unconscious suspect upstairs into a cage.
+The prisoner woke in the same cage after a reload and remained there after a move order.
+After another reload and the ten-hour sentence, the game reported release, cleared the bounty
+and allowed the character to walk across the upper floor.
+[PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) uses the home navigation mesh for
+jail walks so a matching point below a cell cannot count as arrival.
 
 | Milestone | Acceptance check |
 |---|---|
