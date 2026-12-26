@@ -56,9 +56,9 @@ internal sealed class PlanetRoutes
     int _doors;
 
     /// <summary>
-    /// Scheduling at the movement barrier. Only dedicated servers spread expensive player detours over ticks.
+    /// Scheduling at the movement barrier. Queued classes are ordered by priority for requests shared in the same tick.
     /// </summary>
-    internal enum Schedule { Immediate, Npc, Player }
+    internal enum Schedule { Immediate, Npc, Combat, Player }
 
     /// <summary>
     /// Multi-tick walks sharing the exact request cache.
@@ -91,9 +91,9 @@ internal sealed class PlanetRoutes
         internal long Seen, Sequence;
 
         /// <summary>
-        /// A player waiting on this request gets a separate place in the batch.
+        /// Highest priority among the actors still waiting for this route.
         /// </summary>
-        internal bool Player;
+        internal Schedule Priority;
 
         /// <summary>
         /// Whether the search has already had a worker turn. The player's initial serial probe does not count.
@@ -237,8 +237,7 @@ internal sealed class PlanetRoutes
     bool Defer(Request request, PlanetDetour search, PlanetDetour.Grid lattice, Schedule schedule, out Queue<SurfacePosition>? route)
     {
         route = null;
-        bool player = schedule == Schedule.Player;
-        if (player)
+        if (schedule == Schedule.Player)
         {
             route = search.Find(lattice, null, pops: 16);
             if (route is not null || !search.More) return false;
@@ -249,7 +248,7 @@ internal sealed class PlanetRoutes
             }
         }
 
-        _walks.Enqueue(new(request, search, lattice) { Player = player });
+        _walks.Enqueue(new(request, search, lattice) { Priority = schedule });
         return true;
     }
 
@@ -330,7 +329,7 @@ internal sealed class PlanetRoutes
         /// <summary>
         /// A fresh job gets a short first turn. Long searches then progress in submission order.
         /// </summary>
-        readonly Work?[] _batch = new Work[4 * Lanes];
+        readonly Work?[] _batch = new Work[2 * Lanes * (int)Schedule.Player];
 
         /// <summary>
         /// Stable order even when cancelled walks leave holes in the request table.
@@ -365,7 +364,7 @@ internal sealed class PlanetRoutes
             if (!_slices.TryGetValue(request, out var running)) return false;
             if (running.Inland)
             {
-                running.Player = schedule == Schedule.Player || running.Seen == _tick && running.Player;
+                if (running.Seen != _tick || schedule > running.Priority) running.Priority = schedule;
                 running.Seen = _tick;
                 return true;
             }
@@ -415,8 +414,7 @@ internal sealed class PlanetRoutes
         /// </summary>
         void Select(Work job)
         {
-            int first = job.Started ? Lanes : 0;
-            if (job.Player) first += 2 * Lanes;
+            int first = Offset(job.Priority) + (job.Started ? Lanes : 0);
 
             for (int i = first; i < first + Lanes; i++)
             {
@@ -434,14 +432,28 @@ internal sealed class PlanetRoutes
         }
 
         /// <summary>
-        /// Player work leaves both NPC budgets intact. A busy town cannot consume a player slot.
+        /// Fights and the resulting injuries cannot consume the NPC walking slots. Player orders retain their own budget.
         /// </summary>
         void RunLane(int lane)
         {
-            _batch[lane + 2 * Lanes]?.Run(64);
-            _batch[lane + 3 * Lanes]?.Run(96);
-            _batch[lane]?.Run(8);
-            _batch[lane + Lanes]?.Run(24);
+            RunPair(Schedule.Player, lane, 64, 96);
+            RunPair(Schedule.Combat, lane, 16, 48);
+            RunPair(Schedule.Npc, lane, 8, 24);
+        }
+
+        /// <summary>
+        /// Each queued priority owns two rows. Immediate searches never enter the batch.
+        /// </summary>
+        static int Offset(Schedule priority) => ((int)priority - 1) * 2 * Lanes;
+
+        /// <summary>
+        /// The first row starts new searches and the second advances older ones.
+        /// </summary>
+        void RunPair(Schedule priority, int lane, int initial, int continuing)
+        {
+            int index = Offset(priority) + lane;
+            _batch[index]?.Run(initial);
+            _batch[index + Lanes]?.Run(continuing);
         }
     }
 }

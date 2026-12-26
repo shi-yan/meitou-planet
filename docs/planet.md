@@ -400,6 +400,12 @@ from 13 to 332 ms including loading, with an 811 ms maximum. In the final minute
 These timings exclude network and input queuing. Walk failures remained frequent.
 Single-character clans do not exercise group routing.
 
+**Observed** in three 260-second runs with 100 clients on the same setup. Five waves of 20 began
+attacking nearby NPCs at 45-second intervals starting at second 25. Over seconds 60–255, synchronous
+combat and treatment searches gave 28.8 ticks/s, p99 86.7 ms and 35 ticks over 100 ms. Sliced searches
+gave 29.9 and 27.3 ticks/s, p99 41.4 and 57.1 ms and one and four ticks over 100 ms respectively.
+The second run with slices also traced first aid and ended at 15 Hz. Combat outcomes varied.
+
 **Observed** in a separate 80-second diagnostic with 32 clients and synchronous searches.
 Of 604 failed uncached NPC GoTo searches, 425 final destinations passed a stationary footprint
 check near the walker's floor. Of those, 233 exhausted the 1,024-entry limit, 190 ran out of
@@ -436,10 +442,14 @@ searches get eight queue pops each and three older ones get 24 each, in submissi
 Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route still attempts its
 direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.
 Local searches survive unrelated mesh publication when the surrounding nine zone stamps match.
-Dedicated server player GoTo searches try 16 pops immediately. Separate worker slots take up to
-three new player searches at 64 pops each and three continuing searches at 96 each per tick.
-They share the same total search limit. Single-player orders, attacks, followers and hauling
-bypass this queue. Tick profiles separate streaming, strides, detours and followers under movement.
+
+On dedicated servers, treatment and attacks against stationary opponents also use this queue.
+NPCs have separate slots for three new combat or treatment searches at 16 pops each and three
+continuations at 48 each. Player searches for those tasks and GoTo try 16 pops immediately,
+then use three new slots at 64 pops each and three continuations at 96 each. Shared requests use
+the highest priority still waiting that tick. All retain the same total search limit. Attacks
+against moving opponents, followers and hauling bypass the queue. Tick profiles separate
+streaming, strides, detours and followers under movement.
 
 **Observed** with [planet-bench.py](../tools/planet-bench.py). Load the same save in a fresh Release
 client for each run. Use `--no-gpu --low-end --texture-quality 4 --no-audio --control-port 38742`
