@@ -406,6 +406,12 @@ combat and treatment searches gave 28.8 ticks/s, p99 86.7 ms and 35 ticks over 1
 gave 29.9 and 27.3 ticks/s, p99 41.4 and 57.1 ms and one and four ticks over 100 ms respectively.
 The second run with slices also traced first aid and ended at 15 Hz. Combat outcomes varied.
 
+**Observed** in a 100-client repeat with both scheduling choices logged for the same waiting searches.
+Across 678 oversubscribed batches containing medics, submission order would have assigned 1,233
+slots to additional medics for a patient already represented in the batch. Patient-aware scheduling
+assigned 995. Total search work varied between runs. The p95 wait for a medic's route
+decision was 3.30 s across 216 completed waits.
+
 **Observed** in a separate 80-second diagnostic with 32 clients and synchronous searches.
 Of 604 failed uncached NPC GoTo searches, 425 final destinations passed a stationary footprint
 check near the walker's floor. Of those, 233 exhausted the 1,024-entry limit, 190 ran out of
@@ -445,7 +451,10 @@ Local searches survive unrelated mesh publication when the surrounding nine zone
 
 On dedicated servers, treatment and attacks against stationary opponents also use this queue.
 NPCs have separate slots for three new combat or treatment searches at 16 pops each and three
-continuations at 48 each. Player searches for those tasks and GoTo try 16 pops immediately,
+continuations at 48 each. For each patient the nearest new medic and oldest continuing request
+compete with fighters in submission order. Additional medics fill spare slots in submission order.
+Each medic keeps its own route and the [patient selection rules](game/ai-tasks.md#medic-jobs) still apply.
+Player searches for those tasks and GoTo try 16 pops immediately,
 then use three new slots at 64 pops each and three continuations at 96 each. Shared requests use
 the highest priority still waiting that tick. All retain the same total search limit. Attacks
 against moving opponents, followers and hauling bypass the queue. Tick profiles separate

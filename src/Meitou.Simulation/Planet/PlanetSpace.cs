@@ -369,7 +369,8 @@ public sealed class PlanetSpace
         }
 
         var schedule = Schedule(world, actor, cold, stationaryOpponent);
-        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, schedule);
+        CharacterId? patient = schedule == PlanetRoutes.Schedule.Combat && actor.Task == (byte)CharacterTask.Treat ? cold.TreatTarget : null;
+        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, schedule, patient);
         if (pending && cold.SurfaceRoute is null) return WalkEnd.None;
 
         // Keep the offer open across worker turns until this member has a result.

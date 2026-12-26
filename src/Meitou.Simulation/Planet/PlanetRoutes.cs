@@ -96,6 +96,16 @@ internal sealed class PlanetRoutes
         internal Schedule Priority;
 
         /// <summary>
+        /// Only server NPC treatment requests compete as a group. Never hold a player or a fighter behind another medic.
+        /// </summary>
+        internal CharacterId? Patient;
+
+        /// <summary>
+        /// Other medics for the same patient may use the remaining slots after the first responders and fighters.
+        /// </summary>
+        internal bool Backup;
+
+        /// <summary>
         /// Whether the search has already had a worker turn. The player's initial serial probe does not count.
         /// </summary>
         internal bool Started { get; private set; }
@@ -182,7 +192,7 @@ internal sealed class PlanetRoutes
     /// Hauling also consults current machine state. Other charts can use mutable foliage and terrain outside the mesh.
     /// </summary>
     internal Queue<SurfacePosition>? Find(PlanetNavigation navigation, Request request, Predicate<SurfacePosition>? arrived,
-        Follower? follower, out bool pending, Schedule schedule = Schedule.Immediate)
+        Follower? follower, out bool pending, Schedule schedule = Schedule.Immediate, CharacterId? patient = null)
     {
         var (start, goal, radius) = request;
         bool reuse = _mesh is not null && arrived is null && KenshiNavigation.Covers(start) && KenshiNavigation.Covers(goal);
@@ -199,7 +209,7 @@ internal sealed class PlanetRoutes
             return null;
         }
 
-        if (reuse && schedule != Schedule.Immediate && _walks.Waiting(request, ref schedule))
+        if (reuse && schedule != Schedule.Immediate && _walks.Waiting(request, patient, ref schedule))
         {
             pending = true;
             return null;
@@ -217,7 +227,7 @@ internal sealed class PlanetRoutes
             }
 
             if (!reuse || !search.Inland || schedule == Schedule.Immediate) route = search.Find(lattice, arrived);
-            else if (Defer(request, search, lattice, schedule, out route))
+            else if (Defer(request, search, lattice, schedule, patient, out route))
             {
                 pending = true;
                 return null;
@@ -234,7 +244,8 @@ internal sealed class PlanetRoutes
     /// Keep quick player detours on the requesting tick. A longer walk continues with the same frontier and tie breaks.
     /// Crossing the inland boundary still requires the tick thread.
     /// </summary>
-    bool Defer(Request request, PlanetDetour search, PlanetDetour.Grid lattice, Schedule schedule, out Queue<SurfacePosition>? route)
+    bool Defer(Request request, PlanetDetour search, PlanetDetour.Grid lattice, Schedule schedule, CharacterId? patient,
+        out Queue<SurfacePosition>? route)
     {
         route = null;
         if (schedule == Schedule.Player)
@@ -248,7 +259,7 @@ internal sealed class PlanetRoutes
             }
         }
 
-        _walks.Enqueue(new(request, search, lattice) { Priority = schedule });
+        _walks.Enqueue(new(request, search, lattice) { Priority = schedule, Patient = patient });
         return true;
     }
 
@@ -322,6 +333,11 @@ internal sealed class PlanetRoutes
         readonly Dictionary<Request, Work> _slices = [];
 
         /// <summary>
+        /// Choose a first responder per patient for each row. Backups can take unused slots.
+        /// </summary>
+        readonly Dictionary<(CharacterId Patient, bool Started), Work> _responders = [];
+
+        /// <summary>
         /// Each queue has three lanes, independent of the number of simulation threads.
         /// </summary>
         const int Lanes = 3;
@@ -359,12 +375,13 @@ internal sealed class PlanetRoutes
         /// <summary>
         /// A worker crossing the inland limit needs one serial retry on the current terrain.
         /// </summary>
-        internal bool Waiting(Request request, ref Schedule schedule)
+        internal bool Waiting(Request request, CharacterId? patient, ref Schedule schedule)
         {
             if (!_slices.TryGetValue(request, out var running)) return false;
             if (running.Inland)
             {
                 if (running.Seen != _tick || schedule > running.Priority) running.Priority = schedule;
+                running.Patient = running.Seen != _tick || running.Patient == patient ? patient : null;
                 running.Seen = _tick;
                 return true;
             }
@@ -390,11 +407,14 @@ internal sealed class PlanetRoutes
         internal void Advance(World world, PlanetRoutes routes)
         {
             Array.Clear(_batch);
+            _responders.Clear();
             foreach (var job in _slices.Values)
             {
-                if (job.Seen == _tick && job.Inland) Select(job);
+                if (job.Seen == _tick && job.Inland) Nominate(job);
                 else if (_tick - job.Seen > 30) _slices.Remove(job.Key);
             }
+
+            foreach (var job in _responders.Values) Select(job);
 
             _tick++;
             if (!Array.Exists(_batch, static job => job is not null)) return;
@@ -410,10 +430,45 @@ internal sealed class PlanetRoutes
         }
 
         /// <summary>
+        /// Let the closest new medic try first. Preserve submission order for searches already in progress.
+        /// </summary>
+        void Nominate(Work job)
+        {
+            if (job.Patient is not { } patient)
+            {
+                Select(job);
+                return;
+            }
+
+            var key = (patient, job.Started);
+            if (_responders.TryAdd(key, job)) return;
+
+            var other = _responders[key];
+            if (job.Started ? job.Sequence < other.Sequence : Nearer(job, other))
+            {
+                _responders[key] = job;
+                job = other;
+            }
+
+            Select(job, backup: true);
+        }
+
+        /// <summary>
+        /// Use surface distance even at chart seams. Equal distances keep the older request.
+        /// </summary>
+        static bool Nearer(Work a, Work b)
+        {
+            double first = PlanetSurface.Distance(a.Key.Start, a.Key.Goal);
+            double second = PlanetSurface.Distance(b.Key.Start, b.Key.Goal);
+            return first < second || first == second && a.Sequence < b.Sequence;
+        }
+
+        /// <summary>
         /// Keep only the first few jobs of each kind without sorting the whole backlog.
         /// </summary>
-        void Select(Work job)
+        void Select(Work job, bool backup = false)
         {
+            job.Backup = backup;
             int first = Offset(job.Priority) + (job.Started ? Lanes : 0);
 
             for (int i = first; i < first + Lanes; i++)
@@ -424,7 +479,7 @@ internal sealed class PlanetRoutes
                     return;
                 }
 
-                if (other.Sequence < job.Sequence) continue;
+                if (other.Backup != job.Backup ? !other.Backup : other.Sequence < job.Sequence) continue;
 
                 _batch[i] = job;
                 job = other;
