@@ -129,6 +129,8 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
         bool locking = AiSystem.WeighsGoal(world, s, TaskType.LockAllMyDoors) || AiSystem.WeighsGoal(world, s, TaskType.LockAllMyDoorsFromOutside)
             || AiSystem.WeighsGoal(world, s, TaskType.GoHomeAndGoToBedSecure);
         var prisoner = AiSystem.WeighsGoal(world, s, TaskType.PoliceFreePrisonersWhenDone) ? PrisonerToFree(world, s, cold) : default;
+        if (world.Planet is not null) return new WardenLook(prisoner, default, default, default, null);
+
         var toLock = locking ? DoorToLock(world, s, cold, board) : default;
         string? unlock = null;
         var toOpen = AiSystem.WeighsGoal(world, s, TaskType.OpenUpShopDoors) ? DoorToOpen(world, s, cold, board, out unlock) : default;
@@ -183,6 +185,7 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
     Fixture? Served(World world, int jailer, CharacterCold jc, int s) =>
         world.Characters.Cold(s) is { IsImprisoned: true, InWhat: { } where } c && c.Medical is not { Incapacitated: true }
             && FixtureRegistry.SentenceServed(c, world.GameHours) && world.Fixtures.Find(where) is { } cage
+            && world.Characters.SameFace(jailer, s) && world.Buildings.OnWorkerFace(world, jailer, cage.Building)
             && !JailerHates(world, jailer, jc, s, c)
             ? cage
             : null;

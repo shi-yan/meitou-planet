@@ -257,10 +257,10 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
     public void SlowWorld(World world)
     {
         world.Fixtures.HoldCaged(world);
+        if (world.Planet is null) Doors(world);
+        Rounds(world);
         if (world.Planet is null)
         {
-            Doors(world);
-            Rounds(world);
             ShackleWorkers(world);
             Bashers(world);
             ForcedLocks(world);

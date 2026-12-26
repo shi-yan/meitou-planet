@@ -310,11 +310,16 @@ public sealed partial class LockSystem : IStateHashed, Player.IDutyRelease, IDut
     {
         ReadSaved(world);
         OpenArrestWays(world);
-        Gates.Step(world);
-        Assaults.Look(world);
-        Assaults.Step(world);
+        if (world.Planet is null)
+        {
+            Gates.Step(world);
+            Assaults.Look(world);
+            Assaults.Step(world);
+        }
+
         Wardens.Look(world);
         Wardens.Step(world);
+        if (world.Planet is not null) return;
 
         // A server looks at a share of the slots each tick, each still once a round.
         if (world.Settings.Server is not null) LeaveSweep(world, (int)(world.Tick % RoundEveryTicks), RoundEveryTicks);
