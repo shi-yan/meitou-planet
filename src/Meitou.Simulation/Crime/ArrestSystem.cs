@@ -720,15 +720,22 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
     internal static bool EscapeShows(CharacterCold c) => c.Escaped && (c.RecentlyWanted > 0 || c.DisguiseLevel <= 0);
 
     /// <summary>
-    /// Collects nearby slots within <paramref name="radius"/> of <paramref name="at"/> from <see cref="World.NextGrid"/> into
+    /// Collects nearby slots within <paramref name="radius"/> of <paramref name="suspect"/> from <see cref="World.NextGrid"/> into
     /// <see cref="_nearLookers"/> in ascending slot order.
     /// </summary>
-    List<int> NearbyLookers(World world, Vector3 at, float radius)
+    List<int> NearbyLookers(World world, int suspect, float radius)
     {
         var list = _nearLookers;
         list.Clear();
-        world.NextGrid().QueryWithin(at.X, at.Z, radius, ref list, static (int slot, ref List<int> dst) => dst.Add(slot));
-        list.Sort();
+        ref readonly var actor = ref world.Characters.Next[suspect];
+        static void Collect(int slot, ref List<int> dst) => dst.Add(slot);
+        if (world.Planet is not null) world.NextGrid().QuerySurface(actor.Surface, radius, ref list, Collect);
+        else
+        {
+            world.NextGrid().QueryWithin(actor.Position.X, actor.Position.Z, radius, ref list, Collect);
+            list.Sort();
+        }
+
         return list;
     }
 
@@ -760,7 +767,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
             bool seen = false;
             int best = -1, escapeGuard = -1, hunter = -1;
             float bestD2 = float.MaxValue, escapeD2 = float.MaxValue, hunterD2 = float.MaxValue;
-            var near = NearbyLookers(world, at, Settings.SpotRange);
+            var near = NearbyLookers(world, s, Settings.SpotRange);
             for (int k = 0; k < near.Count; k++)
             {
                 int w = near[k];
@@ -871,7 +878,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
         int catcher = -1;
         float catcherD2 = float.MaxValue;
         float maxRange = AggroSystem.OutdoorSight * MathF.Max(1, table.MaxVisionRangeMult);
-        var near = NearbyLookers(world, at, maxRange);
+        var near = NearbyLookers(world, s, maxRange);
         for (int k = 0; k < near.Count; k++)
         {
             int w = near[k];

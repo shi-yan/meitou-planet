@@ -133,7 +133,7 @@ internal sealed class ArrestGoals(ArrestSystem arrests) : IRoundLook<ArrestGoals
         float range = AggroSystem.RangeOf(gc, AggroSystem.OutdoorSight);
         var scan = new TargetScan { Goals = this, World = world, Self = g, Guard = gc, Range = range, Best = -1, BestD2 = float.MaxValue };
         var p = table.Next[g].Position;
-        world.Grid.Query(p.X, p.Z, range, ref scan, static (int v, ref TargetScan st) => st.Goals.Consider(ref st, v));
+        world.Grid.QueryAround(table.Next[g], p.X, p.Z, range, ref scan, static (int v, ref TargetScan st) => st.Goals.Consider(ref st, v));
         return scan.Best >= 0 ? table.IdOf(scan.Best) : CharacterId.None;
     }
 
@@ -143,6 +143,7 @@ internal sealed class ArrestGoals(ArrestSystem arrests) : IRoundLook<ArrestGoals
     void Consider(ref TargetScan st, int v)
     {
         var table = st.World.Characters;
+        if (!table.SameFace(st.Self, v)) return;
         if (v == st.Self || !table.Next[v].Alive || table.Cold(v) is not { Medical.Dead: false } tc || !Findable(tc)) return;
 
         // The tests are pure, so the cheap one that most candidates fail goes first: one no nearer than the best so far is not asked about.
@@ -375,7 +376,7 @@ internal sealed class ArrestGoals(ArrestSystem arrests) : IRoundLook<ArrestGoals
     bool StepAct(World world, int g, ActOut act)
     {
         var table = world.Characters;
-        if (!table.TryResolveNext(act.Target, out int t)) return false;
+        if (!table.TryResolveNext(act.Target, out int t) || !table.SameFace(g, t)) return false;
 
         act.Time += world.TickSeconds;
         return act.Work switch
@@ -440,7 +441,7 @@ internal sealed class ArrestGoals(ArrestSystem arrests) : IRoundLook<ArrestGoals
     bool Start(World world, in DutyAsk ask, IReadOnlyList<PlanStep> plan)
     {
         if (TargetOf(plan) is not { Character: { } target } found || FrontWork(plan) is not { } work || Worked(ask.Slot, target)) return false;
-        if (!world.Characters.TryResolveNext(target, out int t)) return false;
+        if (!world.Characters.TryResolveNext(target, out int t) || !world.Characters.SameFace(ask.Slot, t)) return false;
 
         var act = new ActOut(ask.Id, target, found.Position, work);
         bool started = work switch

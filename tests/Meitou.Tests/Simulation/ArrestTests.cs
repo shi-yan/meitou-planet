@@ -73,6 +73,35 @@ public class ArrestTests
     }
 
     /// <summary>
+    /// A guard acquires a visible player without combat or stealth. An identical position on a distant face is excluded.
+    /// </summary>
+    [Fact]
+    public void Planet_guard_senses_only_the_local_player()
+    {
+        var data = Town();
+        var walk = new OpenGroundWalkability((_, _) => 150);
+        var built = StandardSystems.Build(data, walk, new StandardSystemOptions
+        {
+            Planetary = true,
+            Parts = StandardParts.Player | StandardParts.Aggro | StandardParts.Dialogue | StandardParts.Crime
+        });
+        using var world = new SimWorld(new WorldSettings { Seed = 31 }, walk, built.Systems, null, new PlanetTerrain(_ => null));
+        var squad = new Squad { Id = 1000, TemplateId = "p", Faction = data.Relations.PlayerFaction };
+        world.Squads.Add(squad);
+        int city = data.FactionIndex("50-a");
+        var guard = Police(world, city, new(0, 40));
+        var local = Hero(world, data.Relations, city, squad, Vector2.Zero, "local", 0, new Combatant());
+        var remote = Hero(world, data.Relations, city, squad, Vector2.Zero, "away", 0, new Combatant());
+        PlanetGameplayTests.Place(world, remote, new(PlanetFace.PositiveX, Centre.X, Centre.Z, Centre.Y));
+        world.RunTicks(35);
+
+        var senses = world.SystemOf<AggroSystem>()!.SensesOf(guard.Slot);
+        Assert.NotNull(senses);
+        Assert.True(senses.TryGet(local, out var seen) && seen.Now);
+        Assert.False(senses.TryGet(remote, out _));
+    }
+
+    /// <summary>
     /// The standard planetary session runs police and prison upkeep. A home cage cannot claim a prisoner on another face.
     /// </summary>
     [Fact]

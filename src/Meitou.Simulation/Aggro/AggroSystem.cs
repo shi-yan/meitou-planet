@@ -929,8 +929,9 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             if (_slots[i].Heard is { Count: > 0 } heard) _slots[i].Heard = PruneHeard(heard, world);
             if (table.Cold(i) is not { Medical: not null } cold) continue;
 
-            // PlanetAggro finds new opponents. Maintain forced combat contacts and spot meters on the ordinary look cadence.
-            if (table.Planetary && !_census.AnySneakers && _slots[i].Senses is null && _slots[i].Spots is null) continue;
+            // PlanetAggro finds opponents. Dialogue also needs NPC sightings of players who are not sneaking.
+            if (table.Planetary && !_census.AnySneakers && _slots[i].Senses is null && _slots[i].Spots is null
+                && (cold.IsPlayer || Memory is null)) continue;
             LookOnTurn(world, i, cold, every, effects);
         }
     }
@@ -1214,6 +1215,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         if (b.Provoked.Count > 0) Reprovoke(b, s.World);
         if (table.Planetary)
         {
+            if (!s.Player && s.Memory is not null) GatherPlayers(ref s);
             if (s.Meters) GatherSneakers(ref s);
             return;
         }
@@ -1232,6 +1234,26 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
 
         s.FarPass = true;
         s.World.Grid.QueryWithinWhile(s.Eye.X, s.Eye.Z, MathF.Max(s.Range, NoiseFar), ref s, Visit);
+    }
+
+    /// <summary>
+    /// Feed local player sightings to the ordinary NPC dialogue and crime pass. Sneaking uses the planetary spot meters below.
+    /// </summary>
+    static void GatherPlayers(ref Scan scan)
+    {
+        var table = scan.Table;
+        ref readonly var eye = ref table.Previous[scan.Self];
+        foreach (int slot in scan.Aggro._census.PlayerSlots)
+        {
+            ref readonly var other = ref table.Previous[slot];
+            if (!other.Alive || other.Dormant || other.Surface.Face != eye.Surface.Face) continue;
+            if (table.Cold(slot) is not { } target || (target.Orders & CharacterOrders.Sneak) != 0) continue;
+
+            float d2 = Vector3.DistanceSquared(eye.Position, other.Position);
+            scan.FarPass = d2 > GatherNear * GatherNear;
+            if (scan.FarPass && !scan.Far) continue;
+            if (!Visit(slot, ref scan)) break;
+        }
     }
 
     /// <summary>
