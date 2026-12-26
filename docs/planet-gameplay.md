@@ -17,6 +17,13 @@ can work on different continents. New terrain has no seeded towns or native popu
 trade, police arrests, NPC abductions and stealth knockouts, including on Kenshi. Player loot and kidnapping
 orders, crime reports and bounties have [separate coverage](planet.md#jobs-combat-and-saves).
 
+**Observed** in [PopulationSystem](../src/Meitou.Simulation/Population/PopulationSystem.cs),
+[PopulationCampaigns](../src/Meitou.Simulation/Population/PopulationCampaigns.cs) and
+[AiSystem.TownAt](../src/Meitou.Simulation/Ai/AiSystem.Packages.cs). Faction campaigns run on the globe.
+Scheduled raids and event requests check player presence on the Kenshi face regardless of the character’s
+face. This excludes off-face outposts from that check and can count a distant player as home on Kenshi.
+Campaign range and unloaded marches use local X/Z coordinates.
+
 ## Town gameplay
 
 **Observed** in [DialogueOrders](../src/Meitou.Simulation/Dialogue/DialogueOrders.cs) and
@@ -30,6 +37,7 @@ at matching coordinates on different faces must not be able to interact.
 | Trading | Buy and sell at the counter. Verify both inventories, balances and shop stock after save and reload. |
 | Crime and stealth | Compare a hidden and a witnessed theft. Check stealth knockout, alarm, hostility and bounty. Exclude witnesses on distant faces. |
 | Police and imprisonment | Have a guard pursue, arrest and carry a suspect to a free cell. Reload during custody, then verify release and return to duty. |
+| Base raids | Trigger a faction reprisal against an occupied Kenshi outpost. Check arrival, demands where applicable, assault and withdrawal. Repeat with the only player on another face at matching coordinates and verify the empty base stays inactive. |
 
 Repeat with [travelling squads](planet.md#travelling-squads) unloading and returning. Keep
 the same actors and their state through combat, separation, capture and death.
