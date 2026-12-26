@@ -111,7 +111,7 @@ public sealed partial class FirstAidSystem
         world.ParallelFor((table.HighWater + NeedSlotsPerJob - 1) / NeedSlotsPerJob, World.ParallelFromJobs, NeedsJob);
         _sweepWorld = null;
         ListNeedy(table.HighWater);
-        _indexed = spatial && _sweepNeedy.Count >= 64;
+        _indexed = !table.Planetary && spatial && _sweepNeedy.Count >= 64;
         if (_indexed) _patients.BuildCurrent(table, _sweepNeedy);
 
         _sweepCageFactions.Clear();
@@ -371,12 +371,11 @@ public sealed partial class FirstAidSystem
     float Nearness(World world, int medic, CharacterCold medicCold, int patient)
     {
         var next = world.Characters.Next;
-        var d = next[medic].Position - next[patient].Position;
-        float d2 = d.LengthSquared();
+        float d2 = world.Characters.DistanceSquared(next[medic], next[patient]);
         if ((medicCold.Orders & CharacterOrders.Hold) != 0 && d2 > HoldLeash2)
         {
             var hold = Orders.HoldPointOf(medicCold, next[medic].Position);
-            if (Vector3.DistanceSquared(hold, next[patient].Position) > HoldLeash2) return 0;
+            if (Vector3.DistanceSquared(hold, world.Characters.RelativePosition(next[medic], next[patient])) > HoldLeash2) return 0;
         }
 
         float floor = world.Sight.PlaceOf(medic) is >= 0 and var place && place == world.Sight.PlaceOf(patient) ? SameBuildingNearness : 0;
@@ -459,7 +458,7 @@ public sealed partial class FirstAidSystem
         // the range gate first in both passes: it is the cheapest test and drops nearly every character of the big save before the path, ally and
         // enemy tests
         var origin = next[i].Position;
-        var look = new MedicLook(world, i, cold, organic, robotic, robotics, origin, range2, Candidates(world, i, origin, range));
+        var look = new MedicLook(world, i, cold, organic, robotic, robotics, range2, Candidates(world, i, origin, range));
         int best = -1;
         float bestScore = 0;
 
@@ -506,7 +505,7 @@ public sealed partial class FirstAidSystem
     /// <summary>
     /// One finder run's medic and what its passes share: its kits, its sight range (squared) and the characters to test.
     /// </summary>
-    readonly record struct MedicLook(World World, int Slot, CharacterCold Cold, bool Organic, bool Robotic, bool Robotics, Vector3 Origin,
+    readonly record struct MedicLook(World World, int Slot, CharacterCold Cold, bool Organic, bool Robotic, bool Robotics,
         float Range2, List<int> Candidates);
 
     /// <summary>
@@ -551,7 +550,8 @@ public sealed partial class FirstAidSystem
         }
 
         // The grid is last tick's snapshot: a medic that spawned or jumped since (a teleport into a cage) is searched by the full scan.
-        bool useGrid = previous[i].Alive && (previous[i].Position - origin).LengthSquared() <= PatientGridJump * PatientGridJump;
+        bool useGrid = previous[i].Alive && (!table.Planetary || previous[i].Surface.Face == table.Next[i].Surface.Face)
+            && (previous[i].Position - origin).LengthSquared() <= PatientGridJump * PatientGridJump;
         if (!useGrid)
         {
             for (int s = 0; s < table.HighWater; s++) candidates.Add(s);
@@ -559,7 +559,8 @@ public sealed partial class FirstAidSystem
         }
 
         var collector = new CandidateCollector(candidates);
-        world.Grid.Query(previous[i].Position.X, previous[i].Position.Z, range + PatientGridMargin, ref collector, CandidateCollector.Add);
+        world.Grid.QueryAround(previous[i], previous[i].Position.X, previous[i].Position.Z, range + PatientGridMargin,
+            ref collector, CandidateCollector.Add);
 
         // What the snapshot cannot place: a character spawned, removed or moved farther than the margin allows since it was taken (spawns,
         // teleports into a cage or an interior) is added by its slot; every other one moved less than PatientGridJump, inside the margin.
@@ -607,6 +608,7 @@ public sealed partial class FirstAidSystem
     /// </summary>
     static bool Unplaced(CharacterTable table, int s) =>
         table.Previous[s].Alive != table.Next[s].Alive
+        || table.Planetary && table.Previous[s].Surface.Face != table.Next[s].Surface.Face
         || (table.Previous[s].Position - table.Next[s].Position).LengthSquared() > PatientGridJump * PatientGridJump;
 
     /// <summary>
@@ -623,8 +625,7 @@ public sealed partial class FirstAidSystem
     static float Dist2(in MedicLook look, int s)
     {
         var table = look.World.Characters;
-        var d = table.Next[s].Position - table.Next[look.Slot].Position;
-        return d.X * d.X + d.Y * d.Y + d.Z * d.Z;
+        return table.DistanceSquared(table.Next[s], table.Next[look.Slot]);
     }
 
     /// <summary>
@@ -668,17 +669,16 @@ public sealed partial class FirstAidSystem
         bool robotic = look.Robotic;
         bool robotics = look.Robotics;
         float range2 = look.Range2;
-        var origin = look.Origin;
         var candidates = look.Candidates;
 
         foreach (int s in candidates)
         {
-            if (!next[s].Alive || (next[s].Position - origin).LengthSquared() > range2 || table.Cold(s) is not { } other || Skip(look, s, other))
+            if (!next[s].Alive || Dist2(look, s) > range2 || table.Cold(s) is not { } other || Skip(look, s, other))
                 continue;
 
             if (KitNeed(cold, s, other, organic, robotic) <= 0) continue;   // Need's 0: before the relation tests
             if (!Allied(world, i, s) || EnemyOf(world, i, s) || other.Race!.IsRobot && !robotics || other.InCombat || Eaten(other)
-                    || CarriedByEnemy(look, other) || Dist2(look, s) > range2)
+                    || CarriedByEnemy(look, other))
                 continue;
 
             if (!cold.IsPlayer && other.Medical!.Maimed) continue;
@@ -746,16 +746,15 @@ public sealed partial class FirstAidSystem
         bool robotic = look.Robotic;
         bool robotics = look.Robotics;
         float range2 = look.Range2;
-        var origin = look.Origin;
         var candidates = look.Candidates;
 
         foreach (int s in candidates)
         {
-            if (!next[s].Alive || (next[s].Position - origin).LengthSquared() > range2 || table.Cold(s) is not { } other || Skip(look, s, other))
+            if (!next[s].Alive || Dist2(look, s) > range2 || table.Cold(s) is not { } other || Skip(look, s, other))
                 continue;
 
             if (KitNeed(cold, s, other, organic, robotic) <= 0) continue;   // Need's 0: before the relation tests
-            if (other.Race!.IsRobot && !robotics || other.Animal is not null || Eaten(other) || other.InCombat || Dist2(look, s) > range2)
+            if (other.Race!.IsRobot && !robotics || other.Animal is not null || Eaten(other) || other.InCombat)
                 continue;
 
             bool enemy = EnemyOf(world, i, s);
@@ -1004,8 +1003,7 @@ public sealed partial class FirstAidSystem
             if (!other.CarriedBy.IsNone && table.TryResolveNext(other.CarriedBy, out int c) && table.Cold(c) is { } carrier && EnemyOf(world, i, c))
                 continue;
 
-            var d = next[s].Position - next[i].Position;
-            if (d.LengthSquared() > range * range) continue;
+            if (table.DistanceSquared(next[s], next[i]) > range * range) continue;
             float score = SplintWeight * Nearness(world, i, cold, s);
             if (score > StickyMinScore && taken.IsMine(table.IdOf(i), GoalTarget.Of(table.IdOf(s)))) return (s, score);   // the running pair at once
             if (OthersOn(table, taken, i, s) > 0) score *= TakenWeight;

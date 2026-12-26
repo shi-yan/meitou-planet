@@ -2581,7 +2581,6 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void FrozenByObstacles(World world, Ragdoll r, ref CharacterHot hot)
     {
-        if (r.Face != PlanetFace.PositiveY) return;
         if (r is not { Frozen: true, Unloaded: false } || (r.Mask & RagdollPart.Whole) == 0 || _obstacles is null) return;
 
         if (r.Carrier != 0)
@@ -2591,7 +2590,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             return;
         }
 
-        if (_obstacles.Count > 0 && _obstacles.Touches(r.Definition.RootAt(r.Pose), movingOnly: true)) Wake(world, r, Vector3.Zero);
+        if (_obstacles.Count > 0 && _obstacles.Touches(r.Face, r.Definition.RootAt(r.Pose), movingOnly: true)) Wake(world, r, Vector3.Zero);
     }
 
     /// <summary>
@@ -2609,12 +2608,15 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             return;
         }
 
+        obstacles.FollowFace(r.Carrier, ref hot);
+        r.Face = hot.Surface.Face;
         var frame = new RigidTransform(pose.Position, pose.Orientation);
         for (int b = 0; b < r.Bodies.Length; b++)
         {
             r.Pose[b] = r.Local[b].Then(frame);
             if (r.Bodies[b] is not { } handle) continue;
 
+            _physics.Tag(handle).Face = r.Face;
             var body = _physics.Simulation.Bodies.GetBodyReference(handle);
             body.Pose = new BepuPhysics.RigidPose(r.Pose[b].Position, r.Pose[b].Rotation);
         }

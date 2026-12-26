@@ -1935,7 +1935,9 @@ type 1000 (VARIABLE) refuse a mod as taken by `BFrizz_Extra_Extensions` ([dialog
     `CharacterCold.Strike` (`RagdollStrike`, with `Obstacle`) throws a struck body from a moving box, and `CombatSystem.ModBlow` runs the
     crime, relation and alarm rules of a blow a mod dealt in a character's name (a run-down), as a punch's.
   - `RagdollSystem.Obstacles` (`MovingObstacles`): `Set(carrier, parts, ...)` adds a carrier's kinematic boxes to the ragdoll scene, which
-    push and carry bodies; with `shifting: true` they are its second body, a part that shifts on it (a ramp). `SetUnrest` says how calm it is:
+    push and carry bodies. **Observed** in `MovingObstacles`. Pass `face` before `shifting` for a planetary carrier.
+    Omitting it selects +Y. Changing face resets the sweep and moves sleeping riders to the new chart.
+    With `shifting: true` they are its second body, a part that shifts on it (a ramp). `SetUnrest` says how calm it is:
     calm, the bodies lying on it freeze onto it and ride it; a jolt, a tilt or the shifting part moving under them wakes them. A struck
     ragdoll passes through its striker a moment. `StaticTiles` streams terrain and building collision into a mod's own Bepu scene.
 - <a id="order-takers"></a>**Order takers:** a system implementing `IOrderTaker` gets each tick's due commands before any system's `Inputs`,

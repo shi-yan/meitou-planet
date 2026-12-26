@@ -3,6 +3,7 @@ using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Movement;
+using Meitou.Simulation.Player;
 
 namespace Meitou.Simulation.Planet;
 
@@ -23,7 +24,7 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
             ref readonly var actor = ref table.Previous[i];
             if (!actor.Alive || actor.Dormant || !table.Next[i].Alive || actor.Generation != table.Next[i].Generation) continue;
             if (table.Next[i].Task != (byte)CharacterTask.Idle || table.Cold(i) is not { IsPlayer: false, Fighter: not null } cold) continue;
-            if (!CharacterFacts.Conscious(cold) || cold.IsImprisoned || !cold.CarriedBy.IsNone || !AggroSystem.WantsToAttack(cold)) continue;
+            if (cold.Fleeing || !CharacterFacts.Conscious(cold) || cold.IsImprisoned || !cold.CarriedBy.IsNone || !AggroSystem.WantsToAttack(cold)) continue;
 
             double reach = AggroSystem.RangeOf(cold, AggroSystem.OutdoorSight);
             if (reach <= 0) continue;
@@ -48,6 +49,9 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
         var target = table.Cold(slot)!;
         if (target.Medical is null || !CharacterFacts.Conscious(target) || target.IsImprisoned || !target.CarriedBy.IsNone) return;
         if (!CharacterFacts.RegardsEnemy(scan.world, scan.combat.Memory, scan.combat.Relations, scan.i, scan.cold, slot, target)) return;
+
+        if ((target.Orders & CharacterOrders.Sneak) != 0 && scan.world.SystemOf<AggroSystem>() is { } senses
+            && !senses.Spotted(scan.i, table.IdOf(slot))) return;
 
         var origin = table.Previous[scan.i].Surface;
         double distance = PlanetSurface.Distance(origin, other.Surface);

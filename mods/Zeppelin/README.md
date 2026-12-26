@@ -68,7 +68,9 @@ without a GPU restored one stack. The wreck retained the full envelope.
 
 **Observed** in Hull and Flight. Bolts can strike the basket or balloon, including friendly fire. The mod
 uses Harmony on ProjectileFlight.Step and CombatSystem.AimPoint. Ranged combatants targeting a crew
-member from below aim at the basket. An empty scout does not attract attacks on its own.
+member from below aim at the basket. On the planet the hull centre is projected into the bolt's
+launch frame, then the segment is rotated into the scout's local axes even across a face boundary.
+An empty scout does not attract attacks on its own.
 
 - 300 HP when intact. Damage slows travel. At 150 HP or less, altitude falls even when stopped.
 - At 90 HP or less, steer toward clear ground and use `zeppelin land` within ten simulation seconds.

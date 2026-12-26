@@ -1,6 +1,7 @@
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
+using Meitou.Data.World;
 
 namespace Meitou.Simulation.Ragdolls;
 
@@ -98,11 +99,17 @@ public sealed class MovingObstacles
     /// ramp's plate): a body frozen onto the obstacle wakes when that part shifts under it (<see cref="Unrest.Shifting"/>).
     /// </summary>
     public void Set(Carriers.CarrierId owner, Part[] parts, Vector3 origin, Quaternion rotation, Vector3 linear, Vector3 angular,
-        bool shifting = false)
+        bool shifting = false) => Set(owner, parts, origin, rotation, linear, angular, PlanetFace.PositiveY, shifting);
+
+    /// <summary>
+    /// Register boxes in the carrier's current chart. A change of chart starts a fresh sweep at the supplied pose.
+    /// </summary>
+    public void Set(Carriers.CarrierId owner, Part[] parts, Vector3 origin, Quaternion rotation, Vector3 linear, Vector3 angular,
+        PlanetFace face, bool shifting = false)
     {
         if (!_handles.TryGetValue(owner, out int handle)) handle = _handles[owner] = ++_lastHandle;
 
-        Set(shifting ? -handle : handle, parts, origin, rotation, linear, angular);
+        Set(shifting ? -handle : handle, parts, origin, rotation, linear, angular, face);
     }
 
     /// <summary>
@@ -134,7 +141,7 @@ public sealed class MovingObstacles
     /// <summary>
     /// <see cref="Set(Carriers.CarrierId, Part[], Vector3, Quaternion, Vector3, Vector3, bool)"/> by the scene's number.
     /// </summary>
-    void Set(int owner, Part[] parts, Vector3 origin, Quaternion rotation, Vector3 linear, Vector3 angular)
+    void Set(int owner, Part[] parts, Vector3 origin, Quaternion rotation, Vector3 linear, Vector3 angular, PlanetFace face)
     {
         if (_bodies.TryGetValue(owner, out var had) && !Same(had.Parts, parts))
         {
@@ -143,6 +150,13 @@ public sealed class MovingObstacles
         }
 
         had ??= _bodies[owner] = new Placed(Add(parts, origin, rotation, Math.Abs(owner)), parts);
+        ref var tag = ref _physics.Tag(had.Body);
+        if (tag.Face != face)
+        {
+            tag.Face = face;
+            had.Driven = false;
+        }
+
         had.Pose = new RigidPose(origin, rotation);
         had.Velocity = new BodyVelocity(linear, angular);
         var body = _physics.Simulation.Bodies[had.Body];
@@ -184,6 +198,24 @@ public sealed class MovingObstacles
         _bodies.TryGetValue(owner, out var placed) ? _physics.Simulation.Bodies[placed.Body].Pose : null;
 
     /// <summary>
+    /// A body resting on a moving deck keeps its local pose when the deck crosses a face boundary.
+    /// </summary>
+    internal float FollowFace(int owner, ref CharacterHot hot)
+    {
+        if (!_bodies.TryGetValue(owner, out var placed)) return 0;
+
+        var face = _physics.Tag(placed.Body).Face;
+        if (hot.Surface.Face == face) return 0;
+
+        var at = placed.Pose.Position;
+        var point = new SurfacePosition(face, at.X, at.Z, at.Y);
+        float turn = (float)PlanetSurface.ChartTurn(hot.Surface.Face, point);
+        hot.Surface = point;
+        hot.Yaw += turn;
+        return turn;
+    }
+
+    /// <summary>
     /// How obstacle <paramref name="owner"/> moves what lies on it now, or null when it is not in the scene.
     /// </summary>
     internal Unrest? UnrestOf(int owner) => _bodies.TryGetValue(owner, out var placed) ? placed.Unrest : null;
@@ -220,11 +252,13 @@ public sealed class MovingObstacles
     /// it (and no more than <paramref name="reach"/> over it): the deck a falling root lands on, a tilted obstacle's plane taken along the line. False
     /// when it crosses none; <paramref name="owner"/> is then 0. Geometry only: the obstacles' bodies are not stepped.
     /// </summary>
-    internal bool DeckUnder(Vector3 at, float reach, out int owner, out float height)
+    internal bool DeckUnder(Vector3 at, float reach, out int owner, out float height, PlanetFace face = PlanetFace.PositiveY)
     {
         (owner, height) = (0, float.NegativeInfinity);
         foreach (var (number, placed) in _bodies)
         {
+            if (_physics.Tag(placed.Body).Face != face) continue;
+
             var turn = Quaternion.Conjugate(placed.Pose.Orientation);
             var local = Vector3.Transform(at - placed.Pose.Position, turn);
             var up = Vector3.Transform(Vector3.UnitY, turn);
@@ -272,10 +306,16 @@ public sealed class MovingObstacles
     /// Whether <paramref name="at"/> (a ragdoll's root) lies on or against an obstacle, moving or not: within <see cref="Margin"/> of one of its parts,
     /// or up to <see cref="LyingReach"/> over its top; with <paramref name="movingOnly"/>, only an obstacle that moves or shifts.
     /// </summary>
-    public bool Touches(Vector3 at, bool movingOnly = false)
+    public bool Touches(Vector3 at, bool movingOnly = false) => Touches(PlanetFace.PositiveY, at, movingOnly);
+
+    /// <summary>
+    /// Test boxes in one chart, including the shifting parts.
+    /// </summary>
+    public bool Touches(PlanetFace face, Vector3 at, bool movingOnly = false)
     {
         foreach (var placed in _bodies.Values)
         {
+            if (_physics.Tag(placed.Body).Face != face) continue;
             if (movingOnly && !placed.Unrest.Moving && !placed.Unrest.Shifting) continue;
 
             var local = Vector3.Transform(at - placed.Pose.Position, Quaternion.Conjugate(placed.Pose.Orientation));

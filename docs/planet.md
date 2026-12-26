@@ -139,8 +139,16 @@ paused to inspect another settlement.
 
 **Observed** in [CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs) and the local client.
 Player loot, pickup, Kidnap, put-down and rescue orders run without the NPC loot and abduction
-finders or the crime system. Carry offers rank by arc distance and height. The interactive view includes
-downed bodies and crew within 128 chart units beyond the edge. The simulation uses the original address.
+finders. Carry offers rank by arc distance and height. Within 128 chart units beyond the edge,
+the interactive view includes downed bodies, crew and standing patients needing aid or a splint.
+The simulation uses the original address.
+
+**Observed** with a standing patient at +Y (147380, 65430). A medic ordered from +X crossed the
+edge and bandaged the injured leg. Bleeding stopped and the patient no longer needed aid.
+
+**Observed** in populated Blister Hill on +Y. Closing and locking a door blocked navigation and
+opening it after unlocking restored passage. Civilians noticed a sneaking player. A witnessed
+kidnapping registered a 5,000 bounty.
 
 **Observed** with a staged unconscious NPC near +Y (147380, 65430). Starting on +X, a swimmer
 crossed to +Y to loot a first-aid kit. Repeating the approach with Kidnap attached the same NPC.
@@ -196,7 +204,8 @@ Unstuck checks towns and building ownership on the actor's chart and moves a pas
 A chart change before physics discards the old pose or proxy. During physics a free root crossing
 an edge moves the rig into the new frame, rotating body offsets, orientations and velocities together.
 Collision tiles are local to each chart. Bodies contact only bodies and statics on their chart.
-Original level geometry and moving obstacles belong to +Y. Terrain samples extend across tile edges.
+Original level geometry belongs to +Y. [Moving obstacles](modding.md#carriers) use the carrier's
+declared face. Terrain samples extend across tile edges.
 
 **Verified** by [PlanetRagdollTests](../tests/Meitou.Tests/Simulation/PlanetRagdollTests.cs) with installed rigs,
 both articulated and server root proxies. A +Z throw on +X continues along −X on +Z while a second

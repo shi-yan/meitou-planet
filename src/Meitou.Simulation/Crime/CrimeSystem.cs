@@ -725,20 +725,28 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         float maxRange = Settings.Sight * MathF.Max(1, table.MaxVisionRangeMult);
         var near = _nearWitnesses;
         near.Clear();
-        world.NextGrid().QueryWithin(at.X, at.Z, maxRange, ref near, static (int slot, ref List<int> dst) => dst.Add(slot));
-        near.Sort();
+        if (table.Planetary) world.NextGrid().QuerySurface(next[culprit].Surface, maxRange, ref near, Collect);
+        else
+        {
+            world.NextGrid().QueryWithin(at.X, at.Z, maxRange, ref near, Collect);
+            near.Sort();
+        }
+
+        static void Collect(int slot, ref List<int> dst) => dst.Add(slot);
+
         for (int k = 0; k < near.Count; k++)
         {
             int w = near[k];
             if (w == culprit || !next[w].Alive || MayWitness(table, w, c) is not { } wc) continue;
             int wf = wc.Faction;
             float range = AggroSystem.RangeOf(wc, Settings.Sight);
+            var suspect = table.RelativePosition(next[w], next[culprit]);
             if (sneaking)
             {
-                float v = SightRay.Sees(world, w, culprit, next[w].Position, at, range, stealth);
+                float v = SightRay.Sees(world, w, culprit, next[w].Position, suspect, range, stealth);
                 if (v <= 0 || !Spotted(world, w, culpritId)) continue;
             }
-            else if (SightRay.Sees(world, w, culprit, next[w].Position, at, range) <= 0) continue;
+            else if (SightRay.Sees(world, w, culprit, next[w].Position, suspect, range) <= 0) continue;
             if (body is not null && !Friendly(wf, c.Faction)) MindCarried(world, culprit, c, w, wc, body, bodySlot);
             if (premises && !Bodies.CharacterFacts.RegardsEnemy(world, memory, Relations, w, wc, culprit, c, disguise: true)
                 && Trespasses(world, w, culprit))
@@ -1285,7 +1293,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
                 continue;
             }
 
-            if (Vector3.DistanceSquared(next[c].Position, next[i].Position) > range * range || SuspectView(world, i, c, cc, range) <= 0) continue;
+            if (table.DistanceSquared(next[c], next[i]) > range * range || SuspectView(world, i, c, cc, range) <= 0) continue;
 
             AttackTarget(world, i, c);
         }
@@ -1334,7 +1342,8 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         bool sneaking = (c.Orders & CharacterOrders.Sneak) != 0;
         if (sneaking && !Spotted(world, looker, world.Characters.IdOf(suspect))) return 0;
 
-        return SightRay.Sees(world, looker, suspect, next[looker].Position, next[suspect].Position, range, sneaking ? Orders.Stealth(c) : -1);
+        return SightRay.Sees(world, looker, suspect, next[looker].Position, world.Characters.RelativePosition(next[looker], next[suspect]),
+            range, sneaking ? Orders.Stealth(c) : -1);
     }
 
     /// <summary>
@@ -1536,7 +1545,12 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         if (world.Characters.Cold(slot) is not { } cold) return CampaignTown.None;
 
         var towns = TownData(world);
-        return towns is null ? cold.StatusTown : AiSystem.StatusTownAt(towns, world, at, cold.StatusTown);
+        if (towns is null) return cold.StatusTown;
+
+        var face = world.Characters.Next[slot].Surface.Face;
+        return world.Planet is not null && face != Data.World.PlanetFace.PositiveY
+            ? AiSystem.TownAt(towns, world, at, face)
+            : AiSystem.StatusTownAt(towns, world, at, cold.StatusTown);
     }
 
     /// <summary>

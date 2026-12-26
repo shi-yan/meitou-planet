@@ -2997,12 +2997,24 @@ public sealed class CharacterTable
     /// <summary>
     /// Previous target in the observer's tangent plane, with arc length as horizontal distance and the target's actual altitude.
     /// </summary>
-    internal Vector3 SeenFrom(int observer, int target)
-    {
-        ref readonly var other = ref Previous[target];
-        if (!Planetary) return other.Position;
+    internal Vector3 SeenFrom(int observer, int target) => RelativePosition(Previous[observer], Previous[target]);
 
-        return Planet.SurfaceRay.Project(Previous[observer].Surface, other.Surface);
+    /// <summary>
+    /// Position in the observer's tangent plane using the supplied tick buffers.
+    /// </summary>
+    internal Vector3 RelativePosition(in CharacterHot observer, in CharacterHot other) =>
+        Planetary ? Planet.SurfaceRay.Project(observer.Surface, other.Surface) : other.Position;
+
+    /// <summary>
+    /// Three-dimensional separation with horizontal distance measured along the surface.
+    /// </summary>
+    internal float DistanceSquared(in CharacterHot a, in CharacterHot b)
+    {
+        if (!Planetary) return Vector3.DistanceSquared(a.Position, b.Position);
+
+        float gap = Gap(a, b);
+        float height = a.Position.Y - b.Position.Y;
+        return gap * gap + height * height;
     }
 
     /// <summary>

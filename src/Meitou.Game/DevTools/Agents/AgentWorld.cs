@@ -1425,6 +1425,10 @@ sealed class AgentWorld(GameHost host)
             foreach (var f in reg.All)
             {
                 if (f.Kind != FixtureKind.Door) continue;
+                var world = host.LocalSession.World;
+                if (world.Planet is not null && (world.Buildings.Find(f.Building)?.Face ?? Meitou.Data.World.PlanetFace.PositiveY)
+                    != host.Session.CurrentSnapshot.ViewFace) continue;
+
                 float dist = Vector2.DistanceSquared(new(f.Position.X, f.Position.Z), new(nx, nz));
                 if (dist < best)
                 {

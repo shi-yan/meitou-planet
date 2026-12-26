@@ -1238,6 +1238,7 @@ sealed class GameSaves(GameHost host)
                 ? StandardParts.Population | StandardParts.Player | StandardParts.Body | StandardParts.Animation
                     | StandardParts.Combat | StandardParts.Retaliation | StandardParts.Movement | StandardParts.Ai | StandardParts.Production
                     | StandardParts.Construction | StandardParts.Carry | StandardParts.Feed
+                    | StandardParts.FirstAid | StandardParts.Aggro | StandardParts.Flee | StandardParts.Crime
                 : (host.Sandbox.IsSandbox || host.Duel.IsDuel || host.Battle.IsBattle ? StandardParts.All & ~StandardParts.Aggro : StandardParts.All)
                 & ~(host.Battle.IsBattle && host.GameOptions.BattleNoFear ? StandardParts.Flee : StandardParts.None),
             // NPCs that see a player character say a line as a speech bubble (docs/game/dialogue.md "Ambient conversations"); the sandbox, the duel

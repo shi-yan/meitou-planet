@@ -359,10 +359,10 @@ sealed class RootProxies
         ref var hot = ref world.Characters.Next[slot];
         var cold = world.Characters.Cold(slot)!;
         var face = hot.Surface.Face;
-        if (face != PlanetFace.PositiveY) obstacles = null;
         if (proxy.Frozen)
         {
             WhileFrozen(world, proxy, ref hot, obstacles);
+            face = hot.Surface.Face;
             if (!RagdollCharts.Outside(world, proxy.Root)) return;
 
             if (proxy.Carrier != 0) proxy.Velocity = obstacles!.VelocityAt(proxy.Carrier, proxy.Root);
@@ -378,7 +378,7 @@ sealed class RootProxies
         for (int k = 0; k < parts && !proxy.Frozen; k++)
         {
             bool indoors = RagdollSystem.IsIndoors(world, face, proxy.Root);
-            Integrate(proxy, charts.For(face), step / parts, swims, obstacles, indoors);
+            Integrate(proxy, charts.For(face), step / parts, swims, obstacles, indoors, face);
         }
 
         if (RagdollCharts.Cross(world, ref hot, proxy.Root, out float turn))
@@ -417,13 +417,13 @@ sealed class RootProxies
     /// (<c>FUN_1407d4470</c>); at once is an engine choice: outdoors the terrain is the floor of a point however far under it the point is, and
     /// one put on it and left to move would be back in the room and fall again.
     /// </summary>
-    static void Integrate(Proxy proxy, IRagdollEnvironment env, float dt, bool swims, MovingObstacles? obstacles, bool indoors)
+    static void Integrate(Proxy proxy, IRagdollEnvironment env, float dt, bool swims, MovingObstacles? obstacles, bool indoors, PlanetFace face)
     {
         var from = proxy.Root;
         var velocity = Accelerate(proxy, dt, swims);
         var to = Walls(proxy, env, from, from + velocity * dt, ref velocity, indoors);
 
-        var floor = FloorUnder(env, obstacles, from.Y, to, indoors, out bool ready);
+        var floor = FloorUnder(env, obstacles, from.Y, to, indoors, face, out bool ready);
         if (!ready) return;
 
         bool inside = indoors || env.IsInsideCutInterior(from), leaves = proxy.Indoors && !inside, buried = false;
@@ -431,7 +431,7 @@ sealed class RootProxies
         if (floor.Height - (from.Y - proxy.Rest) > MaxClimb)
         {
             (to, velocity) = Blocked(from, to, velocity);
-            floor = FloorUnder(env, obstacles, from.Y, to, indoors, out _);
+            floor = FloorUnder(env, obstacles, from.Y, to, indoors, face, out _);
             buried = leaves && floor.Deck == 0 && floor.Height - (from.Y - proxy.Rest) > MaxClimb;
         }
 
@@ -538,7 +538,7 @@ sealed class RootProxies
     /// (<see cref="MovingObstacles.DeckUnder"/>), the root having come from the height <paramref name="fromY"/>; a height of negative infinity when
     /// there is none, which leaves the root falling. <paramref name="ready"/> false while a building's collision under it is still being read.
     /// </summary>
-    static Floor FloorUnder(IRagdollEnvironment env, MovingObstacles? obstacles, float fromY, Vector3 at, bool indoors, out bool ready)
+    static Floor FloorUnder(IRagdollEnvironment env, MovingObstacles? obstacles, float fromY, Vector3 at, bool indoors, PlanetFace face, out bool ready)
     {
         float rise = MathF.Max(FloorRise, fromY - at.Y);
         var top = at + new Vector3(0, rise, 0);
@@ -554,7 +554,7 @@ sealed class RootProxies
         }
 
         var floor = new Floor(height, 0, Vector3.Zero);
-        if (obstacles is not null && obstacles.DeckUnder(at, DeckReach, out int owner, out float deck) && deck > floor.Height)
+        if (obstacles is not null && obstacles.DeckUnder(at, DeckReach, out int owner, out float deck, face) && deck > floor.Height)
             floor = new Floor(deck, owner, obstacles.VelocityAt(owner, new Vector3(at.X, deck, at.Z)));
 
         return floor;
@@ -619,7 +619,7 @@ sealed class RootProxies
             if (RagdollSystem.ZoneLoaded(world, hot.Surface)) Wake(proxy, resetAge: true);
         }
         else if (proxy.Carrier != 0 && obstacles is not null) Ride(proxy, ref hot, obstacles);
-        else if (obstacles is { Count: > 0 } && obstacles.Touches(proxy.Root, movingOnly: true)) Wake(proxy, resetAge: false);
+        else if (obstacles is { Count: > 0 } && obstacles.Touches(hot.Surface.Face, proxy.Root, movingOnly: true)) Wake(proxy, resetAge: false);
     }
 
     /// <summary>
@@ -636,6 +636,7 @@ sealed class RootProxies
             return;
         }
 
+        proxy.Heading += obstacles.FollowFace(proxy.Carrier, ref hot);
         proxy.Root = pose.Position + Vector3.Transform(proxy.Local, pose.Orientation);
         hot.Position = proxy.Root;
         hot.Velocity = Vector3.Zero;

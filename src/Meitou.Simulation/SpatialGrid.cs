@@ -92,9 +92,7 @@ public sealed class SpatialGrid
     {
         if (_surface is not null)
         {
-            _surface.Clear();
-            var actors = table.Previous;
-            for (int i = 0; i < actors.Length; i++) if (actors[i].Alive) _surface.Set(i, actors[i].Surface);
+            BuildLiving(table.Previous);
             return;
         }
 
@@ -121,6 +119,15 @@ public sealed class SpatialGrid
     /// </summary>
     void BuildLiving(ReadOnlySpan<CharacterHot> rows)
     {
+        if (_surface is not null)
+        {
+            _surface.Clear();
+            for (int i = 0; i < rows.Length; i++)
+                if (rows[i].Alive) _surface.Set(i, rows[i].Surface);
+
+            return;
+        }
+
         Reserve(rows.Length);
         _count = 0;
         for (int slot = 0; slot < rows.Length; slot++)

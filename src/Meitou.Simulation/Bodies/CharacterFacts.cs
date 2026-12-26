@@ -439,6 +439,20 @@ public static class CharacterFacts
     public static bool Perceives(World world, int looker, int target, bool now = false)
     {
         var table = world.Characters;
+        if (table.Planetary)
+        {
+            if (table.Cold(target) is not { } other || table.Cold(looker) is not { } observer) return false;
+            if ((other.Orders & Player.CharacterOrders.Sneak) != 0 && other.Faction != observer.Faction
+                && world.SystemOf<AggroSystem>() is { } senses && !senses.Spotted(looker, table.IdOf(target))) return false;
+
+            var eye = table.Next[looker];
+            float reach = AggroSystem.RangeOf(observer, AggroSystem.OutdoorSight);
+            if (table.Gap(eye, table.Next[target]) > reach) return false;
+
+            var at = table.RelativePosition(eye, table.Next[target]);
+            return SightRay.Sees(world, looker, target, eye.Position, at, reach) > 0;
+        }
+
         if (Senses(world, looker) is not { } block) return world.SystemOf<AggroSystem>() is null;
         if (block.TryGet(table.IdOf(target), out var entry)) return !now || entry.Now;
         if (table.Cold(looker) is not { } cold || table.Cold(target) is not { } seen) return false;

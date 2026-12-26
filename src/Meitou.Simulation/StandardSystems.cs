@@ -611,7 +611,7 @@ public static class StandardSystems
                 _systems.Add(StandardParts.Carry, _carry);
                 if (_o.Planetary)
                 {
-                    if (_population is not null && Has(StandardParts.Construction) && !Has(StandardParts.Crime))
+                    if (_population is not null && Has(StandardParts.Construction))
                     {
                         var doors = new Locks.LockSystem(_data.Bodies.Constants, _data.BodyOptions);
                         _systems.Add(StandardParts.Construction, new Planet.PlanetDoors(doors));
@@ -733,12 +733,20 @@ public static class StandardSystems
             {
                 _combat.Relations = _data.Relations;
                 _systems.Add(StandardParts.Aggro, new Planet.PlanetAggro(_combat));
-                return;
             }
 
-            if (Has(StandardParts.Combat)) _systems.Add(StandardParts.None, new AttackMoves());
+            if (!_o.Planetary && Has(StandardParts.Combat)) _systems.Add(StandardParts.None, new AttackMoves());
 
-            if (Has(StandardParts.Aggro))
+            if (_o.Planetary)
+            {
+                if (Has(StandardParts.Aggro))
+                {
+                    var settings = (_o.Aggro ?? new AggroSettings()) with { AttackOnSight = false };
+                    _aggro = new AggroSystem(_data.Relations, settings) { Combat = _combat, Towns = _data, Population = _population };
+                    _systems.Add(StandardParts.Aggro, _aggro);
+                }
+            }
+            else if (Has(StandardParts.Aggro))
             {
                 _systems.Add(StandardParts.Aggro,
                     _aggro = new AggroSystem(_data.Relations, _o.Aggro) { Combat = _combat, Towns = _data, Population = _population });
@@ -778,6 +786,9 @@ public static class StandardSystems
                 if (_combat is not null) _combat.Crimes = _crime;
                 if (_carry is not null) _carry.Crimes = _crime;
                 if (_ai is not null) _ai.Crimes = _crime;
+
+                // PlanetDoors owns the door registry. Prison logistics and police routes require home-map navigation.
+                if (_o.Planetary) return;
 
                 // Right after it: the police act on this tick's bookings and sightings; the lock orders (picking, getting out) report their crimes to
                 // it.

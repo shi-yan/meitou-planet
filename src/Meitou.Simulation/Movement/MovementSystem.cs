@@ -552,6 +552,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// </summary>
     internal static void StopApproach(ref CharacterHot actor, CharacterCold cold)
     {
+        // A surface walker without a goal skips integration, so its last stride must stop here for stationary actions such as first aid.
+        if (cold.SurfaceGoal is not null) actor.Velocity = Vector3.Zero;
+
         actor.Flags = (ushort)(actor.Flags & ~(ushort)MoveFlags.AnyPath);
         actor.PathCursor = 0;
         cold.SurfaceGoal = null;

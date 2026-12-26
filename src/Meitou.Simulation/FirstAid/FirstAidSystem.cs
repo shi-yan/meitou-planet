@@ -443,13 +443,20 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
     /// <see cref="FirstAidSettings.Reach"/>, doubled once the medic stops (<see cref="StoppedReach"/>); and <see cref="FirstAidSettings.ReachHeight"/>
     /// in height (on its floor).
     /// </summary>
-    bool InReach(in CharacterHot medic, CharacterCold patient, Vector3 spot, Vector3 patientAt)
+    bool InReach(CharacterTable table, in CharacterHot medic, CharacterCold patient, Vector3 spot, in CharacterHot patientAt)
     {
-        float dx = medic.Position.X - spot.X, dz = medic.Position.Z - spot.Z;
-        bool stopped = (medic.Flags & (ushort)MoveFlags.AnyPath) == 0;
-        float reach = spot == patientAt ? ReachOf(patient, stopped) : stopped ? StoppedReach : Settings.Reach;
+        var target = patientAt;
+        if (spot != patientAt.Position)
+        {
+            target.Position = spot;
+            target.Surface = new(patientAt.Surface.Face, spot.X, spot.Z, spot.Y);
+        }
 
-        return dx * dx + dz * dz <= reach * reach && MathF.Abs(medic.Position.Y - spot.Y) <= Settings.ReachHeight;
+        float gap = table.Gap(medic, target);
+        bool stopped = (medic.Flags & (ushort)MoveFlags.AnyPath) == 0;
+        float reach = spot == patientAt.Position ? ReachOf(patient, stopped) : stopped ? StoppedReach : Settings.Reach;
+
+        return gap <= reach && MathF.Abs(medic.Position.Y - spot.Y) <= Settings.ReachHeight;
     }
 
     /// <summary>
@@ -546,7 +553,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
 
             const ushort path = (ushort)MoveFlags.AnyPath;
             var spot = TreatSpot(world, table.Cold(t)!, next[t]);
-            if (t == i || InReach(next[i], table.Cold(t)!, spot, next[t].Position))
+            if (t == i || InReach(table, next[i], table.Cold(t)!, spot, next[t]))
             {
                 PutWeaponAway(cold);
 
@@ -556,12 +563,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
                 bool patientStill = Speed2(table.Previous[t].Velocity) <= Settings.StillSpeed * Settings.StillSpeed;
                 if (t != i) AskToStandStill(world, i, t, patientStill);
                 cold.TreatKneels = !cold.Medical!.PlayingDead && (t == i || table.Cold(t)!.Medical!.Incapacitated || patientStill);
-                if ((n.Flags & path) != 0)
-                {
-                    n.Flags = (ushort)(n.Flags & ~path);
-                    n.PathCursor = 0;
-                    cold.PathRequest = 0;
-                }
+                if ((n.Flags & path) != 0) MovementSystem.StopApproach(ref n, cold);
 
                 n.TaskTime = 0;
                 continue;
@@ -601,9 +603,11 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
             }
 
             bool stale = (n.Flags & (ushort)MoveFlags.HasPath) == 0
+                    || table.Planetary && cold.SurfaceGoal?.Face != next[t].Surface.Face
                     || Vector2.DistanceSquared(goal, n.Goal) > PursuitSystem.RepathDistance * PursuitSystem.RepathDistance;
             if (asking || !stale || n.TaskTime > 0) continue;
             n.Goal = goal;
+            if (table.Planetary) cold.SurfaceGoal = new(next[t].Surface.Face, spot.X, spot.Z, spot.Y);
 
             // the spot's floor: an upstairs patient is walked to up the stairs, not to the ground below it
             (cold.GoalHeight, cold.GoalHeightAt) = (spot.Y, goal);
@@ -713,7 +717,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
             if (Speed2(prev[i].Velocity) > still2) continue;
             if (t != i)
             {
-                if (!InReach(prev[i], patientCold, TreatSpot(world, patientCold, prev[t]), prev[t].Position)) continue;
+                if (!InReach(table, prev[i], patientCold, TreatSpot(world, patientCold, prev[t]), prev[t])) continue;
                 if (!patient.Incapacitated && Speed2(prev[t].Velocity) > still2) continue;
             }
 

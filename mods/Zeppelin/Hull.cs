@@ -8,6 +8,7 @@ using HarmonyLib;
 using Meitou.Simulation;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Carriers;
+using Meitou.Simulation.Planet;
 
 namespace Zeppelin;
 
@@ -72,7 +73,7 @@ internal sealed class Hull
     Vector3 _origin;
 
     /// <summary>
-    /// A bolt in another chart cannot hit the same local coordinates.
+    /// Current chart of the moving hull.
     /// </summary>
     PlanetFace _face;
 
@@ -136,9 +137,25 @@ internal sealed class Hull
     /// <summary>
     /// Approximate the iron basket and tapered envelope separately, leaving the open crew stations exposed.
     /// </summary>
-    float Intersect(Vector3 from, Vector3 seg)
+    float Intersect(Vector3 from, Vector3 seg, SurfacePosition? launch)
     {
-        from = Vector3.TransformNormal(from - _origin, _inverse);
+        var centre = _origin;
+        if (launch is { } origin)
+        {
+            var craft = new SurfacePosition(_face, centre.X, centre.Z, centre.Y);
+            centre = SurfaceRay.Project(origin, craft);
+
+            // Bring the segment into the hull's tangent frame before undoing the craft's heading.
+            var source = PlanetSurface.Frame(origin);
+            var target = PlanetSurface.Frame(craft);
+            from = Local(from - centre);
+            seg = Local(seg);
+
+            Vector3 Local(Vector3 value) => target.Local(source.Global(new(value.X, value.Y, value.Z))).ToVector3();
+        }
+        else from -= centre;
+
+        from = Vector3.TransformNormal(from, _inverse);
         seg = Vector3.TransformNormal(seg, _inverse);
         float best = 2;
         Test(-6, 5, 47, 5, 11);
@@ -163,10 +180,11 @@ internal sealed class Hull
         __state = null;
         if (!Active.TryGetValue(world, out var hull) || hull.Hp <= 0) return;
 
-        if (world.Planet is not null && (LaunchField.GetValue(____projectiles[k]) as SurfacePosition?)?.Face != hull._face) return;
+        var launch = LaunchField.GetValue(____projectiles[k]) as SurfacePosition?;
+        if (world.Planet is not null && launch is null) return;
 
         var from = (Vector3)PositionField.GetValue(____projectiles[k])!;
-        float fraction = hull.Intersect(from, seg);
+        float fraction = hull.Intersect(from, seg, launch);
         if (fraction > 1) return;
 
         seg *= fraction;

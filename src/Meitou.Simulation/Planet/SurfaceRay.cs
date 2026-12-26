@@ -6,12 +6,12 @@ namespace Meitou.Simulation.Planet;
 /// <summary>
 /// Ballistics in the launch tangent frame. A bolt retains this frame even when its shooter moves or leaves the world.
 /// </summary>
-internal static class SurfaceRay
+public static class SurfaceRay
 {
     /// <summary>
     /// Map an address to horizontal arc offsets in the launch frame.
     /// </summary>
-    internal static Vector3 Project(SurfacePosition origin, SurfacePosition other)
+    public static Vector3 Project(SurfacePosition origin, SurfacePosition other)
     {
         double distance = PlanetSurface.Distance(origin, other);
         double yaw = SurfaceMotion.Towards(origin, other).Yaw;

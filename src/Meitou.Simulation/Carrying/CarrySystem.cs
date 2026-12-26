@@ -1175,14 +1175,8 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             const ushort path = (ushort)MoveFlags.AnyPath;
             if (InReach(world, next[i], next[t], lifting ? ArrivalReach(world, next[i], table.Cold(t)!) : LootReach(world, i, t)))
             {
-                if ((n.Flags & path) != 0)
-                {
-                    n.Flags = (ushort)(n.Flags & ~path);
-                    cold.SurfaceGoal = null;
-                    cold.SurfaceRoute = null;
-                    n.PathCursor = 0;
-                    cold.PathRequest = 0;
-                }
+                if ((n.Flags & path) != 0) MovementSystem.StopApproach(ref n, cold);
+
                 n.TaskTime = 0;
                 if (lifting && cold.LiftTime < 0) cold.LiftTime = 0;   // in reach: the lift clip starts
                 continue;

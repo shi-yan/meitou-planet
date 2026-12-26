@@ -1448,6 +1448,9 @@ sealed class AgentOrders(PlayerInterface player)
         w.WriteBoolean("inCombat", c.InCombat);
         w.WriteBoolean("weaponDrawn", c.WeaponDrawn);
         w.WriteString("stance", StanceText(c.Orders));
+        if (c.Stealth is { } exposure) w.WriteString("stealthExposure", exposure.ToString());
+        if (c.Status is { Kind: StatusKind.Crime } status) w.WriteString("crime", status.Crime);
+        if (c.Bounties.Count > 0) w.WriteNumber("bounty", c.Bounties.Sum(b => (long)b.Amount));
         WriteMemberInventory(w, c, full);
         WriteMemberSkills(w, c, full);
         w.WriteEndObject();

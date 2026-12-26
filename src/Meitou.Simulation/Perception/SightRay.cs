@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.World;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Factions;
@@ -66,7 +67,7 @@ static class SightRay
         var table = world.Characters;
         if (table.Cold(looker) is not { } l || table.Cold(target) is not { } t || !Applies(world, l, target, t, at)) return v;
 
-        return Clear(world, world.SystemOf<CombatSystem>()?.Buildings, looker, eye, at) ? v : 0;
+        return Clear(world, world.SystemOf<CombatSystem>()?.Buildings, looker, eye, at, table.Next[looker].Surface) ? v : 0;
     }
 
     /// <summary>
@@ -82,12 +83,12 @@ static class SightRay
     /// <see cref="Clear(IWalkability, IRagdollEnvironment?, Vector3, Vector3)"/> for the character in <paramref name="looker"/>, with its gunner's
     /// start (<see cref="GunnerShift"/>) while it holds a turret hand.
     /// </summary>
-    public static bool Clear(World world, IRagdollEnvironment? buildings, int looker, Vector3 eye, Vector3 target)
+    public static bool Clear(World world, IRagdollEnvironment? buildings, int looker, Vector3 eye, Vector3 target, SurfacePosition? origin = null)
     {
-        if (GunnerShift(world, looker) is not { } shift) return Clear(world.Walkability, buildings, eye, target);
-        if (Vector3.Distance(eye, target) < GunnerNear) return false;
+        var shift = GunnerShift(world, looker);
+        if (shift.HasValue && Vector3.Distance(eye, target) < GunnerNear) return false;
 
-        return Clear(world.Walkability, buildings, eye, target, shift);
+        return Clear(world.Walkability, buildings, eye, target, shift ?? Vector3.Zero, world.Planet, origin ?? world.Characters.Previous[looker].Surface);
     }
 
     /// <summary>
@@ -107,11 +108,15 @@ static class SightRay
     /// The ray with both ends moved: <paramref name="shift"/> at the looker's, half of it at the target's (<c>FUN_1408533a0</c> halves the whole
     /// offset); the slack is still measured from the feet.
     /// </summary>
-    static bool Clear(IWalkability walk, IRagdollEnvironment? buildings, Vector3 eye, Vector3 target, Vector3 shift)
+    static bool Clear(IWalkability walk, IRagdollEnvironment? buildings, Vector3 eye, Vector3 target, Vector3 shift,
+        Planet.PlanetSpace? planet = null, SurfacePosition origin = default)
     {
         var from = eye + new Vector3(0, From, 0) + shift;
         var seg = target + new Vector3(0, To, 0) + shift / 2 - from;
-        float hit = SolidHits.Hit(walk, buildings, from, seg, RangedTuning.TerrainStep, out _, out bool ready);
+        bool ready;
+        float hit = planet is null
+            ? SolidHits.Hit(walk, buildings, from, seg, RangedTuning.TerrainStep, out _, out ready)
+            : Planet.SurfaceRay.Hit(planet, origin, from, seg, RangedTuning.TerrainStep, out _, out ready);
         if (!ready) return false;
 
         return hit < 0 || hit * seg.Length() >= Vector3.Distance(eye, target) - Slack;

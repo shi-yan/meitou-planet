@@ -411,7 +411,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         ref readonly var me = ref table.Previous[listener];
         ref readonly var other = ref table.Previous[target];
         var tc = table.Cold(target);
-        float d2 = Vector3.DistanceSquared(me.Position, other.Position);
+        float d2 = table.DistanceSquared(me, other);
         if (world.Players.WithWhom(world, table.Cold(listener)) is { } side && side == world.Players.WithWhom(world, tc))
             return d2 < PlayerHearRange * PlayerHearRange;
 
@@ -420,7 +420,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         if (!(speed > 0.01f) && !combat) return false;
 
         bool sure = false;
-        float place = tc is null ? 1 : HearPlace(world, listener, target, me.Position, other.Position, combat, out sure);
+        float place = tc is null ? 1 : HearPlace(world, listener, target, me.Position, table.SeenFrom(listener, target), combat, out sure);
         if (!(place > 0)) return false;
 
         int k = heard?.Find(target, other.Generation) ?? -1;
@@ -929,6 +929,8 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             if (_slots[i].Heard is { Count: > 0 } heard) _slots[i].Heard = PruneHeard(heard, world);
             if (table.Cold(i) is not { Medical: not null } cold) continue;
 
+            // PlanetAggro finds new opponents. Maintain forced combat contacts and spot meters on the ordinary look cadence.
+            if (table.Planetary && !_census.AnySneakers && _slots[i].Senses is null && _slots[i].Spots is null) continue;
             LookOnTurn(world, i, cold, every, effects);
         }
     }
@@ -969,7 +971,8 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         // Every awake character (NPC or player) keeps spot meters on the sneakers it sees, not only those it would fight (the original's per-looker
         // SpottingPeopleMgr): they feed the crime witnesses, the stealth knock-out and the sneaker's arrows.
         bool picks = targets || looks && cold.Ai is not null;
-        scan.Meters = _census.AnySneakers && (picks || Watches(cold, task) && _census.SneakerWithin(prev[i].Position, scan.Range));
+        scan.Meters = _census.AnySneakers && (picks || Watches(cold, task)
+            && (table.Planetary || _census.SneakerWithin(prev[i].Position, scan.Range)));
         scan.Sightings!.Clear();
         scan.FullTags = (world.Tick / every + i) % FarLooks == 0;
         scan.Far = picks || cold.InCombat || scan.FullTags;
@@ -1209,6 +1212,12 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         list.RemoveRange(w, list.Count - w);
         if (b.Witnessed.Count > 0) Rewitness(b, s.World, s.Faction);
         if (b.Provoked.Count > 0) Reprovoke(b, s.World);
+        if (table.Planetary)
+        {
+            if (s.Meters) GatherSneakers(ref s);
+            return;
+        }
+
         VisitKin(ref s);
         VisitFighters(ref s);
         VisitShared(ref s);
@@ -1223,6 +1232,24 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
 
         s.FarPass = true;
         s.World.Grid.QueryWithinWhile(s.Eye.X, s.Eye.Z, MathF.Max(s.Range, NoiseFar), ref s, Visit);
+    }
+
+    /// <summary>
+    /// Check only sneaking slots not already processed by the contact refresh. The surface distance excludes matching X/Z on distant charts.
+    /// </summary>
+    static void GatherSneakers(ref Scan scan)
+    {
+        var table = scan.Table;
+        foreach (int slot in table.Slots(ColdColumn.Sneaking))
+        {
+            if (slot == scan.Self || table.Cold(slot) is not { Medical.Incapacitated: false } target || target.Faction == scan.Faction) continue;
+            ref readonly var other = ref table.Previous[slot];
+            if (!other.Alive || other.Dormant || scan.Block.IndexOf(slot, other.Generation) >= 0) continue;
+            if (target.IsPlayer && scan.Aggro.SameSide(scan.Side, scan.World.Players.OfCharacter(target))) continue;
+            if (table.Gap(table.Previous[scan.Self], other) > scan.Range) continue;
+
+            SpotsSneaker(ref scan, slot, other.Generation, table.SeenFrom(scan.Self, slot), Orders.Stealth(target));
+        }
     }
 
     /// <summary>
@@ -1866,7 +1893,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// </summary>
     static bool SenseOne(ref Scan s, int slot, CharacterCold c, out bool seen, out bool heard)
     {
-        ref readonly var other = ref s.Table.Previous[slot];
+        var other = s.Table.RelativeActor(s.Self, slot);
         bool sneaking = (c.Orders & CharacterOrders.Sneak) != 0;
         float stealth = sneaking ? Orders.Stealth(c) : -1;
         bool metered = sneaking && c.Faction != s.Faction
@@ -1954,13 +1981,12 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// </summary>
     static void Refresh(ref Scan s, ref SenseEntry e, int slot, CharacterCold c, bool seen, bool heard)
     {
-        var prev = s.Table.Previous;
-        ref readonly var other = ref prev[slot];
+        var at = s.Table.SeenFrom(s.Self, slot);
         e.Seen = seen;
         e.Heard = heard;
         e.Tick = (long)s.Tick;
-        e.Place = other.Position;
-        e.Tags = TagOf(ref s, ref e, slot, c, other.Position);
+        e.Place = at;
+        e.Tags = TagOf(ref s, ref e, slot, c, at);
         var b = s.Block;
         Threats(ref s, slot, c);
 
@@ -1970,8 +1996,8 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             else b.AlliesDown++;
         }
 
-        if (s.Effects is { } fx && s.Squad >= 0 && s.Memory is not null && HookRuns(ref s, slot, c, other.Position))
-            SenseHooks(ref s, fx, e, slot, c, other.Position);
+        if (s.Effects is { } fx && s.Squad >= 0 && s.Memory is not null && HookRuns(ref s, slot, c, at))
+            SenseHooks(ref s, fx, e, slot, c, at);
     }
 
     /// <summary>
@@ -2237,7 +2263,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             if (c.IsImprisoned) s.Block.CagedEnemies++;
 
             var prev = s.Table.Previous;
-            float d2 = Vector3.DistanceSquared(prev[e.Target].Position, prev[s.Self].Position);
+            float d2 = s.Table.DistanceSquared(prev[e.Target], prev[s.Self]);
             if (d2 < s.Block.NearestEnemy) s.Block.NearestEnemy = d2;
         }
         else if ((e.Tags & SenseTag.Neutral) != 0) s.Block.Neutrals++;

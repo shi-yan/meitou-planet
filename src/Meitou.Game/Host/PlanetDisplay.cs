@@ -53,7 +53,9 @@ internal static class PlanetDisplay
     {
         foreach (var actor in source.Characters)
         {
-            if (actor.Face != view && interactive && actor.HeldBy.IsNone && !actor.Down) continue;
+            // A standing patient can need treatment across the edge before the medic changes charts.
+            if (actor.Face != view && interactive && actor.HeldBy.IsNone && !actor.Down &&
+                actor.Body is not ({ NeedsAid: true } or { NeedsSplint: true })) continue;
 
             var p = actor.Position;
             var address = new SurfacePosition(actor.Face, p.X, p.Z, p.Y);

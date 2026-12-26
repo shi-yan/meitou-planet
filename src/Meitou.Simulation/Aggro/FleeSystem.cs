@@ -226,7 +226,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
             }
 
             bool running = n.Task == (byte)CharacterTask.GoTo;
-            if (running && Vector2.DistanceSquared(new Vector2(n.Position.X, n.Position.Z), n.Goal) > Arrived * Arrived) continue;
+            if (running && StillRunning(table, n, cold)) continue;
             if (n.Task == (byte)CharacterTask.Attack) world.Defer(new StopCommand([new CharacterId(i, n.Generation)]) { Tick = world.Tick + 1 });
             Run(world, table, i, RandomDirection(world, i, 1), Hop, TaskSource.Npc);
         }
@@ -267,7 +267,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
         }
 
         bool running = n.Task == (byte)CharacterTask.GoTo;
-        if (running && Vector2.DistanceSquared(new Vector2(n.Position.X, n.Position.Z), n.Goal) > Arrived * Arrived) return;
+        if (running && StillRunning(table, n, cold)) return;
 
         Run(world, table, i, RandomDirection(world, i, 1), Hop, TaskSource.Goal);
     }
@@ -484,7 +484,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
                 || table.Cold(e.Target) is not { } c || TaskAggression.OfGoal(c) <= 0)
                 continue;
 
-            centre += table.Next[e.Target].Position;
+            centre += table.RelativePosition(table.Next[s], table.Next[e.Target]);
             k++;
         }
 
@@ -560,7 +560,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
         };
         var enemies = EnemiesOf(cold.Faction);
         if (enemies.Count <= DirectEnemies) foreach (int e in enemies) Visit(e, ref scan);
-        else world.Grid.Query(scan.Eye.X, scan.Eye.Z, scan.Range, ref scan, Visit);
+        else world.Grid.QueryAround(table.Next[s], scan.Eye.X, scan.Eye.Z, scan.Range, ref scan, Visit);
         return scan.Any;
     }
 
@@ -570,7 +570,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
     static void Visit(int slot, ref Scan s)
     {
         if (slot == s.Self || s.Into?.Count > s.Limit || !s.Table.Next[slot].Alive) return;
-        var p = s.Table.Next[slot].Position;
+        var p = s.Table.RelativePosition(s.Table.Next[s.Self], s.Table.Next[slot]);
         if (Vector3.DistanceSquared(p, s.Eye) > s.Range * s.Range) return;
         if (s.Table.Cold(slot) is not { Medical.Incapacitated: false } c || !AggroSystem.IsEnemy(s.Relations, s.Faction, c.Faction)) return;
         s.Any = true;
@@ -686,6 +686,14 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
         TaskStart.Walk(world, s, RunPoint(world, table, s, direction, distance, from), SpeedMode.Free, Data.Gameplay.Ai.TaskType.RunAway, source);
 
     /// <summary>
+    /// A run can end on another face with the same chart coordinates.
+    /// </summary>
+    static bool StillRunning(CharacterTable table, in CharacterHot actor, CharacterCold cold) =>
+        table.Planetary && cold.SurfaceGoal is { } goal
+            ? Data.World.PlanetSurface.Distance(actor.Surface, goal) > Arrived
+            : Vector2.DistanceSquared(new Vector2(actor.Position.X, actor.Position.Z), actor.Goal) > Arrived * Arrived;
+
+    /// <summary>
     /// The end of a hop of <see cref="Run"/>: <paramref name="distance"/> plus up to <see cref="RunSpread"/> at random along
     /// <paramref name="direction"/> from <paramref name="from"/> (else where the character stands).
     /// </summary>
@@ -758,7 +766,7 @@ public sealed class FleeSystem(FactionRelations relations, CombatSystem combat, 
             _orderedRunners[write++] = s;
             ref var n = ref table.Next[s];
             bool running = n.Task == (byte)CharacterTask.GoTo && cold.Running is { Row: Data.Gameplay.Ai.TaskType.RunAway };
-            if (running && Vector2.DistanceSquared(new Vector2(n.Position.X, n.Position.Z), n.Goal) > Arrived * Arrived) continue;
+            if (running && StillRunning(table, n, cold)) continue;
 
             var hop = RunPoint(world, table, s, RandomDirection(world, s, 1), Hop);
             TaskStart.Walk(world, s, hop, SpeedMode.Free, Data.Gameplay.Ai.TaskType.RunAway, TaskSource.Order);
