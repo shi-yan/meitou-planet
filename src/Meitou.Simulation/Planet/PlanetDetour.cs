@@ -20,6 +20,21 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     const int Spacing = WorldLayout.SampleSpacing / 2;
 
     /// <summary>
+    /// Aim beyond nearby corners where the walker could otherwise keep circling the same turn.
+    /// </summary>
+    internal const int TurnReach = 8 * Spacing;
+
+    /// <summary>
+    /// The ridge approach in PlanetRaidTests needs more than 1,024 polygon expansions to reach the gate from below.
+    /// </summary>
+    const int CorridorBudget = 2048;
+
+    /// <summary>
+    /// Bound the length of each candidate sweep, including a corridor corner several tiles away.
+    /// </summary>
+    const int Horizon = 16 * Spacing, MaxLeg = 4 * Horizon;
+
+    /// <summary>
     /// Coordinates are relative to the starting frame, independent of chart orientation.
     /// </summary>
     readonly record struct Cell(int X, int Z);
@@ -108,18 +123,24 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
     /// </summary>
-    internal Queue<SurfacePosition>? Prepare(SurfacePosition goal, bool canStopShort, out Grid? grid)
+    internal Queue<SurfacePosition>? Prepare(SurfacePosition goal, bool canStopShort, out Grid? grid, bool guide = false)
     {
         grid = null;
-        const int horizon = 16 * Spacing;
         var aim = SurfaceMotion.Towards(start, _frame, goal);
         double distance = PlanetSurface.Distance(start, goal);
+        if (guide && distance > TurnReach && KenshiNavigation.Covers(start) && KenshiNavigation.Covers(goal)
+            && navigation.Mesh(start) is { } mesh && Waypoint(mesh, goal) is { } via)
+        {
+            grid = new(via, true, true);
+            return null;
+        }
+
         var target = goal;
-        for (double d = horizon; d < distance; d += horizon)
+        for (double d = Horizon; d < distance; d += Horizon)
         {
             target = navigation.Destination(start, aim.Sample(_frame, d));
             if (Check(target, target) != Passage.Blocked) break;
-            if (d >= 4 * horizon) return null;
+            if (d >= MaxLeg) return null;
 
             target = goal;
         }
@@ -130,6 +151,27 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         if (clear && Corridor(target) is { } path) return path;
 
         grid = new(target, clear, canStopShort && PlanetSurface.Distance(target, goal) > Spacing);
+        return null;
+    }
+
+    /// <summary>
+    /// Follow the polygon corridor around ridges, with the surface search responsible for clearance at the corners.
+    /// </summary>
+    SurfacePosition? Waypoint(KenshiNavigation mesh, SurfacePosition goal)
+    {
+        var target = navigation.Destination(start, goal);
+        foreach (var corner in mesh.Corridor(start, target, CorridorBudget))
+        {
+            double distance = PlanetSurface.Distance(start, corner);
+            if (distance < TurnReach) continue;
+
+            // Keep each grid search within the same four-horizon limit as the direct approach.
+            if (distance <= MaxLeg) return corner;
+
+            var aim = SurfaceMotion.Towards(start, _frame, corner);
+            return navigation.Destination(start, aim.Sample(_frame, MaxLeg));
+        }
+
         return null;
     }
 

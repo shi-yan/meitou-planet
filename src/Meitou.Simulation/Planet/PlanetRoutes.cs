@@ -17,7 +17,13 @@ internal sealed class PlanetRoutes
     /// <summary>
     /// Include both floors and the actual footprint. Overlapping followers need not have the same size.
     /// </summary>
-    internal readonly record struct Request(SurfacePosition Start, SurfacePosition Goal, double Radius);
+    internal readonly record struct Request(SurfacePosition Start, SurfacePosition Goal, double Radius)
+    {
+        /// <summary>
+        /// Keep NPC approaches separate from clicks and moving-target searches at the same coordinates.
+        /// </summary>
+        internal bool Guide { get; init; }
+    }
 
     /// <summary>
     /// A private copy for each walker so consuming a waypoint never changes another actor's route.
@@ -255,7 +261,7 @@ internal sealed class PlanetRoutes
         }
 
         var search = new PlanetDetour(navigation, start, radius);
-        var route = search.Prepare(goal, arrived is not null, out var grid);
+        var route = search.Prepare(goal, arrived is not null, out var grid, request.Guide);
         if (grid is { } lattice)
         {
             if (reuse && search.Inland && follower is { } actor)

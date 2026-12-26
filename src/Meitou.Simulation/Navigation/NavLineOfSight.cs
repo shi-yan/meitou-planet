@@ -51,6 +51,19 @@ static class NavLineOfSight
     }
 
     /// <summary>
+    /// Short planetary strides already have a floor. On a slope, snapping sideways can select a neighbouring face closer in height
+    /// than the one underfoot. Trace the actual segment first, preserving the edge fallback for a walker just off the mesh.
+    /// </summary>
+    internal static bool ClearStep(NavWorld world, NavDoors doors, Vector3 from, Vector3 to)
+    {
+        if (!world.TryFindPolygon(from, 0, out var start, out var a, heightSlack: NavmeshWalkability.TerrainSnapRange)
+            || !world.TryFindPolygon(to, 0, out var goal, out var b, heightSlack: NavmeshWalkability.TerrainSnapRange))
+            return Clear(world, doors, from, to, 0);
+
+        return !ClosedDoor(world.Mesh(start.Zone), start.Polygon, doors) && Walk(world, doors, start, a, goal, b);
+    }
+
+    /// <summary>
     /// The face the line to <paramref name="to"/> must reach, and its point there: the face under it, or with none on its own floor the one nearest
     /// it (<see cref="NavWorld.TryFindGoalPolygon"/>, the path search's goal), when that point is within <paramref name="beside"/> of it.
     /// </summary>

@@ -367,7 +367,11 @@ public sealed class PlanetSpace
                 ? Navigation.Routes.Stride(Navigation, new(actor.Surface, point, radius), out double height)
                 : Navigation.Sweep(actor.Surface, point, radius, out height);
             if (passage == PlanetNavigation.Passage.Pending) return WalkEnd.None;
-            if (passage == PlanetNavigation.Passage.Blocked)
+
+            // A gate can be close across a cliff. Finish the approach around it instead of heading straight back after the first turn.
+            var continuation = cold.Bashing is not null && cold.SurfaceRoute is { Count: 0 } && remaining > PlanetDetour.TurnReach
+                ? cold.SurfaceRoute : null;
+            if (passage == PlanetNavigation.Passage.Blocked || continuation is not null)
             {
                 if (searched) return BlockedAgain(world, actor, cold, start, target);
 
@@ -375,7 +379,11 @@ public sealed class PlanetSpace
                     ? new(cold.Id.Slot, speed, seconds)
                     : null;
                 var result = Replan(world, actor, cold, target, radius, follower, opponent, out searched);
-                if (cold.SurfaceRoute is null) return result;
+                if (cold.SurfaceRoute is null)
+                {
+                    if (result == WalkEnd.None) cold.SurfaceRoute = continuation;
+                    return result;
+                }
 
                 continue;
             }
@@ -425,7 +433,10 @@ public sealed class PlanetSpace
         bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
         if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
 
-        var request = new PlanetRoutes.Request(actor.Surface, target, radius);
+        var request = new PlanetRoutes.Request(actor.Surface, target, radius)
+        {
+            Guide = !cold.IsPlayer && (actor.Task == (byte)CharacterTask.GoTo || cold.Bashing is not null)
+        };
         var order = actor.Task == (byte)CharacterTask.GoTo && cold.OrderMove ? cold.OrderQueue.Front : null;
         if (order?.SurfaceGroup is { HasRoute: true } group)
         {

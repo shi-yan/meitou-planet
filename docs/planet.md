@@ -324,6 +324,9 @@ faces stay outside the search and hit boxes. Combat uses ordinary attack orders 
 Active actors pin their occupied height tiles. A move waits for missing zones along the arc. The walker
 sweeps its scaled footprint against spherical wall segments, including walls across seams. A bounded
 local A* search detours around obstructions. Each tick checks the next leg against current geometry.
+On +Y, blocked NPC walks and gate approaches can use a loaded polygon corridor to guide the local
+search around a ridge. The corridor probe stops at 2,048 expansions. A step checks the polygons
+underfoot before falling back to nearby edges on a slope. [Siege coverage](planet-gameplay.md#current-gameplay-scope).
 Terrain edits affect slope checks only on their own face.
 
 **Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and MovementSystem.

@@ -144,7 +144,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
 
         var delta = new Vector2(b.X - a.X, b.Z - a.Z);
         if (Vector2.DistanceSquared(Walk.SlideWithin(a, delta, (float)radius, coverage is not null), delta) > 1e-8f) return Passage.Blocked;
-        if (!Walk.LineOfSight(a, b)) return Passage.Blocked;
+        if (!NavLineOfSight.ClearStep(Walk.World, Walk.Doors, a, b)) return Passage.Blocked;
 
         height = b.Y;
         return Passage.Clear;
@@ -189,7 +189,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     /// <summary>
     /// Ask the native polygon pathfinder for a local corridor, excluding provisional or partial results.
     /// </summary>
-    internal IEnumerable<SurfacePosition> Corridor(SurfacePosition start, SurfacePosition target)
+    internal IEnumerable<SurfacePosition> Corridor(SurfacePosition start, SurfacePosition target, int budget = PlanetDetour.Budget)
     {
         if (!Contains(start) || !Contains(target)) yield break;
 
@@ -198,7 +198,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
         if (Walk.AwaitsMesh(a.X, a.Z) || Walk.AwaitsMesh(b.X, b.Z)) yield break;
 
         // This local probe cannot consume partial paths or road continuations. Leave a difficult leg to the sliced surface search.
-        var query = new NavQuery(Walk.World, Walk.Doors) { IterationLimit = PlanetDetour.Budget };
+        var query = new NavQuery(Walk.World, Walk.Doors) { IterationLimit = budget };
         var path = Walk.Exact(query, a, b, NavAgent.Human);
         if (!path.Found || path.IsProvisional || Vector3.DistanceSquared(path.Points[^1], b) > 4) yield break;
 
