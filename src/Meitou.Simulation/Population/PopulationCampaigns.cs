@@ -549,7 +549,7 @@ public sealed partial class PopulationSystem : IStateHashed
 
         foreach (var pt in world.Buildings.Towns)
         {
-            if (pt.Owner != faction || TownTwins.SiteOf(_data, pt) >= 0) continue;
+            if (pt.Face != default || pt.Owner != faction || TownTwins.SiteOf(_data, pt) >= 0) continue;
 
             float d = Vector2.DistanceSquared(at, new Vector2(pt.Position.X, pt.Position.Z));
             if (d < bestD) (best, bestD) = (CampaignTown.OfPlayer(pt.Number), d);
@@ -612,6 +612,8 @@ public sealed partial class PopulationSystem : IStateHashed
 
         foreach (var town in world.Buildings.Towns)
         {
+            if (town.Face != default) continue;
+
             float r = RadiusOf(world, CampaignTown.OfPlayer(town.Number));
             if (Vector2.DistanceSquared(at, new Vector2(town.Position.X, town.Position.Z)) <= r * r)
                 return CampaignTown.OfPlayer(town.Number);
@@ -811,7 +813,11 @@ public sealed partial class PopulationSystem : IStateHashed
         if (!_data.IsPlayerFaction(world, enemy)) return all;
 
         foreach (var town in world.Buildings.Towns)
-            if (town.Owner == enemy && TownTwins.SiteOf(_data, town) < 0) all.Add(CampaignTown.OfPlayer(town.Number));
+        {
+            if (town.Face != default || town.Owner != enemy || TownTwins.SiteOf(_data, town) >= 0) continue;
+
+            all.Add(CampaignTown.OfPlayer(town.Number));
+        }
 
         return all;
     }
@@ -843,7 +849,7 @@ public sealed partial class PopulationSystem : IStateHashed
     /// at a player town the player is at. The loaded-zone test of a player town is not made: the member standing in it keeps its own zone loaded
     /// (the town's zone list is not modelled).
     /// </summary>
-    bool TownActive(World world, CampaignTown t)
+    internal bool TownActive(World world, CampaignTown t)
     {
         if (t.Site >= 0)
         {
@@ -860,7 +866,7 @@ public sealed partial class PopulationSystem : IStateHashed
             var prev = world.Characters.Previous;
             for (int i = 0; i < prev.Length; i++)
             {
-                if (!prev[i].Alive || world.Characters.Cold(i) is not { IsPlayer: true }) continue;
+                if (!prev[i].Alive || !world.Characters.OnHome(i) || world.Characters.Cold(i) is not { IsPlayer: true }) continue;
                 if (AiSystem.TownAt(_data, world, prev[i].Position) is { IsNone: false } here) _presentTowns.Add(here);
             }
         }
@@ -1497,6 +1503,8 @@ public sealed partial class PopulationSystem : IStateHashed
         if (world.Platoons.Find(squad.PlatoonId)?.Campaign is not { Phase: 0, Target.IsNone: false } inst) return;
         if (table.Cold(attacker) is not { } ac || inst.Target.Owner(world, _data) != ac.Faction) return;
 
+        if (table.Next[attacker].Surface.Face != default) return;
+
         var status = AiSystem.HeldStatusTown(_data, world, ac, table.Next[attacker].Position);
         if (status != inst.Target || CampaignOf(inst.CampaignId) is not { } c) return;
 
@@ -1533,6 +1541,8 @@ public sealed partial class PopulationSystem : IStateHashed
 
         EnsureWars(world);
         if (WarOf(sc.Faction) is not { } m) return false;
+
+        if (table.Next[s].Surface.Face != default) return false;
 
         var at = new Vector2(table.Next[s].Position.X, table.Next[s].Position.Z);
         var tc = table.TryResolveNext(target, out int t) ? table.Cold(t) : null;
@@ -2088,7 +2098,7 @@ public sealed partial class PopulationSystem : IStateHashed
         var prev = world.Characters.Previous;
         for (int i = 0; i < prev.Length; i++)
         {
-            if (prev[i].Alive && world.Characters.Cold(i) is { IsPlayer: true }
+            if (prev[i].Alive && world.Characters.OnHome(i) && world.Characters.Cold(i) is { IsPlayer: true }
                 && Vector3.DistanceSquared(prev[i].Position, at) <= range * range)
                 return true;
         }
@@ -2163,7 +2173,7 @@ public sealed partial class PopulationSystem : IStateHashed
         var prev = world.Characters.Previous;
         for (int i = 0; i < prev.Length; i++)
         {
-            if (!prev[i].Alive || world.Characters.Cold(i) is not { IsPlayer: true } cold) continue;
+            if (!prev[i].Alive || !world.Characters.OnHome(i) || world.Characters.Cold(i) is not { IsPlayer: true } cold) continue;
 
             if (Vector2.DistanceSquared(new Vector2(prev[i].Position.X, prev[i].Position.Z), at) <= r * r)
                 found.Add(cold);
@@ -2411,7 +2421,7 @@ public sealed partial class PopulationSystem : IStateHashed
         var table = world.Characters;
         for (int i = 0; i < table.Previous.Length; i++)
         {
-            if (!table.Previous[i].Alive || table.Cold(i) is not { } c || c.Faction != inst.Enemy) continue;
+            if (!table.Previous[i].Alive || !table.OnHome(i) || table.Cold(i) is not { } c || c.Faction != inst.Enemy) continue;
 
             var memberAt = new Vector2(table.Previous[i].Position.X, table.Previous[i].Position.Z);
             if (Vector2.DistanceSquared(memberAt, at) <= AnnounceRange * AnnounceRange) return true;

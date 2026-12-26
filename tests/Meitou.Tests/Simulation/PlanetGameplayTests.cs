@@ -127,6 +127,28 @@ public class PlanetGameplayTests
     }
 
     /// <summary>
+    /// An identical address on another face neither activates the home outpost nor brings that face into Kenshi campaign range.
+    /// </summary>
+    [Fact]
+    public void Raid_presence_requires_a_player_on_the_home_face()
+    {
+        using var world = Session(out _, true);
+        var population = world.SystemOf<PopulationSystem>()!;
+        var party = world.Squads.Find(world.Player.Squad)!;
+        var home = world.Buildings.AddTown(new(50000, 100, 50000), party.Faction);
+        var away = world.Buildings.AddTown(home.Position, party.Faction);
+        away.Face = PlanetFace.PositiveX;
+        foreach (var id in party.Members) Place(world, id, new(away.Face, 50000, 50000, 100));
+
+        Assert.False(population.TownActive(world, CampaignTown.OfPlayer(home.Number)));
+        Assert.False(population.TownActive(world, CampaignTown.OfPlayer(away.Number)));
+
+        world.RunTicks(1);
+        Place(world, party.Members[0], new(home.Face, 50000, 50000, 100));
+        Assert.True(population.TownActive(world, CampaignTown.OfPlayer(home.Number)));
+    }
+
+    /// <summary>
     /// Approach and lift across the seam, cross with the passenger, reload and set them down across the edge.
     /// </summary>
     [Fact]
@@ -209,7 +231,7 @@ public class PlanetGameplayTests
     /// <summary>
     /// Place an actor between ticks on a specified chart.
     /// </summary>
-    static void Place(SimWorld world, CharacterId player, SurfacePosition actor)
+    internal static void Place(SimWorld world, CharacterId player, SurfacePosition actor)
     {
         ref var state = ref world.Characters.Next[player.Slot];
         state.Surface = actor;

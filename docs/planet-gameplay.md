@@ -20,9 +20,9 @@ orders, crime reports and bounties have [separate coverage](planet.md#jobs-comba
 **Observed** in [PopulationSystem](../src/Meitou.Simulation/Population/PopulationSystem.cs),
 [PopulationCampaigns](../src/Meitou.Simulation/Population/PopulationCampaigns.cs) and
 [AiSystem.TownAt](../src/Meitou.Simulation/Ai/AiSystem.Packages.cs). Faction campaigns run on the globe.
-Scheduled raids and event requests check player presence on the Kenshi face regardless of the character’s
-face. This excludes off-face outposts from that check and can count a distant player as home on Kenshi.
-Campaign range and unloaded marches use local X/Z coordinates.
+Kenshi raids use home-face towns and local marches. **Verified** by
+[PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs). A player at matching
+coordinates on another face cannot activate an empty home outpost.
 
 ## Town gameplay
 
