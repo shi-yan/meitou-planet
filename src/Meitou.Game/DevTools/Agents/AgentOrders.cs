@@ -1148,7 +1148,9 @@ sealed class AgentOrders(PlayerInterface player)
                 + $"give them to the builder, or pass --anyway to place the site and supply it from a store";
             return false;
         }
-        player.Say(new PlaceBuildings([new PlannedBuilding(data.Id, position, rotation)]) { Tick = player.Session.CommandTick });
+
+        var plan = new PlannedBuilding(data.Id, position, rotation, query.Floor, query.On?.Parent, Outside: query.On is { Covered: false });
+        player.Say(new PlaceBuildings([plan]) { Tick = player.Session.CommandTick });
         message = $"placed {data.Name} ({data.Id}) at {position.X:0.#} {position.Y:0.#} {position.Z:0.#} yaw {yawDegrees:0.#}; {who.Count} selected "
             + $"character(s) sent to build "
             + $"it{(who.Count == 0 ? " (nobody is selected: select builders and then 'work <site id>': observe.buildings.own lists the site)" : "")}"
@@ -1164,30 +1166,37 @@ sealed class AgentOrders(PlayerInterface player)
     PlacementQuery ControlBuildQuery(BuildServices host, BuildingBuildData data, float x, float z, float yawDegrees, bool top,
         out Vector3 position, out Quaternion rotation)
     {
+        float yaw = yawDegrees * MathF.PI / 180;
+        var snapshot = player.Session.CurrentSnapshot;
+        if (top && BuildGizmo.IsFurnitureRecord(data, null))
+        {
+            var origin = new Vector3(x, player.Ground(x, z) + WorldLayout.ZoneSize, z);
+            if (host.Placement.FloorAlong(origin, -Vector3.UnitY, WorldLayout.ZoneSize) is { } hit)
+            {
+                position = hit.Position;
+                var up = PlacementCheck.SnappingGhost(data) ? Vector3.UnitY : hit.Floor.Normal ?? Vector3.UnitY;
+                rotation = BuildMode.PlacementRotation(data, up, yaw, BuildMode.DefaultTilt);
+                return new PlacementQuery(data, position, rotation, yaw, hit.Floor.Floor, host.PartsAt(data.Id, position), [],
+                    snapshot.Characters, snapshot.Buildings, host.Towns(), host.PlayerFactionId(), host.Placement) { On = hit.Floor };
+            }
+        }
+
         if (top && player.Picking.SurfaceBelow?.Invoke(new Vector3(x, float.MaxValue, z)) is { } surface
             && surface > player.Ground(x, z) + 1)
         {
-            rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawDegrees * MathF.PI / 180);
             position = new Vector3(x, surface, z);
-            var shot = player.Session.CurrentSnapshot;
-            var floor = BuildMode.FloorUnder(shot, position);
-            rotation = BuildMode.FloorTurn(shot, position, yawDegrees * MathF.PI / 180) ?? rotation;
-            return new PlacementQuery(data, position, rotation, yawDegrees * MathF.PI / 180, 0, host.PartsAt(data.Id, position), [], shot.Characters,
-                shot.Buildings, host.Towns(), host.PlayerFactionId(), host.Placement) { Surface = surface, Carrier = floor };
+            var floor = BuildMode.FloorUnder(snapshot, position);
+            rotation = BuildMode.FloorTurn(snapshot, position, yaw) ?? Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+            return new PlacementQuery(data, position, rotation, yaw, 0, host.PartsAt(data.Id, position), [], snapshot.Characters,
+                snapshot.Buildings, host.Towns(), host.PlayerFactionId(), host.Placement) { Surface = surface, Carrier = floor };
         }
 
-        float yaw = yawDegrees * MathF.PI / 180;
         var footprint = host.Placement.Footprint(data.Id);
         var box = footprint?.Bounds ?? (new Vector2(-4), new Vector2(4));
         var at = new Vector2(x, z);
         var normal = PlacementCheck.SnappingGhost(data) ? Vector3.UnitY : PlacementCheck.GroundNormal(host.Placement.Ground, at, yaw, box);
-        float angle = MathF.Acos(Math.Clamp(normal.Y, -1, 1)) * (data.GhostMatchesSlope ? 1 : BuildMode.DefaultTilt);
-        if (data.MaxSlope > 0) angle = MathF.Min(angle, data.MaxSlope * MathF.PI / 180);
-        var axis = Vector3.Cross(Vector3.UnitY, normal);
-        var tilt = axis.LengthSquared() < 1e-10f ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle);
-        rotation = tilt * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+        rotation = BuildMode.PlacementRotation(data, normal, yaw, BuildMode.DefaultTilt);
         position = new Vector3(x, player.Ground(x, z), z);
-        var snapshot = player.Session.CurrentSnapshot;
         var query = new PlacementQuery(data, position, rotation, yaw, 0, host.PartsAt(data.Id, position), [], snapshot.Characters, snapshot.Buildings,
             host.Towns(), host.PlayerFactionId(), host.Placement);
         if (PlacementCheck.Settle(query) is { } settled)

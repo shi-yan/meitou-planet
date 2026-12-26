@@ -17,7 +17,7 @@ at normal speed so terrain swaps, camera jumps and crew movement are visible for
 **Observed** in a Vulkan Wanderer session. [`./planet.sh --zeppelin`](../planet.sh) builds the
 scout in an isolated installation and starts it at the Hub. Requires Node.js, the .NET SDK and
 the [Mars crop](planet.md#local-planetary-client). Rebuild the Release client after engine edits.
-The mod is for local play. Only its cargo persists across saves.
+The mod supports [saving a flight](../mods/Zeppelin/README.md#saving-a-flight) in local play.
 
 For Gallowmaws and Stegodigrades near the landing pad, use [`./planet.sh --zeppelin --wildlife`](../Worm/README.md#mars-landing-demo).
 Use `--gallowmaw` in place of `--wildlife` for worms alone.
@@ -122,5 +122,5 @@ as the baseline.
 | Interactions and combat | Check [doors, locks, first aid, stealth, crime](planet.md#jobs-combat-and-saves), hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
 | Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and [building shadows](render-objects.md#fade-in) on both backends. |
 | Navigation and views | Verify [long trips and camera tracking](planet.md#jobs-combat-and-saves), picking across seams and [terrain and vegetation streaming](render-terrain.md#planetary-gameplay-window) when switching squads. |
-| Persistence | Round-trip settlements, crew, cargo and craft through saves. Exercise replacement terrain under attached buildings, steep slopes and flooded sites. Define in-flight recovery for craft and projectiles. |
+| Persistence | Round-trip [settlements on replacement terrain](planet.md#jobs-combat-and-saves) and [airborne craft with crew and cargo](../mods/Zeppelin/README.md#saving-a-flight). Check slopes, flooding, attachments and projectile expiry. |
 | Multiplayer | Run a dedicated world and two remote GPU clients on different faces. Verify map agreement, independent zone subscriptions, construction, crossings, save and reconnect. |

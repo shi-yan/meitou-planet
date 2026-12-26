@@ -2,7 +2,7 @@
 
 Extract into the Kenshi mods directory so `mods/Zeppelin/meitou.json` sits beside `Zeppelin.mod`.
 Enable Zeppelin in Meitou's mod list and restart. Requires the planetary client with code-mod API 10 and `PlanetCarrierSnapshot`.
-Use a disposable single-player game. **Land and disembark before saving.** Only cargo persists. The scout respawns near the player.
+Use a disposable single-player game. Keep the same terrain and the Zeppelin mod enabled when [reloading](#saving-a-flight).
 
 ## Flying
 
@@ -46,6 +46,20 @@ at their markers during the ten ticks with pilot and skids on different charts.
 **Verified** by [PlanetFlightTests](../../tests/Meitou.Tests/Simulation/PlanetFlightTests.cs)
 and [MarsLandscapeTests](../../tests/Meitou.Tests/World/MarsLandscapeTests.cs). See the
 [Hub to woodland route](../../docs/planet-gameplay.md#fly-the-route) for the landing approach.
+
+## Saving a flight
+
+**Observed** in the local client. Save normally, then launch with `./planet.sh --load <name> --zeppelin`.
+Keep the whole save folder, including `meitou-mods`. Reloads during ascent, cruise and descent resumed
+the manoeuvre. On Vulkan, a scout flying from the Hub toward Mars retained both crew, its mounted
+crossbow and 273 HP. The pilot retrieved the saved building material in flight.
+At 83 HP, a save with 8 seconds of glide remaining showed 7.83 seconds after five more ticks.
+
+**Observed** in Flight and Crew. Version 1 stores the chart, pose, destination, launch site, motion,
+damage, mount, crew and hold. Collision probes run again after loading. Lasting character IDs bind
+the stations independently. A missing occupant leaves an empty seat. Older cargo arrays restore the
+hold and use normal scout spawning. [Bolts already in flight](../../docs/planet.md#jobs-combat-and-saves)
+expire on load.
 
 ## Cargo
 

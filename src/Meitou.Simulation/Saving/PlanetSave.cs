@@ -2,6 +2,7 @@ using System.Numerics;
 using Meitou.Data.Fcs;
 using Meitou.Data.Save;
 using Meitou.Data.World;
+using Meitou.Simulation.Construction;
 
 namespace Meitou.Simulation.Saving;
 
@@ -64,6 +65,30 @@ internal static class PlanetSave
         if ((float)ground == saved) return at.Height;
 
         return walker ? Math.Max(ground, WorldWater.Height) : at.Height + (ground - saved);
+    }
+
+    /// <summary>
+    /// Apply one vertical translation per foundation after loading all parent and mount links. A hillside beneath a shelf or turret
+    /// must not move it independently of the floor. A missing or foreign-chart host leaves the site's own ground as the reference.
+    /// </summary>
+    internal static void RebaseSites(BuildingRegistry buildings, PlanetTerrain? terrain, Dictionary<BuildSite, FcsRecord>? states)
+    {
+        if (terrain is null || states is null) return;
+
+        var shifts = new Dictionary<BuildSite, double>();
+        foreach (var site in states.Keys)
+        {
+            var root = buildings.TownRoot(site);
+            if (root.Face != site.Face || !states.ContainsKey(root)) root = site;
+            if (!shifts.TryGetValue(root, out double shift))
+            {
+                var at = root.Position;
+                shift = Rebase(terrain, states[root], new(root.Face, at.X, at.Z, 0), false);
+                shifts.Add(root, shift);
+            }
+
+            if (shift != 0) site.MoveTo(site.Position with { Y = (float)(site.Position.Y + shift) }, site.Rotation);
+        }
     }
 
     /// <summary>

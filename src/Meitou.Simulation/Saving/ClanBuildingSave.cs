@@ -254,7 +254,7 @@ static class ClanBuildingSave
             : site.Town == 0 && site.ForeignTown is { } kept
                 ? kept
                 : Hand.Null;
-        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, townHand);
+        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, townHand, world);
         BuildingSave.WriteTownSiteKey(world, site, state);
         BuildingSave.WriteDoors(state, site, world.Fixtures, data.Db);
 
@@ -430,20 +430,30 @@ static class ClanBuildingSave
     static void RestoreSites(World world, PopulationData data, SaveClan clan, int index, Dictionary<string, int> townOf)
     {
         var production = world.SystemOf<ProductionSystem>();
+        Dictionary<BuildSite, FcsRecord>? foundations = world.Planet is null ? null : [];
+        var machines = new List<(BuildSite Site, FcsRecord State, List<SaveClanItem> Items)>();
         foreach (var saved in clan.Sites)
         {
             if (world.Buildings.Find(saved.Id) is not null || data.Db.Find(saved.Target) is not { Type: FcsRecordType.Building } record) continue;
 
             var state = saved.State.ToRecord(FcsRecordType.GamestateBuilding, saved.Id);
             string? parent = state.Strings.GetValueOrDefault(BuildingSave.MeitouParent) is { Length: > 0 } own ? own : null;
-            var links = RestoreLinks(world, data, record, saved.Position, state, parent, index, townOf);
+            var links = RestoreLinks(world, data, record, saved.Position, state, parent, index, townOf) with
+            {
+                MountedOn = state.Strings.GetValueOrDefault(BuildingSave.MountKey)
+            };
             int townSite = state.Bools.GetValueOrDefault(BuildingSave.TownBuiltKey) ? BuildingSave.ResolveTownSite(state, saved.Position, data) : -1;
             var levelTown = (uint)townSite < (uint)data.Sites.Count ? data.Sites[townSite].Town : null;
-            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, levelTown, terrain: world.Planet?.Terrain);
+            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, levelTown);
+            foundations?.Add(site, state);
             if (site.TownBuilt) site.TownSiteIndex = townSite;
             world.Buildings.Add(site);
-            if (production is not null) RestoreMachine(world, production, data, site, state, saved.Items);
+            if (production is not null) machines.Add((site, state, saved.Items));
         }
+
+        PlanetSave.RebaseSites(world.Buildings, world.Planet?.Terrain, foundations);
+        if (production is null) return;
+        foreach (var (site, state, items) in machines) RestoreMachine(world, production, data, site, state, items);
     }
 
     /// <summary>

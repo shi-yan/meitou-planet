@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using Meitou.Modding;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Locks;
@@ -48,7 +49,7 @@ internal sealed record ScoutState(Vector3 Position, float Yaw, float Open, float
 /// One experimental single-player scout. Turns in place before advancing.
 /// </summary>
 internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier, Dictionary<string, float[]> pivots, BowMount mount, PopulationData data)
-    : IOrderTaker, ISnapshotSource, IStateHashed, IContainerSource, IModSaveData
+    : IOrderTaker, ISnapshotSource, IStateHashed, IContainerSource, IModSaveData, IWorldReady
 {
     #region Storage
 
@@ -114,17 +115,75 @@ internal sealed class Flight(IRagdollEnvironment? environment, CarrierId carrier
     }
 
     /// <summary>
-    /// Persist the hold in Meitou's sidecar using the native container format.
+    /// Version one stores the motion controller with the hold. Collision probes are rebuilt against the loaded world.
     /// </summary>
-    public void Write(Stream stream) => stream.Write(Encoding.UTF8.GetBytes(ContainerSave.Write(_cargo) ?? "[]"));
+    sealed record Checkpoint(int Version, string Cargo, Stage Phase, PlanetFace Face, Vector3 At, float Yaw, Vector3 Goal,
+        PlanetFace LaunchFace, Vector3 Launch, SurfacePosition? Destination, float Hp, float Glide, bool Mounted,
+        LastingId Pilot, LastingId Gunner, float Open, float Spin, float Revs, float VerticalSpeed, float AboveSeconds, float Reverse);
 
     /// <summary>
-    /// Restore into the new world's hold before the scout spawns.
+    /// Vector3 exposes fields. Omit computed properties such as SurfacePosition.Zone.
+    /// </summary>
+    static readonly JsonSerializerOptions Json = new() { IncludeFields = true, IgnoreReadOnlyProperties = true };
+
+    /// <summary>
+    /// Bind the occupants only after the loader has restored lasting ids.
+    /// </summary>
+    Checkpoint? _pending;
+
+    /// <summary>
+    /// Capture the active flight without allocating ids during save capture.
+    /// </summary>
+    public void Write(Stream stream)
+    {
+        var saved = new Checkpoint(1, ContainerSave.Write(_cargo) ?? "[]", _stage, Sites.Face, _at, _yaw, _goal,
+            _launchFace, _launch, _destination, _hull.Hp, _glide, mount.Mounted, _crew.PilotKey, _crew.GunnerKey,
+            _open, _spin, _revsPerSecond, _verticalSpeed, _aboveSeconds, _reverse);
+        JsonSerializer.Serialize(stream, saved, Json);
+    }
+
+    /// <summary>
+    /// Original cargo-only saves contain a bare inventory array and still spawn normally.
     /// </summary>
     public void Read(Stream stream)
     {
         using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
-        ContainerSave.Read(reader.ReadToEnd(), _cargo, data.Items, data.FactionIndex);
+        string text = reader.ReadToEnd();
+        if (!text.TrimStart().StartsWith("[", StringComparison.Ordinal))
+        {
+            var saved = JsonSerializer.Deserialize<Checkpoint>(text, Json);
+            if (saved is not { Version: 1 } || !Enum.IsDefined(saved.Phase) || !Enum.IsDefined(saved.LaunchFace)
+                || saved.Hp is < 0 or > 300 || saved.Cargo is null) throw new InvalidDataException("Invalid scout save.");
+
+            _ = new SurfacePosition(saved.Face, saved.At.X, saved.At.Z, saved.At.Y).Zone;
+            _ = saved.Destination?.Zone;
+            text = saved.Cargo;
+            _pending = saved;
+        }
+
+        ContainerSave.Read(text, _cargo, data.Items, data.FactionIndex);
+    }
+
+    /// <summary>
+    /// Resume the saved leg with fresh clearance checks. An unoccupied helm cannot continue a powered leg.
+    /// </summary>
+    public void Ready(World world, bool fromSave)
+    {
+        if (_pending is not { } saved) return;
+        _pending = null;
+        if (saved.Phase == Stage.Waiting) return;
+
+        Sites.Face = saved.Face;
+        (_stage, _at, _yaw, _goal) = (saved.Phase, saved.At, saved.Yaw, saved.Goal);
+        (_launchFace, _launch, _destination) = (saved.LaunchFace, saved.Launch, saved.Destination);
+        (_glide, _open, _spin, _revsPerSecond) = (saved.Glide, saved.Open, saved.Spin, saved.Revs);
+        (_verticalSpeed, _aboveSeconds, _reverse) = (saved.VerticalSpeed, saved.AboveSeconds, saved.Reverse);
+        _hull.Damage(_hull.Hp - saved.Hp);
+        _crew.Restore(world, saved.Pilot, saved.Gunner);
+        mount.Equip(world, saved.Mounted);
+        _result = "Restored";
+        _crew.Carry(world, _at, _yaw);
+        _hull.Sync(world, _at, _yaw, Sites.Face);
     }
 
     #endregion

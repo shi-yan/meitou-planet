@@ -36,6 +36,21 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
     internal CharacterId Gunner { get; private set; } = CharacterId.None;
 
     /// <summary>
+    /// Persistent identities for the occupied stations. Never serialize world-local slots.
+    /// </summary>
+    internal LastingId PilotKey => Pilot.IsNone ? default : _pilotKey;
+
+    /// <summary>
+    /// Persistent bow occupant, including when the weapon is unmounted.
+    /// </summary>
+    internal LastingId GunnerKey => Gunner.IsNone ? default : _gunnerKey;
+
+    /// <summary>
+    /// Allocated at boarding, before save capture freezes the world's id table.
+    /// </summary>
+    LastingId _pilotKey, _gunnerKey;
+
+    /// <summary>
     /// Reuse the immutable station list until the crew changes. The pilot is the camera anchor.
     /// </summary>
     (CharacterId Pilot, CharacterId Gunner, CarrierStation[]? Seats) _published;
@@ -112,13 +127,38 @@ internal sealed class Crew(CarrierId carrier, Dictionary<string, float[]> pivots
             if (table.Cold(slot) is not { IsPlayer: true, ModHold: null, CarriedTurret: null, Aboard: null, InSomething: HeldState.None } cold) continue;
             if (CharacterFacts.Down(cold) || !cold.Carrying.IsNone) continue;
 
-            if (Pilot.IsNone) Pilot = id;
-            else Gunner = id;
+            var key = world.LastingIds.GetOrGive(id);
+            if (Pilot.IsNone) (Pilot, _pilotKey) = (id, key);
+            else (Gunner, _gunnerKey) = (id, key);
             cold.ModHold = _hold;
             count++;
         }
 
         return count == 0 ? "Select available crew near the hatch" : "Boarded";
+    }
+
+    /// <summary>
+    /// Restore the original stations independently. Missing occupants leave empty seats.
+    /// </summary>
+    internal void Restore(World world, LastingId pilot, LastingId gunner)
+    {
+        (Pilot, _pilotKey) = (Attach(world, pilot), pilot);
+        (Gunner, _gunnerKey) = (Attach(world, gunner), gunner);
+    }
+
+    /// <summary>
+    /// Never displace another carrier or attach a different character reusing a saved slot.
+    /// </summary>
+    CharacterId Attach(World world, LastingId key)
+    {
+        var id = world.LastingIds.Find(key);
+        var table = world.Characters;
+        if (!table.TryResolveNext(id, out int slot)) return CharacterId.None;
+        if (table.Cold(slot) is not { IsPlayer: true, ModHold: null, Aboard: null, InSomething: HeldState.None } cold)
+            return CharacterId.None;
+
+        cold.ModHold = _hold;
+        return id;
     }
 
     /// <summary>

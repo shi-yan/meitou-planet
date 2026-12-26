@@ -28,6 +28,11 @@ public static class BuildingSave
     public const string MeitouParent = "meitou parent";
 
     /// <summary>
+    /// Stable mount id for attached sites, including clan saves without a zone handle.
+    /// </summary>
+    internal const string MountKey = "meitou mounted on";
+
+    /// <summary>
     /// A player building's custom name (<see cref="BuildSite.CustomName"/>), a string of its GAMESTATE_BUILDING written only when set. Meitou's key,
     /// not the original's.
     /// </summary>
@@ -160,6 +165,7 @@ public static class BuildingSave
         var idOf = ParentIds(save, states, playerFactionId);
         var townOf = ReadTowns(save, reg, db, playerFactionId, playerIndex, population);
         var foreign = ForeignTownHands(save, states, playerFactionId, townOf);
+        Dictionary<BuildSite, FcsRecord>? foundations = terrain is null ? null : [];
         int made = 0;
         foreach (var zone in save.Zones.Values)
         {
@@ -187,7 +193,10 @@ public static class BuildingSave
                     : state.Bools.GetValueOrDefault("is inside building") && handles.Building(Hand.Read(state, "isInsideBuilding")) is { } building
                         ? idOf.GetValueOrDefault(building)
                         : null;
-                string? mount = handles.Building(Hand.Read(state, "mounted")) is { } stoodOn ? idOf.GetValueOrDefault(stoodOn) : null;
+                string? mount = state.Strings.GetValueOrDefault(MountKey);
+                if (mount is null && handles.Building(Hand.Read(state, "mounted")) is { } stoodOn)
+                    mount = idOf.GetValueOrDefault(stoodOn);
+
                 SiteLinks links;
                 if (townBuilt)
                 {
@@ -201,7 +210,8 @@ public static class BuildingSave
                     links = new SiteLinks(parent, mount, town, live ? townHand : null, live && foreign[(townHand.C, townHand.Cs)]);
                 }
 
-                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown, terrain);
+                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown);
+                foundations?.Add(site, state);
                 if (townBuilt) site.TownSiteIndex = townSiteIndex;
 
                 reg.Add(site);
@@ -209,6 +219,7 @@ public static class BuildingSave
             }
         }
 
+        PlanetSave.RebaseSites(reg, terrain, foundations);
         return made;
     }
 
@@ -1006,6 +1017,9 @@ public static class BuildingSave
     {
         if (world is not null) PlanetSave.WriteGround(world, state, new(site.Face, site.Position.X, site.Position.Z));
         PlanetSave.WriteFace(state, site.Face);
+        if (site.MountedOn is { } host) state.Strings[MountKey] = host;
+        else state.Strings.Remove(MountKey);
+
         state.Floats["world Y pos"] = site.Position.Y;
         state.Floats["construction progress"] = site.Progress;
         for (int i = 0; i < site.Materials.Length; i++)

@@ -230,13 +230,21 @@ After returning to the Hub, residents ran GoTo and Rest tasks. A move order took
 coordinates and active walk. Queued moves retain their destination face. A nearby standalone NPC
 on +X activates from its saved members even without a squad template. `meitou-planet.dat` stores
 the six terrain-presence flags and per-face edits. Keep the land/ocean layout when replacing terrain.
-In-flight bolts are transient.
+
+**Observed** in `ProjectileFlight` and `SaveCapture`. A new world starts with no in-flight bolts.
+Loading drops unresolved shots. Damage already applied remains part of the target's state.
 
 **Verified** by [ConstructionTests](../tests/Meitou.Tests/Simulation/ConstructionTests.cs) and PlanetGameplayTests.
 At the same X/Z, player sites on separate charts found separate outposts. Building plans, snapshots
 and save records carry the chart. A mounted turret accepts a worker on its own chart. A new save
 samples ground height at each actor and building. Changed ground on reload moves walkers to the
 new surface or sea level and shifts structures by the difference at each foundation.
+
+**Observed** in the local client with a replacement +X heightmap. Furniture and mounts follow
+the root foundation on their chart. A shack rose from 310.6 to 460 on a steep slope. Two stools
+on opposite sides retained their 4.9-unit offsets from its origin. A flooded oven followed the
+ground to 39.9 and its nearby worker surfaced at 100. All 18 site positions matched after a second
+save and reload. The worker at the +Y mine kept operating.
 
 **Observed** in the Vulkan client. A player placed a torch post on +X, reloaded the unfinished
 site, crossed to +Y and back, delivered a building material and completed the post.

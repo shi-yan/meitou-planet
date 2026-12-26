@@ -119,7 +119,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 |---|---|
 | `ask` | `ask <text>` |
 | `base-check` | `base-check` |
-| `build` | `build <type> <x> <z> [rotationDegrees] [--anyway] [--top]` (`--top`: on the highest walkable surface there, a carrier's open floor) |
+| `build` | `build <type> <x> <z> [rotationDegrees] [--anyway] [--top]` (`--top` attaches furniture to a visible building floor and otherwise uses the highest walkable surface, including a carrier floor) |
 | `build-list` | `build-list [text] [--all] [--limit n]` |
 | `building-info` | `building-info <building key>` |
 | `buildings` | `buildings [text]` |

@@ -1278,12 +1278,20 @@ sealed class BuildMode(PlayerInterface player)
     Quaternion GhostTilt(BuildServices host, BuildingBuildData building, bool level, Vector3? floorNormal, Vector2 at, (Vector2 Min, Vector2 Max) box)
     {
         var normal = level ? Vector3.UnitY : floorNormal ?? PlacementCheck.GroundNormal(host.Placement.Ground, at, _ghostYaw, box);
-        float angle = MathF.Acos(Math.Clamp(normal.Y, -1, 1)) * (building.GhostMatchesSlope ? 1 : _ghostTilt);
+        return PlacementRotation(building, normal, _ghostYaw, _ghostTilt);
+    }
+
+    /// <summary>
+    /// Apply the same slope limit and tilt to a cursor ghost and a control-channel placement.
+    /// </summary>
+    internal static Quaternion PlacementRotation(BuildingBuildData building, Vector3 normal, float yaw, float tiltFactor)
+    {
+        float angle = MathF.Acos(Math.Clamp(normal.Y, -1, 1)) * (building.GhostMatchesSlope ? 1 : tiltFactor);
         if (building.MaxSlope > 0) angle = MathF.Min(angle, building.MaxSlope * MathF.PI / 180);
 
         var axis = Vector3.Cross(Vector3.UnitY, normal);
         var tilt = axis.LengthSquared() < 1e-10f ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle);
-        return tilt * Quaternion.CreateFromAxisAngle(Vector3.UnitY, _ghostYaw);
+        return tilt * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
     }
 
     /// <summary>
