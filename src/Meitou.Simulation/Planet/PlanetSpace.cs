@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.World;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Movement;
@@ -224,6 +225,11 @@ public sealed class PlanetSpace
     /// </summary>
     void Walk(World world, int i, CharacterCold cold, ref CharacterHot actor)
     {
+        if (actor.Task == (byte)CharacterTask.GoTo && !cold.OrderMove && cold.GoalHeightAt == actor.Goal && float.IsFinite(cold.GoalHeight)
+            && KenshiNavigation.Covers(actor.Surface) && CageDestination(world, cold) is { Kind: Locks.FixtureKind.Cage } cage
+            && world.Buildings.OnWorkerFace(world, i, cage.Building) && world.SystemOf<MovementSystem>() is { } movement
+            && movement.WalkToCell(world, i, cold)) return;
+
         if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
         {
             var goal = cold.SurfaceGoal ?? PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
@@ -514,5 +520,35 @@ public sealed class PlanetSpace
             actor.Surface = point;
             return production.AtMachine(world, actor, site);
         };
+    }
+
+    /// <summary>
+    /// Only a local delivery or release uses a jail's native stairs. Ordinary movement stays on the surface route.
+    /// </summary>
+    static Locks.Fixture? CageDestination(World world, CharacterCold cold)
+    {
+        if (cold.Running is { Row: TaskType.ReleasePrisoner, Site: { } site }) return world.Fixtures.Find(site);
+        if (cold.Carrying.IsNone) return null;
+
+        var carrier = cold.Id;
+        if (world.SystemOf<Crime.ArrestSystem>() is { } police)
+        {
+            foreach (var arrest in police.Arrests)
+            {
+                if (arrest.Guard == carrier && arrest.Phase == Crime.ArrestPhase.Walk && arrest.Cage is { } id)
+                    return world.Fixtures.Find(id);
+            }
+        }
+
+        if (world.SystemOf<Kidnap.TownDutySystem>() is { } town)
+        {
+            foreach (var duty in town.Duties)
+            {
+                if (duty.Member == carrier && duty.Kind == Kidnap.TownDutyKind.Cage && duty.Target is { } id)
+                    return world.Fixtures.Find(id);
+            }
+        }
+
+        return null;
     }
 }

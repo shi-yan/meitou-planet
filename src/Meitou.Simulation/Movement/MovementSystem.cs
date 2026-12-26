@@ -2747,6 +2747,37 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     }
 
     /// <summary>
+    /// A home jail can stack cells over the same X/Z. Keep the native corridor's stairs and floor changes for the entire delivery.
+    /// Called instead of a surface step, only for the guard's local cage walk.
+    /// </summary>
+    internal bool WalkToCell(World world, int slot, CharacterCold cold)
+    {
+        if (Navigation.NavmeshWalkability.Of(world.Walkability) is not { } mesh) return false;
+
+        var table = world.Characters;
+        ref var actor = ref table.Next[slot];
+        if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
+        {
+            var goal = new Vector3(actor.Goal.X, GoalHeight(mesh, actor.Goal, cold.GoalHeight, true), actor.Goal.Y);
+            if (mesh.AwaitsMesh(goal.X, goal.Z) || mesh.AwaitsMesh(actor.Position.X, actor.Position.Z)) return true;
+
+            var path = mesh.FindPath(actor.Position, goal);
+
+            if (!path.Found || path.IsProvisional)
+            {
+                FailWalk(world, slot);
+                return true;
+            }
+
+            StopApproach(ref actor, cold);
+            TakePath(mesh, ref actor, cold, path);
+        }
+
+        MoveCharacter(world, slot, world.StepSeconds(slot), table.Previous[slot], ref actor, cold);
+        return true;
+    }
+
+    /// <summary>
     /// One character's step of <see cref="Move"/>: <paramref name="p"/> its last tick's state, <paramref name="n"/> the one it writes.
     /// </summary>
     void MoveCharacter(World world, int i, float dt, in CharacterHot p, ref CharacterHot n, CharacterCold cold)
@@ -3442,7 +3473,12 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         // Separation from the neighbours of the last tick, visited in the grid's fixed order.
         // Those within its radius + 40, as the original's avoidance list (FUN_14085a070): a smaller body finds a larger one round it and gives way.
         var push = new SeparationState { Table = world.Characters, Self = i, Own = Footprint(cold), Dt = dt };
-        if (!seated) world.Grid.QueryWithin(p.Position.X, p.Position.Z, SeparationReach(push.Own, dt), ref push, AddSeparation);
+        if (!seated)
+        {
+            float reach = SeparationReach(push.Own, dt);
+            if (world.Planet is null) world.Grid.QueryWithin(p.Position.X, p.Position.Z, reach, ref push, AddSeparation);
+            else world.Grid.QuerySurface(p.Surface, reach, ref push, AddSeparation);
+        }
 
         // One closing on its spot is not held off by the separation of a fighter.
         bool fights = s.Steering || cold.InCombat;
@@ -3615,6 +3651,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         if (other == s.Self) return;
 
         var all = s.Table.Previous;
+        if (all[s.Self].Surface.Face != all[other].Surface.Face) return;
+
         var selfPos = all[s.Self].Position;
         var otherPos = all[other].Position;
 
@@ -4263,7 +4301,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     static bool GoalOccupied(World world, int self, Vector3 goal)
     {
         var state = new OccupiedState { Table = world.Characters, Self = self, Goal = new Vector2(goal.X, goal.Z), GoalY = goal.Y };
-        world.Grid.Query(goal.X, goal.Z, 30, ref state, CoversGoal);
+        world.Grid.QueryHome(goal.X, goal.Z, 30, ref state, CoversGoal);
         return state.Found;
     }
 
@@ -4277,6 +4315,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         {
             return;
         }
+
+        if (!s.Table.OnHome(other)) return;
 
         var at = s.Table.Previous[other].Position;
         if (MathF.Abs(at.Y - s.GoalY) >= CombatSteering.FlockHeight) return;
