@@ -5,6 +5,18 @@ The first milestone is a **continuous low flight from Kenshi to a vegetated Mars
 Keep one clock, craft, crew and world throughout. The base planet leaves Mars free of seeded settlements,
 factions and NPCs. The separate face servers, projected landing zones and scripted globe replay are references.
 
+## Current gameplay scope
+
+**Observed** in the [planet client](planet.md#jobs-combat-and-saves). One world supports travel,
+settlements, production, combat, rescue and saves across charts. [Two remote clients](planet.md#single-world-simulation)
+can work on different continents. New terrain has no seeded towns or native population.
+
+**Observed** in [GameSaves](../src/Meitou.Game/Host/GameSaves.cs),
+[StandardSystems](../src/Meitou.Simulation/StandardSystems.cs) and
+[CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs). Planetary sessions omit standard dialogue,
+trade, police arrests, NPC abductions and stealth knockouts, including on Kenshi. Player loot and kidnapping
+orders, crime reports and bounties have [separate coverage](planet.md#jobs-combat-and-saves).
+
 ## Demo acceptance
 
 Board at the Hub, fly over Kenshi and out to sea, cross from +Y to +X, skim grassland and woodland,
@@ -119,6 +131,7 @@ as the baseline.
 | Survival and production | Mine [visible deposits](planet.md#biomes-weather-and-resources) and sustain the [bakery](planet.md#jobs-combat-and-saves) while working a second settlement. Repeat with populated Kenshi through harvest. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation | Keep home populations on +Y. Follow [travelling squads](planet.md#travelling-squads) through separation, combat, unloading, reactivation and death without duplicating actors. |
+| Town life | Complete conversations and shop trades. Check stealth knockouts, NPC captures, arrest, jail and release. |
 | Interactions and combat | Check [doors, locks, first aid, stealth, crime](planet.md#jobs-combat-and-saves), hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
 | Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and [building shadows](render-objects.md#fade-in) on both backends. |
 | Navigation and views | Verify [long trips and camera tracking](planet.md#jobs-combat-and-saves), picking across seams and [terrain and vegetation streaming](render-terrain.md#planetary-gameplay-window) when switching squads. |

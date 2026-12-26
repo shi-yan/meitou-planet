@@ -371,6 +371,24 @@ The fallback search expands at most 1,024 queue entries on a 9-unit tangent grid
 or long detours. Unqualified spatial objects and events belong to +Y. Planetary
 subscriptions follow squad members. The [separate processes](#native-face-worlds) exercise a different mode.
 
+### Dedicated server load
+
+**Observed** on Linux, i7-7700K, 32 GB RAM, Release, populated planetary save, three simulation
+threads, clans, on-demand navigation and local TCP. The server and bots shared the machine.
+A local [bot client](../src/Meitou.Simulation/Replication/Bots/BotClient.cs) variant confirmed
+character creation, selected configured town indices and tracked displacement. The stock bots
+left new clans [suspended](../src/Meitou.Simulation/OfflineProtection.cs) at creation.
+Each clan had one character and issued random short moves every six seconds on average.
+All moved at least ten units. Some destinations had no path.
+
+**Observed** in ten-second server profiles. Around the Hub, 100 clients averaged 30 ticks/s over
+20 seconds and 200 averaged 28.6 over a minute with about 4.5 MB/s total outgoing traffic.
+Four clients in four towns recovered to 28.3 ticks/s over 30 seconds after loading. Eight in eight
+towns triggered [Slowshift](simulation.md#server-scaling) and averaged 13.9 ticks/s over a minute.
+With 32 clients across 13 towns, throughput fell to 4.1 ticks/s in the last interval. These short runs
+cover movement and replication on +Y only. The server accepted configured town indices even though
+the remote creation snapshots showed an empty town list.
+
 ### Movement cost
 
 **Observed** in [PlanetRoutes](../src/Meitou.Simulation/Planet/PlanetRoutes.cs). Inland walkers
