@@ -2958,6 +2958,17 @@ public sealed class CharacterTable
     internal bool Planetary { get; set; }
 
     /// <summary>
+    /// Horizontal separation in the active world geometry.
+    /// </summary>
+    internal float Gap(in CharacterHot a, in CharacterHot b)
+    {
+        if (Planetary) return (float)PlanetSurface.Distance(a.Surface, b.Surface);
+
+        float dx = a.Position.X - b.Position.X, dz = a.Position.Z - b.Position.Z;
+        return MathF.Sqrt(dx * dx + dz * dz);
+    }
+
+    /// <summary>
     /// Current chart for local building and supply searches. Unbound records have no planetary address.
     /// </summary>
     internal PlanetFace WorkerFace(CharacterCold worker) =>

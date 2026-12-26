@@ -2174,7 +2174,18 @@ sealed class AgentOrders(PlayerInterface player)
     /// <summary>
     /// PickUpOrder: the selection lifts a downed character (carry them, or kidnap a stranger).
     /// </summary>
-    public bool ControlCarry(CharacterId target, out string message)
+    public bool ControlCarry(CharacterId target, out string message) => ControlCarry(target, false, out message);
+
+    /// <summary>
+    /// Use the same rescue input as the squad panel.
+    /// </summary>
+    internal bool ControlRescue(bool job, out string message) =>
+        ControlOrder(w => new Simulation.Carrying.RescueJobCommand(w, job) { Tick = player.Session.CommandTick }, "rescue", out message);
+
+    /// <summary>
+    /// The menu's Pick Up or Kidnap order.
+    /// </summary>
+    internal bool ControlCarry(CharacterId target, bool kidnap, out string message)
     {
         if (ControlCharacter(target) is not { } t)
         {
@@ -2188,7 +2199,7 @@ sealed class AgentOrders(PlayerInterface player)
             return false;
         }
 
-        return ControlOrder(w => new Simulation.Carrying.PickUpOrder(w, target) { Tick = player.Session.CommandTick },
+        return ControlOrder(w => new Simulation.Carrying.PickUpOrder(w, target) { Tick = player.Session.CommandTick, Kidnap = kidnap },
             $"carry {t.Name} {CharacterKey(target)}", out message);
     }
 

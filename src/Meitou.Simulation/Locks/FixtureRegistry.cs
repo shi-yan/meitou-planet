@@ -1346,6 +1346,8 @@ public sealed partial class FixtureRegistry
     {
         if (_byBuilding.ContainsKey(site.Id) || data.Db.Find(site.Record) is not { } record) return;
         var bed = BedDataOf(data.Db, record);
+        if (world.Planet is not null && bed is null && Doorless(data, site)) return;
+
         var own = Lockable(data.Db, record);
         if (record.GetReferences("doors").Count == 0 && bed is null && own is null) return;
         var faction = site.Owner >= 0 && site.Owner < data.Factions.Count ? data.FactionRecord(site.Owner) : null;
@@ -2861,6 +2863,56 @@ public sealed partial class FixtureRegistry
         int bestOrder = int.MaxValue;
         var regions = world.SystemOf<LockSystem>()?.Regions;
         bool filtered = world.BedFilters.Active;
+        foreach (var (f, order) in PlayerBedCandidates(at, table.Planetary))
+        {
+            if (f.Bed.Function != function || f.Owner < 0) continue;
+            int tenant = world.Players.InnRentals.TenantOfSite(f.Building);
+            float weight = tenant >= 0
+                ? (tenant == c.Faction ? 0.5f : 0)
+                : f.Owner == c.Faction ? 0.5f : relations is not null && relations.Knows(f.Owner) && relations.Knows(c.Faction)
+                    && relations.IsAlly(f.Owner, c.Faction) ? 0.01f : 0;
+            if (weight <= 0 && !filtered) continue;
+
+            if (table.Planetary)
+            {
+                if (PlanetSurface.Distance(table.Next[slot].Surface, BedAddress(world, f)) > BedSearchRange) continue;
+            }
+            else if (Vector2.DistanceSquared(at2, new Vector2(f.Position.X, f.Position.Z)) > r2) continue;
+
+            if (!IsFree(table, f) || !CanUseBed(world, sleeperSlot, f) || !Reachable(world, f, c.Faction) || skip?.Invoke(f) == true) continue;
+            if (refuse?.Invoke(f) == true) weight = 0;
+            if (filtered) weight = AdmittedWeight(world, slot, f, weight);
+            if (weight <= 0) continue;
+            if (f.Bed.Materials > 1) weight *= 3;
+            if (f.Indoors) weight *= 2;
+            if (regions?.CodeAt(f.Position) is > 0) weight *= InsideWallsBedFactor;
+            if (weight > bestWeight || (weight == bestWeight && order < bestOrder))
+                (best, bestWeight, bestOrder) = (f, weight, order);
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Player-built beds follow their site. Level beds stay on +Y.
+    /// </summary>
+    internal static SurfacePosition BedAddress(World world, Fixture bed) =>
+        new(world.Buildings.SiteFace(bed.Building), bed.Position.X, bed.Position.Z, bed.Position.Y);
+
+    /// <summary>
+    /// The flat index can prune by cell. Adjacent charts have unrelated coordinates, so check every occupied cell on a planet.
+    /// </summary>
+    IEnumerable<(Fixture Bed, int Order)> PlayerBedCandidates(Vector3 at, bool planetary)
+    {
+        var byCell = BedsByCell();
+        if (planetary)
+        {
+            foreach (var cell in byCell.Values)
+                foreach (var entry in cell) yield return entry;
+
+            yield break;
+        }
+
         float pad = BedSearchRange + 1e-3f;
         int x0 = BedCellOf(at.X - pad), x1 = BedCellOf(at.X + pad);
         int z0 = BedCellOf(at.Z - pad), z1 = BedCellOf(at.Z + pad);
@@ -2870,32 +2922,9 @@ public sealed partial class FixtureRegistry
             {
                 if (!byCell.TryGetValue(CellKey(cx, cz), out var list)) continue;
 
-                for (int i = 0; i < list.Count; i++)
-                {
-                    var (f, order) = list[i];
-                    if (f.Bed.Function != function || f.Owner < 0) continue;
-                    int tenant = world.Players.InnRentals.TenantOfSite(f.Building);
-                    float weight = tenant >= 0
-                        ? (tenant == c.Faction ? 0.5f : 0)
-                        : f.Owner == c.Faction ? 0.5f : relations is not null && relations.Knows(f.Owner) && relations.Knows(c.Faction)
-                            && relations.IsAlly(f.Owner, c.Faction) ? 0.01f : 0;
-                    if (weight <= 0 && !filtered || Vector2.DistanceSquared(at2, new Vector2(f.Position.X, f.Position.Z)) > r2)
-                        continue;
-
-                    if (!IsFree(table, f) || !CanUseBed(world, sleeperSlot, f) || !Reachable(world, f, c.Faction) || skip?.Invoke(f) == true) continue;
-                    if (refuse?.Invoke(f) == true) weight = 0;
-                    if (filtered) weight = AdmittedWeight(world, slot, f, weight);
-                    if (weight <= 0) continue;
-                    if (f.Bed.Materials > 1) weight *= 3;
-                    if (f.Indoors) weight *= 2;
-                    if (regions?.CodeAt(f.Position) is > 0) weight *= InsideWallsBedFactor;
-                    if (weight > bestWeight || (weight == bestWeight && order < bestOrder))
-                        (best, bestWeight, bestOrder) = (f, weight, order);
-                }
+                foreach (var entry in list) yield return entry;
             }
         }
-
-        return best;
     }
 
     /// <summary>
@@ -3518,6 +3547,7 @@ public sealed partial class FixtureRegistry
     {
         var table = world.Characters;
         if (bed.Kind != FixtureKind.Bed || !table.TryResolveNext(sleeper, out int s)) return false;
+        if (!world.Buildings.OnWorkerFace(world, s, bed.Building)) return false;
         var c = table.Cold(s)!;
         if (c.InSomething == HeldState.Bed && c.InWhat == bed.Id) return true;
         if (!IsFree(table, bed) || c.InSomething != HeldState.None || !c.CarriedBy.IsNone || !c.Carrying.IsNone)
@@ -3631,8 +3661,9 @@ public sealed partial class FixtureRegistry
     static void StandBeside(World world, int slot)
     {
         var at = world.Characters.Next[slot].Position;
-        if (world.Walkability.FloorNear(at.X, at.Z, at.Y, MovementSystem.FloorSlack) is not null) return;
-        if (IWalkability.ScanFloor(world.Walkability, at.X, at.Z, at.Y, MovementSystem.FloorSlack, BedFloorReach) is not { } floor)
+        var floors = world.Floors(world.Characters.Next[slot].Surface.Face, at);
+        if (floors.FloorNear(at.X, at.Z, at.Y, MovementSystem.FloorSlack) is not null) return;
+        if (IWalkability.ScanFloor(floors, at.X, at.Z, at.Y, MovementSystem.FloorSlack, BedFloorReach) is not { } floor)
             return;
 
         world.Characters.Next[slot].Position = floor;   // only the place: an order that got it up keeps its task and path

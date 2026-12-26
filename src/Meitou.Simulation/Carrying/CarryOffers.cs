@@ -285,7 +285,15 @@ public sealed class CarryOffers
             if (!table.TryResolveNext(id, out int slot) || slot == target || table.Cold(slot) is not { } cold) continue;
             if (cold.Faction != faction || !CarrySystem.CanCarryForOffer(world, cold)) continue;
 
-            float d2 = System.Numerics.Vector3.DistanceSquared(table.Next[slot].Position, at);
+            ref readonly var candidate = ref table.Next[slot];
+            float d2 = System.Numerics.Vector3.DistanceSquared(candidate.Position, at);
+            if (table.Planetary)
+            {
+                float gap = table.Gap(table.Next[target], candidate);
+                float rise = candidate.Position.Y - at.Y;
+                d2 = gap * gap + rise * rise;
+            }
+
             if (d2 >= bestD2) continue;
 
             best = slot;

@@ -45,7 +45,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     #region State
 
     /// <summary>
-    /// Register only player lifts and releases when the other jobs and targets still require planar navigation.
+    /// Use player-directed lifts, rescue jobs and loot orders without autonomous NPC searches or stealth knockouts.
     /// </summary>
     internal bool PlayerLiftsOnly { get; init; }
 
@@ -524,24 +524,13 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         : Friendly(world.Characters.Cold(carrier)!, world.Characters.Cold(body)!);
 
     /// <summary>
-    /// Horizontal separation in the active world geometry.
-    /// </summary>
-    static float Gap(CharacterTable table, in CharacterHot a, in CharacterHot b)
-    {
-        if (table.Planetary) return (float)PlanetSurface.Distance(a.Surface, b.Surface);
-
-        float dx = a.Position.X - b.Position.X, dz = a.Position.Z - b.Position.Z;
-        return MathF.Sqrt(dx * dx + dz * dz);
-    }
-
-    /// <summary>
-    /// Whether <paramref name="a"/> is within <paramref name="reach"/> of <paramref name="b"/> (<see cref="Gap"/>) on its floor: no more than
+    /// Whether <paramref name="a"/> is within <paramref name="reach"/> of <paramref name="b"/> (<see cref="CharacterTable.Gap"/>) on its floor: no more than
     /// <see cref="MovementSystem.FloorSlack"/> apart in height, so a body on the floor below is walked down to, not reached through the floor (#292).
     /// Outdoors at this reach the height only parts a cliff's top from its foot. A body's height is its ragdoll root's, which a big body holds well
     /// off the ground: the floor under it counts too (<see cref="FloorUnder"/>).
     /// </summary>
     static bool InReach(World world, in CharacterHot a, in CharacterHot b, float reach) =>
-        Gap(world.Characters, a, b) <= reach
+        world.Characters.Gap(a, b) <= reach
         && (Level(a.Position.Y, b.Position.Y) || Level(a.Position.Y, FloorUnder(world, b)));
 
     /// <summary>
@@ -574,11 +563,9 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
-        if (!PlayerLiftsOnly) CarryOffers.Step(world);
+        CarryOffers.Step(world);
         foreach (var command in commands)
         {
-            if (PlayerLiftsOnly && command is not (PickUpOrder { Kidnap: false } or PutDownOrder)) continue;
-
             switch (command)
             {
                 case PickUpOrder order:
@@ -608,7 +595,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
                 case CloseContainer when world.Players.SeatOf(command) is { } seat:
                     seat.OpenLoot = seat.OpeningLoot = CharacterId.None;
                     break;
-                case StealthKoOrder ko:
+                case StealthKoOrder ko when !PlayerLiftsOnly:
                     BeginKnockOut(world, ko);
                     break;
                 case PutDownOrder put:
@@ -790,7 +777,9 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     {
         var table = world.Characters;
         var cold = table.Cold(slot)!;
-        if (PlayerLiftsOnly && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject)) return OrderCheck.Gone;
+        if (PlayerLiftsOnly && order.Detail != RescueButton
+            && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject or TaskType.LootTarget or TaskType.KidnapOrder))
+            return OrderCheck.Gone;
 
         if (order.Detail == RescueButton)
         {
@@ -1038,7 +1027,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         foreach (var id in ids)
         {
             if (!table.TryResolveNext(id, out int s) || !accept(s)) continue;
-            float d = Gap(table, table.Next[s], table.Next[target]);
+            float d = table.Gap(table.Next[s], table.Next[target]);
             if (d < bestD)
             {
                 best = s;
@@ -1259,7 +1248,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             }
         }
         if (world.Beat(RestoreEveryTicks, TickPhases.CarryRestore)) RestoreLinks(world);
-        if (!PlayerLiftsOnly) LootWindow(world);
+        LootWindow(world);
         KeepLinks(world);
         if (PlayerLiftsOnly) return;
 
@@ -2262,7 +2251,11 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         {
             if (w == looter || w == victim || !next[w].Alive) continue;
             if (table.Cold(w) is not { Medical.Incapacitated: false } c || c.Faction != faction || !c.CarriedBy.IsNone) continue;
-            if (SightRay.Sees(world, w, looter, next[w].Position, at, AggroSystem.RangeOf(c, Settings.Sight)) > 0) return true;
+            float range = AggroSystem.RangeOf(c, Settings.Sight);
+            if (table.Planetary && table.Gap(next[w], next[looter]) > range) continue;
+
+            var target = table.Planetary ? Planet.SurfaceRay.Project(next[w].Surface, next[looter].Surface) : at;
+            if (SightRay.Sees(world, w, looter, next[w].Position, target, range) > 0) return true;
         }
         return false;
     }
@@ -2282,11 +2275,9 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     /// </summary>
     void IDecisionOwner.RegisterSources(DecisionSystem decisions)
     {
-        if (PlayerLiftsOnly) return;
-
         var jobs = new CarryJobs(this);
         decisions.RegisterJob(TaskType.FindAndRescueIfTheresBeds, jobs);
-        decisions.RegisterJob(TaskType.LootAnimalsJob, jobs);
+        if (!PlayerLiftsOnly) decisions.RegisterJob(TaskType.LootAnimalsJob, jobs);
     }
 
     /// <summary>
@@ -2631,9 +2622,16 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             && table.Cold(s) is { Medical: { Unconscious: true, Dead: false } } other && other.InSomething == Locks.HeldState.None
             && (!robotsOnly || other.Race is { IsRobot: true })
             && other.Fighter is not { IsAnimal: true } && other.Appearance?.Animal is null && Rescues(world, cold, other) && CanBeLifted(other);
-        void Consider(int s, Vector2 at)
+        void Consider(int s, Vector2 at, bool sensed = false)
         {
             float d2 = Vector2.DistanceSquared(here, at);
+            if (table.Planetary)
+            {
+                float distance = table.Gap(table.Next[i], table.Next[s]);
+                d2 = distance * distance;
+            }
+
+            if ((!sensed || table.Planetary) && d2 > sight2) return;
             if (d2 < best2 || d2 == best2 && best >= 0 && s < best)
             {
                 best = s;
@@ -2644,7 +2642,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             foreach (var e in senses.Entries)
                 if ((e.Tags & SenseTag.Ally) != 0 && (uint)e.Target < (uint)table.HighWater
                     && table.Next[e.Target].Generation == e.Generation && Qualifies(e.Target))
-                    Consider(e.Target, new Vector2(e.Place.X, e.Place.Z));
+                    Consider(e.Target, new Vector2(e.Place.X, e.Place.Z), sensed: true);
         if (candidates is not null)
         {
             for (int k = 0; k < candidates.Count; k++)
@@ -2652,7 +2650,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
                 int s = candidates[k];
                 if (!Qualifies(s)) continue;
                 var at = new Vector2(next[s].Position.X, next[s].Position.Z);
-                if (Vector2.DistanceSquared(here, at) <= sight2) Consider(s, at);
+                Consider(s, at);
             }
 
             return best;
@@ -2662,7 +2660,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         {
             if (!Qualifies(s)) continue;
             var at = new Vector2(next[s].Position.X, next[s].Position.Z);
-            if (Vector2.DistanceSquared(here, at) <= sight2) Consider(s, at);
+            Consider(s, at);
         }
         return best;
     }

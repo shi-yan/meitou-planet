@@ -49,15 +49,15 @@ internal static class PlanetDisplay
     /// <summary>
     /// Interpolate both ticks in the same frame. Reuse the local actors and copy only those projected through the boundary.
     /// </summary>
-    internal static IEnumerable<CharacterSnapshot> Actors(WorldSnapshot source, PlanetFace view, bool crewOnly)
+    internal static IEnumerable<CharacterSnapshot> Actors(WorldSnapshot source, PlanetFace view, bool interactive)
     {
         foreach (var actor in source.Characters)
         {
-            if (actor.Face != view && crewOnly && actor.HeldBy.IsNone) continue;
+            if (actor.Face != view && interactive && actor.HeldBy.IsNone && !actor.Down) continue;
 
             var p = actor.Position;
             var address = new SurfacePosition(actor.Face, p.X, p.Z, p.Y);
-            if (!PlanetSurface.TryView(view, address, crewOnly ? 128 : Reach, out var at, out double angle)) continue;
+            if (!PlanetSurface.TryView(view, address, interactive ? 128 : Reach, out var at, out double angle)) continue;
 
             var position = at.ToVector3();
             if (!actor.HeldBy.IsNone) position = Station(source, view, actor, position);

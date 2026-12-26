@@ -16,8 +16,8 @@ Node.js regenerates biome and moisture grids at launch.
 
 **Observed** with the installed game on Vulkan. This local playtest starts Wanderer with an initially empty mod list.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
-construction, combat and player pickup and put-down orders. The carry system excludes kidnapping,
-loot, rescue jobs and NPC finders in this mode. Original settlements belong to +Y. Mars has no seeded towns or residents.
+construction, combat and [player carry and rescue orders](#jobs-combat-and-saves).
+Original settlements belong to +Y. Mars has no seeded towns or residents.
 The camera uses one coordinate frame with a [bounded view across neighbouring charts](render-terrain.md#planetary-gameplay-window).
 It carries the [sky and ocean](render-water.md#planetary-crossings) through the same turn.
 
@@ -133,9 +133,23 @@ it showed 50% iron with a selectable heatmap. The same survey at sea returned fi
 
 **Observed** with a Mars bakery and a Kenshi stone mine in the same local game. The squad bar,
 member hotkeys and control channel use the full player roster. Selecting one worker changes the
-displayed chart. Picking, nearby objects and interaction targets stay local. In `observe --full`,
+displayed chart. In `observe --full`,
 read each member's position on its own `face`. Use `select c:slot.generation` then `step 1` while
 paused to inspect another settlement.
+
+**Observed** in [CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs) and the local client.
+Player loot, pickup, Kidnap, put-down and rescue orders run without the NPC loot and abduction
+finders or the crime system. Carry offers rank by arc distance and height. The interactive view includes
+downed bodies and crew within 128 chart units beyond the edge. The simulation uses the original address.
+
+**Observed** with a staged unconscious NPC near +Y (147380, 65430). Starting on +X, a swimmer
+crossed to +Y to loot a first-aid kit. Repeating the approach with Kidnap attached the same NPC.
+The swimmer returned to +X with the passenger and put them down there.
+
+**Observed** with a player-built +X camp bed. The permanent rescue job ignored an unconscious
+squadmate at matching X/Z on +Y, picked up a local patient and laid them in the bed. Reloading
+restored the patient asleep and the other member on +Y. The setup used debug knockouts, a sleeping
+bag and raised builder stats.
 
 **Observed** after saving with a miner at work and reloading. With the farmer selected, the mine
 advanced from 10% to 68%. With the miner selected, both crops grew and the Mars drill went from

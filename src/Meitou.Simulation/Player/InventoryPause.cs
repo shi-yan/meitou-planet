@@ -1,4 +1,3 @@
-using System.Numerics;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Movement;
@@ -109,19 +108,18 @@ public static class InventoryPause
         var next = table.Next;
         var factions = table.FactionColumn;
         int myFaction = factions[slot];
-        var at = Flat(next[slot].Position);
 
         foreach (int s in table.Slots(ColdColumn.InCombat))
         {
             if (s == slot || factions[s] != myFaction || !next[s].Alive) continue;
-            if (Vector2.Distance(at, Flat(next[s].Position)) > AllyReach) continue;
+            if (table.Gap(next[slot], next[s]) > AllyReach) continue;
             if (table.Cold(s) is { } ally && !Bodies.CharacterFacts.Down(ally)) return true;
         }
 
         foreach (int s in table.TaskSlots(CharacterTask.Attack))
         {
             if (s == slot || factions[s] != myFaction || !next[s].Alive) continue;
-            if (Vector2.Distance(at, Flat(next[s].Position)) > AllyReach) continue;
+            if (table.Gap(next[slot], next[s]) > AllyReach) continue;
             if (table.Cold(s) is { } ally && !Bodies.CharacterFacts.Down(ally)) return true;
         }
 
@@ -133,11 +131,6 @@ public static class InventoryPause
     /// </summary>
     static bool InCombat(CharacterTable table, int slot) =>
         table.Cold(slot)!.InCombat || table.Next[slot].Task == (byte)CharacterTask.Attack;
-
-    /// <summary>
-    /// A point on the ground plane (X, Z).
-    /// </summary>
-    static Vector2 Flat(Vector3 p) => new(p.X, p.Z);
 
     #endregion
 }

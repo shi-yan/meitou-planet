@@ -412,11 +412,15 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         var c = table.Cold(slot)!;
         // A bed stowed in a carrier's closed space or hibernated stands on no navmesh: the walk aims at the bed itself.
         bool stowed = world.Buildings.Find(bed.Building) is { Stowed: true } or { Hibernated: true };
-        var at = !stowed && world.Walkability.FloorNear(bed.Position.X, bed.Position.Z, bed.Position.Y, Settings.FloorSlack) is { } onFloor ? onFloor
-                : bed.Position;
+        var address = FixtureRegistry.BedAddress(world, bed);
+        var walk = world.Floors(address.Face, bed.Position);
+        var at = !stowed && walk.FloorNear(bed.Position.X, bed.Position.Z, bed.Position.Y, Settings.FloorSlack) is { } onFloor
+            ? onFloor
+            : bed.Position;
         var flat = new Vector2(at.X, at.Z);
         TaskStart.StepTo(table, slot, flat, MoveStart.Start(c));
         (c.GoalHeight, c.GoalHeightAt) = (at.Y, flat);
+        if (table.Planetary) c.SurfaceGoal = new(address.Face, at.X, at.Z, at.Y);
     }
 
     /// <summary>
@@ -491,13 +495,16 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         }
 
         var goal = new Vector2(bed.Position.X, bed.Position.Z);
-        float d = Vector2.Distance(new Vector2(n.Position.X, n.Position.Z), goal);
+        var destination = FixtureRegistry.BedAddress(world, bed);
+        float d = table.Planetary
+            ? (float)Data.World.PlanetSurface.Distance(n.Surface, destination)
+            : Vector2.Distance(new Vector2(n.Position.X, n.Position.Z), goal);
         bool walking = ((MoveFlags)n.Flags & MoveFlags.AnyPath) != 0;
         bool onTask = carrying ? n.Task == (byte)CharacterTask.GoTo || !walking && n.Task == (byte)CharacterTask.Idle
                 : n.Task == (byte)CharacterTask.Sleep;
         if (!onTask || walking && Vector2.Distance(n.Goal, goal) > Settings.Slack) return false;   // another order
         bool floor = MathF.Abs(n.Position.Y - bed.Position.Y) <= Settings.FloorSlack;
-        if (floor && (d <= bed.UseRange + Settings.Reach || !walking && d <= Settings.Slack))
+        if (n.Surface.Face == destination.Face && floor && (d <= bed.UseRange + Settings.Reach || !walking && d <= Settings.Slack))
         {
             if (walking) TaskStart.Stand(table, s);
             return carrying ? LayIn(world, s, c, t.Body, bed) : LieIn(world, s, c, bed);

@@ -552,7 +552,6 @@ public sealed partial class LockSystem
         if (reg.Count == 0 || data is null) return;
         foreach (var site in reg.All)
         {
-            if (world.Planet is not null && fixtures.Doorless(data, site)) continue;
             if (Standing(site) && !site.Destroyed && !site.Hibernated && (!site.Stowed || fixtures.Doorless(data, site)))
             {
                 fixtures.RegisterPlayerBuilding(world, data, site);

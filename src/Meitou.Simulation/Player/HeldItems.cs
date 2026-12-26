@@ -1037,11 +1037,12 @@ sealed class HeldItems(PopulationData? data)
     static bool Reaches(World world, PlayerSeat seat, HeldItem held, int s)
     {
         if (held.From.Holder == ItemHolder.Nowhere) return true;
-        if (Beside(world, held) is not var (from, _)) return false;
+        if (Beside(world, held) is not var (from, owner)) return false;
 
-        var at = world.Characters.Next[s].Position;
         float reach = HeldItemTheft.FromPlayerWindow(world, seat, held) ? GiveRange : StealRange;
-        if (Vector2.Distance(new(from.X, from.Z), new(at.X, at.Z)) <= reach) return true;
+        var origin = world.Characters.Next[owner];
+        origin.Position = from;
+        if (world.Characters.Gap(origin, world.Characters.Next[s]) <= reach) return true;
 
         world.Post(seat.Faction, "Out of trading range.");
         return false;

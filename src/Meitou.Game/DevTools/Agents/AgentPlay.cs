@@ -678,8 +678,8 @@ sealed class AgentPlay(GameHost host)
             + "it goes to the slot that takes it, a worn one back to the grid (name: exact, else part of it; see "
             + "observe.squad[].inventory)", ControlEquip);
 
-        add("carry", "carry <id>", "the selected characters pick up a downed character (a knocked-out or dead body, or a stranger: "
-            + "a kidnap)", ControlCarry);
+        add("carry", "carry <id> [--kidnap]", "pick up a character or explicitly issue the Kidnap order", ControlCarry);
+        add("rescue", "rescue [--job]", "look for a patient once or assign the permanent rescue job", ControlRescue);
 
         add("putdown", "putdown", "the selected characters put down whom they carry", ControlPutdown);
 
@@ -765,13 +765,31 @@ sealed class AgentPlay(GameHost host)
     void ControlCarry(IReadOnlyList<string> args, DevConsole con)
     {
         if (!Loaded(con)) return;
-        if (args.Count != 1 || !Character(args[0], con, "carry", out var id))
+        bool kidnap = args.Count == 2 && args[1] == "--kidnap";
+        if (args.Count != 1 && !kidnap)
         {
-            if (args.Count != 1) con.Error("usage: carry <c:slot.gen>");
+            con.Error("usage: carry <c:slot.gen> [--kidnap]");
             return;
         }
 
-        Result(con, host.Player.AgentOrders.ControlCarry(id, out string m), m);
+        if (!Character(args[0], con, "carry", out var id)) return;
+
+        Result(con, host.Player.AgentOrders.ControlCarry(id, kidnap, out string m), m);
+    }
+
+    /// <summary>
+    /// Issue the Rescue button or its permanent job.
+    /// </summary>
+    void ControlRescue(IReadOnlyList<string> args, DevConsole con)
+    {
+        if (!Loaded(con)) return;
+        if (args.Count != 0 && (args.Count != 1 || args[0] != "--job"))
+        {
+            con.Error("usage: rescue [--job]");
+            return;
+        }
+
+        Result(con, host.Player.AgentOrders.ControlRescue(args.Count != 0, out string m), m);
     }
 
     /// <summary>
@@ -1062,7 +1080,11 @@ sealed class AgentPlay(GameHost host)
         if (!SpawnAtRace(flags.RaceName, con, out string? raceId)) return;
 
         var before = new HashSet<CharacterId>(host.Player.AgentOrders.ControlCharactersNear(x, z).Select(c => c.Id));
-        var spawn = new DebugSpawn(npc.Id, new System.Numerics.Vector2(x, z), flags.FactionName, raceId) { Tick = host.Session.CommandTick };
+        var spawn = new DebugSpawn(npc.Id, new System.Numerics.Vector2(x, z), flags.FactionName, raceId)
+        {
+            Tick = host.Session.CommandTick,
+            Face = host.Session.CurrentSnapshot.ViewFace,
+        };
         host.Session.Enqueue(spawn);
         var pending = new ControlSpawn(host.AgentChannel.CurrentControlId ?? "0", before, x, z, ko, dead,
             Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency) { Aggro = aggro, Weapon = weaponId };

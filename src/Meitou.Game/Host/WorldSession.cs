@@ -136,7 +136,7 @@ public sealed class WorldSession : ClientSession
         {
             if (actor.Face == ViewFace) continue;
 
-            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, crewOnly: true).ToArray() };
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: true).ToArray() };
             break;
         }
 
@@ -145,7 +145,7 @@ public sealed class WorldSession : ClientSession
     }
 
     /// <summary>
-    /// Render-only snapshots include adjacent actors. UI, jobs and picking stay on the owning chart.
+    /// The interactive view includes nearby downed bodies and crew across a seam. Drawing includes other neighbours too.
     /// </summary>
     (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _drawNow, _drawBefore;
 
@@ -162,7 +162,7 @@ public sealed class WorldSession : ClientSession
 
         var view = previous ? PreviousSnapshot : CurrentSnapshot;
         if (view.Characters.Count != source.Characters.Count)
-            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, crewOnly: false).ToArray() };
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: false).ToArray() };
 
         cache = (source, ViewFace, view);
         return view;

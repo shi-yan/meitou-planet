@@ -124,7 +124,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `building-info` | `building-info <building key>` |
 | `buildings` | `buildings [text]` |
 | `camera` | `camera \| camera set [--pos x z] [--yaw d] [--pitch d] [--zoom v] \| rotate <deg> \| pitch <deg> \| zoom <v> \| focus <id \| x z> \| orbit <id \| x z> <yawDeg>  [--over <s>]` |
-| `carry` | `carry <id>` |
+| `carry` | `carry <id> [--kidnap]` (Pick Up, or the Kidnap order with its own success roll) |
 | `clear` | `clear` |
 | `clear-building` | `clear-building <building key>` |
 | `clan-accept` | `clan-accept [<seat>] [<from seat>] [id...]` |
@@ -210,6 +210,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `quit` | `quit` |
 | `ragdoll-dump` | `ragdoll-dump [--id <c:slot.gen>]` (the first selected character's ragdoll: each body's world place and each joint's twist and swing against its limits, degrees) |
 | `relation` | `relation <faction> <other\|all> [value]` (print two factions' relation both ways, or set it both ways, -100 to 100; `player` for the player's faction) |
+| `rescue` | `rescue [--job]` (one search, or assign the permanent rescue and bed jobs) |
 | `research` | `research [list \| queue <tech>]` |
 | `resume` | `resume` |
 | `say` | `say <text> [--id <c:slot.gen>]` |

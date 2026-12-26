@@ -31,13 +31,13 @@ static class ItemMoveReach
     internal static bool CharactersNear(PopulationData? towns, World world, int source, int taker, bool stealing = false)
     {
         var table = world.Characters;
-        Vector3 from = table.Next[source].Position, to = table.Next[taker].Position;
+        var from = table.Next[source].Position;
         var player = world.Players.OfOrFirst(table.Cold(world.Players.Includes(table.Cold(source)) ? source : taker));
         var face = table.Next[source].Surface.Face;
         bool flagged = stealing || Imprisoned(table.Cold(source)) || Imprisoned(table.Cold(taker))
             || face == default && Restricts(towns, world, from, player.Index);
         float reach = flagged ? ContainerAccess.TradingRange : Range;
-        if (face == table.Next[taker].Surface.Face && Vector2.Distance(new(from.X, from.Z), new(to.X, to.Z)) <= reach) return true;
+        if (table.Gap(table.Next[source], table.Next[taker]) <= reach) return true;
 
         world.Post(player, "Out of trading range.");
         return false;

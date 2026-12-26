@@ -648,7 +648,7 @@ public static class StandardSystems
             if (_population is not null && Has(StandardParts.Ai))
                 _systems.Add(StandardParts.None, _captives = new Kidnap.CaptiveSystem(_data, _combat, _o.Captives) { Kidnap = _kidnap });
 
-            if (Has(StandardParts.FirstAid))
+            if (Has(StandardParts.FirstAid) || _o.Planetary && _carry is not null && Has(StandardParts.Construction))
                 _systems.Add(StandardParts.None, _beds = new Locks.BedSystem(_data) { Carry = _carry });
 
             if (Has(StandardParts.Construction))
