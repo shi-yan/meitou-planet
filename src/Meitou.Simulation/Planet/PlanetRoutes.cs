@@ -273,6 +273,14 @@ internal sealed class PlanetRoutes
             }
         }
 
+        // The ordinary lattice can straddle a doorway. Retry close interaction goals with half the spacing and the same work bound.
+        if (route is null && arrived is not null && !search.Pending && grid is { } local && navigation.Mesh(start) is not null
+            && PlanetSurface.Distance(start, goal) <= WorldLayout.ZoneSize / 8)
+        {
+            search = new PlanetDetour(navigation, start, radius, fine: true);
+            route = search.Find(local, arrived);
+        }
+
         pending = search.Pending;
         if (reuse && search.Inland) Remember(request, new(route?.ToArray(), pending));
 

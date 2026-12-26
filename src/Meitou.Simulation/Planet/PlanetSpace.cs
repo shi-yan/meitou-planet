@@ -430,7 +430,7 @@ public sealed class PlanetSpace
         else
         {
             CharacterId? patient = schedule == PlanetRoutes.Schedule.Combat && actor.Task == (byte)CharacterTask.Treat ? cold.TreatTarget : null;
-            cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out pending, schedule, patient);
+            cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, TaskArrival(world, actor, cold), follower, out pending, schedule, patient);
         }
 
         if (pending && cold.SurfaceRoute is null) return WalkEnd.None;
@@ -490,11 +490,22 @@ public sealed class PlanetSpace
         cold.SurfaceSearchTick = world.Tick + (long)MathF.Ceiling(MovementSystem.RepathSeconds / world.TickSeconds);
 
     /// <summary>
-    /// A machine's preferred work point can be blocked for a walker with a footprint. Accept another reachable point only if
-    /// production would stop the moving hauler there, using the same chart, floor and use range as the next work tick.
+    /// A counter or work spot may block the exact goal. Accept only points at which the task itself stops the moving actor.
     /// </summary>
-    static Predicate<SurfacePosition>? HaulArrival(World world, CharacterHot actor, CharacterCold cold)
+    static Predicate<SurfacePosition>? TaskArrival(World world, CharacterHot actor, CharacterCold cold)
     {
+        if (actor.Task == (byte)CharacterTask.Talk && cold.OrderQueue.Front is { } order
+            && world.Characters.TryResolveNext(order.Target, out int t))
+        {
+            return point =>
+            {
+                if (point.Face != world.Characters.Next[t].Surface.Face) return false;
+
+                var at = new Vector3((float)point.X, (float)point.Height, (float)point.Z);
+                return Dialogue.DialogueSystem.InTalkRange(world, at, t, stopped: false);
+            };
+        }
+
         if (actor.Task != (byte)CharacterTask.Haul || cold.HaulSite is not { } site) return null;
         if (world.SystemOf<Production.ProductionSystem>() is not { } production) return null;
 

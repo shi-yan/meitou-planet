@@ -32,8 +32,8 @@ internal sealed class PlanetDoors(LockSystem locks) : IPausedCommandHandler
         foreach (var door in world.Fixtures.DoorFixtures)
         {
             if (door.OpenForEntry || door.Lock is { EffectivelyLocked: true } || world.Offline.Frozen(door.Owner)) continue;
-            if (world.Buildings.Find(door.Building) is not { } site || world.Fixtures.DoorSpotOf(door) is not { } spot) continue;
-            if (Approaching(world.Characters, site.Face, spot)) FixtureRegistry.OpenDoor(door);
+            if (world.Fixtures.DoorSpotOf(door) is not { } spot) continue;
+            if (Approaching(world.Characters, world.Buildings.SiteFace(door.Building), spot)) FixtureRegistry.OpenDoor(door);
         }
     }
 

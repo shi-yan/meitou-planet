@@ -7,7 +7,7 @@ namespace Meitou.Simulation.Planet;
 /// <summary>
 /// Bounded A* on the tangent plane at an obstruction. Project lattice nodes onto the sphere before testing any edge.
 /// </summary>
-internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition start, double radius)
+internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition start, double radius, bool fine = false)
 {
     /// <summary>
     /// Bound work for an enclosed actor across all slices.
@@ -103,7 +103,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// A clear destination and its native corridor are resolved on the simulation thread before any worker search.
     /// </summary>
-    internal readonly record struct Grid(SurfacePosition Target, bool Clear);
+    internal readonly record struct Grid(SurfacePosition Target, bool Clear, bool Intermediate = false);
 
     /// <summary>
     /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
@@ -129,7 +129,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         if (!clear && (Pending || !canStopShort)) return null;
         if (clear && Corridor(target) is { } path) return path;
 
-        grid = new(target, clear);
+        grid = new(target, clear, canStopShort && PlanetSurface.Distance(target, goal) > Spacing);
         return null;
     }
 
@@ -138,7 +138,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// </summary>
     internal Queue<SurfacePosition>? Find(Grid grid, Predicate<SurfacePosition>? arrived, bool inlandOnly = false, int pops = Budget)
     {
-        var (target, clear) = grid;
+        var (target, clear, intermediate) = grid;
         if (_popped == 0)
         {
             var root = new Node(default, start, 0, null);
@@ -152,6 +152,11 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
             _popped++;
             if (!ReferenceEquals(_best[node.Cell], node)) continue;
             if (node.Previous is { } parent && arrived?.Invoke(node.Point) == true) return Trace(parent, node.Point);
+
+            // A horizon sample can lie just inside a wall. Only a temporary leg can end nearby. The actor still keeps the actual goal.
+            if (intermediate && node.Previous is not null && PlanetSurface.Distance(node.Point, target) <= Spacing * 2)
+                return Trace(node.Previous, node.Point);
+
             if (clear && Check(node.Point, target) == Passage.Clear) return Trace(node, target);
 
             for (int dx = -1; dx <= 1; dx++)
@@ -226,7 +231,8 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// </summary>
     SurfacePosition Project(Cell cell)
     {
-        var offset = _frame.X * (cell.X * Spacing) + _frame.Z * (cell.Z * Spacing);
+        double step = fine ? Spacing / 2.0 : Spacing;
+        var offset = _frame.X * (cell.X * step) + _frame.Z * (cell.Z * step);
         return PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset);
     }
 
