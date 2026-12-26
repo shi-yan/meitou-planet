@@ -105,7 +105,7 @@ public sealed partial class PopulationSystem
 
             var at = unloading ? table.Previous[slot].Position : table.Next[slot].Position;
             bool captive = IsCaptive(world, cold);
-            if (!captive && !(unloading && LeftDown(cold, at))) continue;
+            if (!captive && !(unloading && LeftDown(world, cold, slot))) continue;
             if (squad.Members.Count == 1 && from.Persistent) break;
 
             if (captive || squad.Town >= 0 || cold.SlaveState == 1) SplitOff(world, squad, from, id, cold, at);
@@ -128,7 +128,7 @@ public sealed partial class PopulationSystem
             if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { } cold) continue;
 
             var at = table.Next[slot].Position;
-            if (!OutOfZone(at) || InView(world, slot)) SplitOff(world, squad, from, id, cold, at);
+            if (InMemberZone(world, table.Next[slot]) || InView(world, slot)) SplitOff(world, squad, from, id, cold, at);
         }
     }
 
@@ -137,8 +137,9 @@ public sealed partial class PopulationSystem
     /// such as a guard carried off and put down, is split off as a carried one is instead of leaving with his squad (#1085; the original keeps
     /// him only while he is on screen, <see cref="MemberInView"/>).
     /// </summary>
-    bool LeftDown(CharacterCold cold, Vector3 at) =>
-        KeepDowned && cold.DiedTick < 0 && cold.Medical is { Incapacitated: true, Dead: false } && !OutOfZone(at);
+    bool LeftDown(World world, CharacterCold cold, int slot) =>
+        KeepDowned && cold.DiedTick < 0 && cold.Medical is { Incapacitated: true, Dead: false }
+        && InMemberZone(world, world.Characters.Previous[slot]);
 
     /// <summary>
     /// The carried clause of the split (<c>FUN_14079c1c0</c>, <b>Verified</b>): a member carried by a character it does not regard as friendly (vfunc
@@ -291,7 +292,13 @@ public sealed partial class PopulationSystem
             if (p.State != PlatoonState.Loaded || world.Squads.Find(p.SquadId) is not { } squad) continue;
             if (SeparatedParent(world, p) is not { } parent || parent.Id == squad.Id) continue;
             if (PlaceOf(world, squad) is not { } here || PlaceOf(world, parent) is not { } there) continue;
-            if (Vector3.DistanceSquared(here, there) >= RejoinDistanceSquared) continue;
+            ref readonly var a = ref world.Characters.Next[here];
+            ref readonly var b = ref world.Characters.Next[there];
+            if (world.Planet is null)
+            {
+                if (Vector3.DistanceSquared(a.Position, b.Position) >= RejoinDistanceSquared) continue;
+            }
+            else if (world.Characters.Gap(a, b) >= MathF.Sqrt(RejoinDistanceSquared)) continue;
 
             foreach (var id in squad.Members.ToArray())
             {
@@ -360,13 +367,13 @@ public sealed partial class PopulationSystem
     /// <summary>
     /// Where a squad is: its leader, else its first member in the world (engine reading of the platoon's position).
     /// </summary>
-    static Vector3? PlaceOf(World world, Squad squad)
+    static int? PlaceOf(World world, Squad squad)
     {
         var table = world.Characters;
-        if (table.TryResolveNext(squad.Leader, out int leader)) return table.Next[leader].Position;
+        if (table.TryResolveNext(squad.Leader, out int leader)) return leader;
 
         foreach (var id in squad.Members)
-            if (table.TryResolveNext(id, out int slot)) return table.Next[slot].Position;
+            if (table.TryResolveNext(id, out int slot)) return slot;
 
         return null;
     }

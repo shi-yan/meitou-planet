@@ -83,7 +83,7 @@ public sealed partial class PopulationSystem
             if (p.Dead) continue;
 
             // A captive's stand-in does not travel (Platoon.Captive), so it meets nobody: prisoners in neighbouring cages do not fight.
-            if (p.Captive) continue;
+            if (p.Captive || PlanetPopulation.Travelling(world, p)) continue;
 
             // One the population is about to make is in the world, not off screen: a load's first tick runs before the loading step makes the
             // saved squads round the player, so a knocked-out squad lying there (strength 0) lost to any enemy saved beside it (#2292).

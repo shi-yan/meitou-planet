@@ -116,7 +116,7 @@ as the baseline.
 |---|---|
 | Survival and production | Mine [visible deposits](planet.md#biomes-weather-and-resources) and sustain the [bakery](planet.md#jobs-combat-and-saves) while working a second settlement. Repeat with populated Kenshi through harvest. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
-| NPC simulation | Keep home populations on +Y. Follow travelling squads through separation, combat, unloading, reactivation and death without duplicating actors. |
+| NPC simulation | Keep home populations on +Y. Follow [travelling squads](planet.md#travelling-squads) through separation, combat, unloading, reactivation and death without duplicating actors. |
 | Interactions and combat | Check doors, locks, first aid, stealth, crime, hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
 | Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and shadow continuity on both backends. |
 | Navigation and views | Verify long trips, picking, camera tracking and switching between distant squads. Check terrain and vegetation streaming with multiple occupied faces. |

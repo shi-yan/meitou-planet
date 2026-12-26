@@ -2331,8 +2331,20 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// The clauses of <see cref="KeepLoaded"/> that hold the squad whatever its members do: its place in the loaded box, or a player character
     /// carried.
     /// </summary>
-    bool KeepsPlace(World world, Squad squad, Vector2 at) =>
-        ZoneActivation.InLoadedBox(at.X, at.Y, _active) || PlayerCarryKeepsLoaded(world, squad);
+    bool KeepsPlace(World world, Squad squad, Vector2 at)
+    {
+        var interest = PlanetPopulation.Interest(world, squad);
+        bool nearby = interest == SurfaceInterest.Home ? ZoneActivation.InLoadedBox(at.X, at.Y, _active) : interest != SurfaceInterest.Away;
+        return nearby || PlayerCarryKeepsLoaded(world, squad);
+    }
+
+    /// <summary>
+    /// A remote body cannot be kept by a home zone at the same local coordinates.
+    /// </summary>
+    bool InMemberZone(World world, in CharacterHot actor) =>
+        world.Planet is null || actor.Surface.Face == PlanetFace.PositiveY
+            ? !OutOfZone(actor.Position)
+            : PlanetPopulation.Nearby(world, actor.Surface);
 
     /// <summary>
     /// Whether a member of the squad is in the loaded zones (<see cref="OutOfZone"/>): a squad the original no longer keeps stays active for it
@@ -2343,7 +2355,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         var table = world.Characters;
         foreach (var m in squad.Members)
         {
-            if (table.TryResolveNext(m, out int slot) && !OutOfZone(table.Next[slot].Position)) return true;
+            if (table.TryResolveNext(m, out int slot) && InMemberZone(world, table.Next[slot])) return true;
         }
 
         return false;

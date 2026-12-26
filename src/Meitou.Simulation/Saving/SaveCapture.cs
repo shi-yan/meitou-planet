@@ -1899,7 +1899,7 @@ public static partial class SaveCapture
         var p = sp.PlatoonId >= 0 ? world.Platoons.Find(sp.PlatoonId) : null;
         if (p is { Dead: true, State: PlatoonState.Loaded })
             return world.Squads.Find(p.SquadId) is not { } squad || !KeepsDeclared(world, squad.Members, p.Position);
-        if (p is { Dead: true }) return sp.Touched || !PlayerNear(world, p.Position);
+        if (p is { Dead: true }) return sp.Touched || !PlayerNear(world, p.Position, saved: sp);
         if (!MadeDead(sp) || p is { AwaitsLeave: true }) return false;   // one that regenerates is not declared dead: always written
 
         var lying = LyingDead(world, sp);
@@ -2614,8 +2614,10 @@ public static partial class SaveCapture
     /// Whether a squad of the player's is within 500 of a place (X, Z): the original's saver keeps a dead platoon then (<c>FUN_140372ef0</c>,
     /// 250000 squared).
     /// </summary>
-    static bool PlayerNear(World world, Vector2 at)
+    static bool PlayerNear(World world, Vector2 at, List<CharacterId>? bodies = null, SavedPlatoon? saved = null)
     {
+        if (world.Planet is not null) return NearBodies(world, bodies, saved);
+
         var table = world.Characters;
         foreach (var s in world.Squads.All)
         {
@@ -2628,12 +2630,37 @@ public static partial class SaveCapture
     }
 
     /// <summary>
+    /// A player beside any body can still loot it, even if both squad leaders are on another face.
+    /// </summary>
+    static bool NearBodies(World world, List<CharacterId>? bodies, SavedPlatoon? saved)
+    {
+        var table = world.Characters;
+        if (bodies is not null)
+        {
+            foreach (var id in bodies)
+                if (table.TryResolveNext(id, out int slot) && PlanetPopulation.Nearby(world, table.Previous[slot].Surface, 500)) return true;
+        }
+
+        if (saved is null) return false;
+        foreach (var member in saved.Members)
+        {
+            if (member.Gone) continue;
+
+            var at = member.Position ?? member.Source.Position;
+            var point = member.Surface ?? new SurfacePosition(PlanetFace.PositiveY, at.X, at.Z);
+            if (PlanetPopulation.Nearby(world, point, 500)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Whether a squad with no one left alive (<paramref name="dead"/>, its members) standing at <paramref name="at"/> (X, Z) is written with its
     /// dead: the original's saver (<c>FUN_140372ef0</c>) writes a declared-dead platoon only while a member is carried or a player's squad is
     /// within 500 of it (<see cref="PlayerNear"/>), and drops it otherwise.
     /// </summary>
     static bool KeepsDead(World world, List<CharacterId> dead, Vector2 at) =>
-        dead.Any(m => world.Characters.Cold(m.Slot) is { CarriedBy.IsNone: false }) || PlayerNear(world, at);
+        dead.Any(m => world.Characters.Cold(m.Slot) is { CarriedBy.IsNone: false }) || PlayerNear(world, at, dead);
 
     /// <summary>
     /// Where a squad of no platoon stood when its last member died (X, Z): that member's body, as the original's platoon place is the last one left

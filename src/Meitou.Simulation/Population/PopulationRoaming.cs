@@ -68,54 +68,17 @@ public sealed partial class PopulationSystem
     /// </summary>
     bool Wanted(World world, Platoon p)
     {
-        if (RemoteAnchor(world, p) is { } point)
-        {
-            var table = world.Characters;
-            for (int i = 0; i < table.HighWater; i++)
-            {
-                if (!table.Next[i].Alive || table.Cold(i) is not { IsPlayer: true }) continue;
-                if (PlanetSurface.Distance(table.Next[i].Surface, point) <= WorldLayout.ZoneSize) return true;
-            }
-
-            return false;
-        }
-
-        if (SuppressedByClear(world, p)) return false;
-        return ZoneActivation.InLoadedBox(p.Position.X, p.Position.Y, _active) || TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone);
+        var interest = PlanetPopulation.Interest(world, p);
+        return interest == SurfaceInterest.Home ? WantedAtHome(world, p) : interest != SurfaceInterest.Away;
     }
 
     /// <summary>
-    /// A remote squad follows planetary player proximity, independent of home-map zone activation.
+    /// Original town and zone activation.
     /// </summary>
-    static SurfacePosition? RemoteAnchor(World world, Platoon p)
+    bool WantedAtHome(World world, Platoon p)
     {
-        if (world.Planet is null) return null;
-
-        if (p.State == PlatoonState.Loaded && world.Squads.Find(p.SquadId) is { } squad)
-        {
-            var table = world.Characters;
-            foreach (var id in squad.Members)
-            {
-                if (!table.TryResolveNext(id, out int slot)) continue;
-                if (table.Next[slot].Surface is { Face: not PlanetFace.PositiveY } point) return point;
-            }
-        }
-        else if (p.Stored is { } stored)
-        {
-            foreach (var member in stored.Members)
-            {
-                if (member.Surface is { Face: not PlanetFace.PositiveY } point) return point;
-            }
-        }
-        else if (p.Saved is { } saved)
-        {
-            foreach (var member in saved.Members)
-            {
-                if (!member.Gone && member.Surface is { Face: not PlanetFace.PositiveY } point) return point;
-            }
-        }
-
-        return null;
+        if (SuppressedByClear(world, p)) return false;
+        return ZoneActivation.InLoadedBox(p.Position.X, p.Position.Y, _active) || TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone);
     }
 
     /// <summary>
@@ -136,8 +99,15 @@ public sealed partial class PopulationSystem
     /// </summary>
     bool Ready(World world, Platoon p)
     {
-        if (RemoteAnchor(world, p) is { } at) return world.Planet!.LoadedZones?.Contains(at.Zone) ?? true;
+        var interest = PlanetPopulation.Interest(world, p);
+        return interest == SurfaceInterest.Home ? ReadyAtHome(world, p) : interest == SurfaceInterest.Ready;
+    }
 
+    /// <summary>
+    /// Navigation readiness on the home map.
+    /// </summary>
+    bool ReadyAtHome(World world, Platoon p)
+    {
         if (TownBound(world, p) && _active.Contains(_data.Sites[p.Origin].Zone)) return TownZonesReady(_data.Sites[p.Origin]);
 
         return ZoneGate is not { } gate || gate(WorldLayout.ZoneOf(p.Position.X, p.Position.Y));
@@ -158,16 +128,15 @@ public sealed partial class PopulationSystem
     /// </summary>
     bool Dwelt(World world, Platoon p, float dt)
     {
-        if (!Ready(world, p)) return false;
-
-        // Remote zones use the surface streaming set. The trimmed box only describes Kenshi's flat activation grid.
-        if (world.Planet is not null && RemoteAnchor(world, p) is not null) return true;
+        var interest = PlanetPopulation.Interest(world, p);
+        if (interest != SurfaceInterest.Home) return interest == SurfaceInterest.Ready;
+        if (!ReadyAtHome(world, p)) return false;
 
         var zone = WorldLayout.ZoneOf(p.Position.X, p.Position.Y);   // the zone at the platoon's own position, as the original
         var (minX, minZ, maxX, maxZ) = ZoneActivation.TrimmedBox(zone, _active, ZoneActivation.ActivationTrim);
         if (p.Position.X < minX || p.Position.X > maxX || p.Position.Y < minZ || p.Position.Y > maxZ) p.DwellLeft = 2;
         else p.DwellLeft -= dt;
-        return p.DwellLeft < 0;
+        return p.DwellLeft < 0 && WantedAtHome(world, p);
     }
 
     #endregion
@@ -245,8 +214,8 @@ public sealed partial class PopulationSystem
         foreach (var p in _platoonBuffer)
         {
             // a campaign's are moved by it (they follow their leader, StandIn); its orphan timer counts here; a town's own moves only when hired
-            if (RemoteAnchor(world, p) is not null) continue;
-            if (p.State == PlatoonState.Unloaded && (!p.Pinned || PlatoonContracts.ContractOf(world, p) is not null)) _movers.Add(p);
+            if (p.State != PlatoonState.Unloaded || p.Pinned && PlatoonContracts.ContractOf(world, p) is null) continue;
+            if (!PlanetPopulation.Travelling(world, p)) _movers.Add(p);
         }
 
         world.ParallelFor((_movers.Count + MoversPerJob - 1) / MoversPerJob, job =>
@@ -288,7 +257,7 @@ public sealed partial class PopulationSystem
                         break;
                     }
 
-                    if (p.State == PlatoonState.Unloaded && Dwelt(world, p, dt) && Wanted(world, p) && !WithheldResidents.AllOut(p))
+                    if (p.State == PlatoonState.Unloaded && Dwelt(world, p, dt) && !WithheldResidents.AllOut(p))
                         Activate(world, p);
                     break;
                 case PlatoonState.Loaded:
@@ -556,6 +525,8 @@ public sealed partial class PopulationSystem
             }
 
             if (sp.State != PlatoonState.Unloaded || sp.Pinned || sp.Held || StandsStill(world, sp)) continue;
+
+            if (PlanetPopulation.Travelling(world, sp) || PlanetPopulation.Travelling(world, master)) continue;
 
             var to = master.Position - sp.Position;
             float d = to.Length();
@@ -1026,14 +997,18 @@ public sealed partial class PopulationSystem
         p.Position = PlatoonPosition(world, squad, p.Position);
         if (!p.Dead && (p.Faction < 0 || !_data.IsPlayerFaction(world, p.Faction)) && AllDead(world, squad)) DeclareDead(world, p, squad);
 
-        if (SuppressedByClear(world, p) && !PlayerCarryKeepsLoaded(world, squad))
+        var interest = PlanetPopulation.Interest(world, squad);
+        if (interest == SurfaceInterest.Home && SuppressedByClear(world, p) && !PlayerCarryKeepsLoaded(world, squad))
         {
             Unload(world, p, squad);
             return;
         }
 
         // Away from every active zone for long enough: only the stand-in goes on.
-        if (Wanted(world, p) || PlayerCarryKeepsLoaded(world, squad) || MemberDownInZone(world, p, squad)) p.UnloadAtTick = -1;
+        bool wanted = interest == SurfaceInterest.Home
+            ? WantedAtHome(world, p) || MemberDownInZone(world, p, squad)
+            : interest != SurfaceInterest.Away;
+        if (wanted || PlayerCarryKeepsLoaded(world, squad)) p.UnloadAtTick = -1;
         // A town's own squad keeps the town's grace (it leaves with its town), a hired one the original's timer, a roaming one the roaming grace.
         else if (p.UnloadAtTick < 0)
         {
@@ -1057,7 +1032,7 @@ public sealed partial class PopulationSystem
                 }
             }
 
-            if (!StaysActive(world, p, squad))
+            if (interest == SurfaceInterest.Away || !StaysActive(world, p, squad))
             {
                 Unload(world, p, squad);
                 return;
@@ -1349,10 +1324,18 @@ public sealed partial class PopulationSystem
         }
 
         var sum = Vector2.Zero;
+        int first = -1;
         int n = 0;
         foreach (var m in squad.Members)
         {
             if (!table.TryResolveNext(m, out int s) || table.Cold(s) is not { } cold || cold.DiedTick >= 0 || cold.Medical is { Dead: true }) continue;
+            if (first < 0) first = s;
+            if (world.Planet is not null && table.Previous[first].Surface.Face != table.Previous[s].Surface.Face)
+            {
+                var at = table.Previous[first].Position;
+                return new Vector2(at.X, at.Z);
+            }
+
             sum += new Vector2(table.Previous[s].Position.X, table.Previous[s].Position.Z);
             n++;
         }
@@ -1582,7 +1565,8 @@ public sealed partial class PopulationSystem
         // keeps its characters' places.
         var anchor = p.Stored?.Anchor ?? p.Saved?.Anchor;
         bool travelled = anchor is not { } a || Vector2.DistanceSquared(a, p.Position) > 1;
-        if (travelled && !TownBound(world, p) && !p.Wild) p.Position = ActivationSpot(world.Walkability, p.Position);
+        if (travelled && !TownBound(world, p) && !p.Wild && !PlanetPopulation.Travelling(world, p))
+            p.Position = ActivationSpot(world.Walkability, p.Position);
 
         ulong seed = world.Seed;
         var position = p.Position;

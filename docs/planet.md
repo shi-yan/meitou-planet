@@ -175,7 +175,23 @@ hit a target across it while ignoring a nearer chart coordinate on −Y. Bolts k
 On ocean charts a player walks into reach and lifts a squad mate across the seam. The pair crosses
 together, reloads with the carry link intact and puts the passenger down three units away across the edge.
 
-**Observed** in the simulation. Stored squads keep each member's surface address, including corpses.
+### Travelling squads
+
+**Observed** in [population streaming](../src/Meitou.Simulation/Population/PlanetPopulation.cs).
+Home squads use the [original grid and offscreen jobs](game/factions-squads-towns.md#off-screen-world).
+Travellers unload as a squad and retain individual surface addresses, including bodies. They wait
+in place outside the home map. A player within one zone width of any member can reactivate the
+squad when that member's terrain is ready. Separated squads rejoin by surface distance.
+
+**Observed** in a populated headless session. A knocked-out guard on +X unloaded while a player
+remained at matching X/Z on +Y. Returning brought back one guard who entered combat.
+After a forced death, saving with a nearby squadmate restored one lootable body. A player at
+matching X/Z on +Y alone did not keep it. A two-person town squad with one resident carried
+to +X and put down reloaded with one resident on each face, even with only the +Y resident nearby.
+
+### Bodies and persistence
+
+**Observed** in the simulation.
 Unstuck checks towns and building ownership on the actor's chart and moves a passenger with its carrier.
 A chart change before physics discards the old pose or proxy. During physics a free root crossing
 an edge moves the rig into the new frame, rotating body offsets, orientations and velocities together.

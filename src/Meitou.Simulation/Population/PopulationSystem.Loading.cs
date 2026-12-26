@@ -135,6 +135,7 @@ public sealed partial class PopulationSystem
         foreach (var member in saved.Members)
         {
             if (member.Gone || member.IsDead || !member.Unconscious) continue;
+            if (world.Planet is not null && member.Surface is { Face: not PlanetFace.PositiveY }) continue;
 
             var state = member.Source.GameState;
             if (HeldSave.StateOf(state) == HeldState.Imprisoned) continue;
