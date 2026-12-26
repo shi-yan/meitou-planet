@@ -139,6 +139,7 @@ public sealed class PlanetSpace
 
         Terrain.Stream(_active);
         Navigation.Stream(world, this);
+        world.Profile.Part("planet stream");
 
         var combat = world.SystemOf<Combat.CombatSystem>();
         bool nativeMovement = world.SystemOf<MovementSystem>() is not null;
@@ -167,7 +168,11 @@ public sealed class PlanetSpace
             Walk(world, i, cold, ref actor);
         }
 
+        world.Profile.Part("planet strides");
+        Navigation.Routes.Advance(world);
+        world.Profile.Part("planet detours");
         Navigation.Routes.Finish(world, this);
+        world.Profile.Part("planet followers");
     }
 
     /// <summary>
@@ -348,7 +353,8 @@ public sealed class PlanetSpace
         if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
 
         var request = new PlanetRoutes.Request(actor.Surface, target, radius);
-        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending);
+        bool slice = !cold.IsPlayer && actor.Task == (byte)CharacterTask.GoTo;
+        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, slice);
         if (cold.SurfaceRoute is not null || pending) return WalkEnd.None;
 
         if (pursuing) RetryLater(world, cold);

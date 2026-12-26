@@ -2215,7 +2215,12 @@ public sealed partial class World : IDisposable
         foreach (var p in _phases) if (p.Think is { } think) RunParallel(think, prof, TickProfile.Think, p.Index);
         ThinkWithoutMind(prof);
         foreach (var p in _phases) if (p.Move is { } move) RunParallel(move, prof, TickProfile.Move, p.Index);
-        Planet?.Move(this);
+        if (Planet is { } planet)
+        {
+            planet.Move(this);
+            prof?.Lap(TickProfile.Move);
+        }
+
         foreach (var b in _buffers) b.Reset();
 
         prof?.Lap(TickProfile.Act);

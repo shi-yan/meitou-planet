@@ -37,7 +37,7 @@ public sealed class PlanetWall
         var axis = Vector3d.Cross(_arc.Normal, step.Normal);
         if (axis.Length > 0 && (Crosses(axis) || Crosses(axis * -1))) return true;
 
-        double chord = 2 * StrictMath.Sin((_radius + footprint) / (2 * PlanetSurface.Radius));
+        double chord = Arc.UnitChord(_radius + footprint);
         return _arc.Near(step.A, chord) || _arc.Near(step.B, chord) || step.Near(_arc.A, chord) || step.Near(_arc.B, chord);
 
         bool Crosses(Vector3d point) => _arc.Contains(point) && step.Contains(point);
@@ -48,6 +48,11 @@ public sealed class PlanetWall
     /// </summary>
     internal readonly struct Arc
     {
+        /// <summary>
+        /// Unit sphere chord subtending a sea-level arc.
+        /// </summary>
+        internal static double UnitChord(double length) => 2 * StrictMath.Sin(length / (2 * PlanetSurface.Radius));
+
         /// <summary>
         /// Unit vectors for the endpoints and oriented great-circle pole.
         /// </summary>

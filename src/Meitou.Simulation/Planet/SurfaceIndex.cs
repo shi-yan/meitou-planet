@@ -15,7 +15,7 @@ internal sealed class SurfaceIndex<T>(double cellSize) where T : notnull
     /// <summary>
     /// Addresses for the exact arc test, keyed by native slot or tool traveller.
     /// </summary>
-    readonly Dictionary<T, SurfacePosition> _positions = [];
+    readonly Dictionary<T, (SurfacePosition Point, Vector3d Direction)> _positions = [];
 
     /// <summary>
     /// Empty buckets reused on rebuild.
@@ -42,11 +42,12 @@ internal sealed class SurfaceIndex<T>(double cellSize) where T : notnull
     /// </summary>
     public void Set(T id, SurfacePosition position)
     {
-        var next = Cell(position);
+        var direction = PlanetSurface.Direction(position);
+        var next = Cell(direction);
         if (_positions.TryGetValue(id, out var old))
         {
-            _positions[id] = position;
-            var previous = Cell(old);
+            _positions[id] = (position, direction);
+            var previous = Cell(old.Direction);
             if (previous == next) return;
 
             var bucket = _cells[previous];
@@ -57,7 +58,7 @@ internal sealed class SurfaceIndex<T>(double cellSize) where T : notnull
                 _free.Push(bucket);
             }
         }
-        else _positions.Add(id, position);
+        else _positions.Add(id, (position, direction));
 
         if (!_cells.TryGetValue(next, out var list)) _cells.Add(next, list = _free.TryPop(out var spare) ? spare : []);
         list.Add(id);
@@ -70,7 +71,9 @@ internal sealed class SurfaceIndex<T>(double cellSize) where T : notnull
     {
         if (!(radius >= 0) || !double.IsFinite(radius)) throw new ArgumentOutOfRangeException(nameof(radius));
 
-        var cell = Cell(centre);
+        var direction = PlanetSurface.Direction(centre);
+        var cell = Cell(direction);
+        double chord = PlanetWall.Arc.UnitChord(Math.Min(radius, PlanetSurface.HalfCircumference));
         var found = new List<T>();
         double reach = Math.Ceiling(radius / cellSize);
         double side = 2 * reach + 1;
@@ -95,16 +98,21 @@ internal sealed class SurfaceIndex<T>(double cellSize) where T : notnull
 
         void Include(T id)
         {
-            if (PlanetSurface.Distance(centre, _positions[id]) <= radius) found.Add(id);
+            var (point, other) = _positions[id];
+
+            // Chord length increases up to the antipode. Keep the exact arc comparison within roundoff of the inclusive boundary.
+            double difference = (direction - other).Length - chord;
+            const double tolerance = 1e-12;
+            if (difference < -tolerance || difference <= tolerance && PlanetSurface.Distance(centre, point) <= radius) found.Add(id);
         }
     }
 
     /// <summary>
     /// One key for each point regardless of which chart supplied it.
     /// </summary>
-    (int X, int Y, int Z) Cell(SurfacePosition point)
+    (int X, int Y, int Z) Cell(Vector3d direction)
     {
-        var p = PlanetSurface.Direction(point) * (PlanetSurface.Radius / cellSize);
+        var p = direction * (PlanetSurface.Radius / cellSize);
 
         return ((int)Math.Floor(p.X), (int)Math.Floor(p.Y), (int)Math.Floor(p.Z));
     }

@@ -381,13 +381,24 @@ left new clans [suspended](../src/Meitou.Simulation/OfflineProtection.cs) at cre
 Each clan had one character and issued random short moves every six seconds on average.
 All moved at least ten units. Some destinations had no path.
 
-**Observed** in ten-second server profiles. Around the Hub, 100 clients averaged 30 ticks/s over
+**Observed** before slicing NPC detours, in ten-second server profiles. Around the Hub, 100 clients averaged 30 ticks/s over
 20 seconds and 200 averaged 28.6 over a minute with about 4.5 MB/s total outgoing traffic.
 Four clients in four towns recovered to 28.3 ticks/s over 30 seconds after loading. Eight in eight
 towns triggered [Slowshift](simulation.md#server-scaling) and averaged 13.9 ticks/s over a minute.
-With 32 clients across 13 towns, throughput fell to 4.1 ticks/s in the last interval. These short runs
-cover movement and replication on +Y only. The server accepted configured town indices even though
-the remote creation snapshots showed an empty town list.
+The server accepted configured town indices even though the remote creation snapshots showed an empty town list.
+
+**Observed** with 32 simultaneous clients distributed cyclically over 13 spawn choices, same save
+and bot seeds, 105 seconds of local movement and replication on +Y. All three runs logged 1,277 town
+characters, compared with 40 around the Hub. Over the final six ten-second intervals, slicing NPC
+detours and indexing unit directions raised throughput from 4.3 to 29.7 ticks/s in both optimized runs. Mean simulation
+time fell from 231 to 20 ms/tick. Slowshift briefly selected 15 Hz during loading and recovered to 30.
+Blocked NPCs can wait longer for routes. These measurements exclude long-term settlement growth.
+
+**Observed** in a separate 80-second diagnostic with the same distribution and synchronous searches.
+Of 604 failed uncached NPC GoTo searches, 425 final destinations passed a stationary footprint
+check near the walker's floor. Of those, 233 exhausted the 1,024-entry limit, 190 ran out of
+reachable grid nodes and two failed before grid search. A long walk can fail at an intermediate
+target. A blocked final footprint alone does not identify the cause.
 
 ### Movement cost
 
@@ -399,6 +410,15 @@ stride. Independent inland NPC follower searches share the simulation workers. T
 the action phase and apply in slot order. Terrain streaming and actor writes stay on the tick thread.
 An NPC follower on a slower cadence can wait two seconds between failed searches while more than
 1,500 units behind its leader. Nearby actors, combatants and carriers keep the usual half second.
+
+**Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and PlanetRoutes.
+Blocked inland NPC GoTo orders try the native corridor first. Per tick, up to three new fallback
+searches get eight queue pops each and three older ones get 24 each, in submission order.
+Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route still attempts its
+direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.
+Local searches survive unrelated mesh publication when the surrounding nine zone stamps match.
+Player orders, attacks, followers and hauling bypass this queue. Tick profiles separate streaming,
+strides, detours and followers under movement.
 
 **Observed** with [planet-bench.py](../tools/planet-bench.py). Load the same save in a fresh Release
 client for each run. Use `--no-gpu --low-end --texture-quality 4 --no-audio --control-port 38742`

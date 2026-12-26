@@ -1,4 +1,5 @@
 using Meitou.Data.World;
+using Meitou.Simulation.Navigation;
 using static Meitou.Simulation.Planet.PlanetNavigation;
 
 namespace Meitou.Simulation.Planet;
@@ -9,9 +10,14 @@ namespace Meitou.Simulation.Planet;
 internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition start, double radius)
 {
     /// <summary>
-    /// Bound work for an enclosed actor. Search at a quarter of a navigation terrain cell.
+    /// Bound work for an enclosed actor across all slices.
     /// </summary>
-    const int Budget = 1024, Spacing = WorldLayout.SampleSpacing / 2;
+    internal const int Budget = 1024;
+
+    /// <summary>
+    /// Half a heightmap sample per lattice step.
+    /// </summary>
+    const int Spacing = WorldLayout.SampleSpacing / 2;
 
     /// <summary>
     /// Coordinates are relative to the starting frame, independent of chart orientation.
@@ -32,6 +38,40 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// Cheapest arrival at each lattice point.
     /// </summary>
     readonly Dictionary<Cell, Node> _best = [];
+
+    /// <summary>
+    /// Keep tie breaks and the total pop limit independent of the number of worker slices.
+    /// </summary>
+    int _serial, _popped;
+
+    /// <summary>
+    /// More work remains on the same lattice.
+    /// </summary>
+    internal bool More => _popped < Budget && _open.Count != 0;
+
+    /// <summary>
+    /// Conservatively bound all earlier sweep endpoints before resuming against a new mesh snapshot.
+    /// </summary>
+    bool _local = true;
+
+    /// <summary>
+    /// The central zone and its eight neighbours enclose arcs with endpoints less than half a zone from the start.
+    /// A longer detour restarts on any publication.
+    /// </summary>
+    internal bool Changed(NavWorld before, NavWorld after)
+    {
+        if (!_local) return true;
+
+        var centre = start.Zone.Local;
+        for (int dx = -1; dx <= 1; dx++)
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            var zone = new ZoneCoordinate(centre.X + dx, centre.Y + dz);
+            if (before.StampOf(zone) != after.StampOf(zone)) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Project each candidate relative to this fixed frame, including candidates beyond an edge.
@@ -96,15 +136,20 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// Each worker has its own queue and queries only the tick's inland mesh. Crossing the taper hands the search back to the tick thread.
     /// </summary>
-    internal Queue<SurfacePosition>? Find(Grid grid, Predicate<SurfacePosition>? arrived, bool inlandOnly = false)
+    internal Queue<SurfacePosition>? Find(Grid grid, Predicate<SurfacePosition>? arrived, bool inlandOnly = false, int pops = Budget)
     {
         var (target, clear) = grid;
-        var root = new Node(default, start, 0, null);
-        _best.Add(default, root);
-        _open.Enqueue(root, default);
-        int serial = 0;
-        for (int i = 0; i < Budget && _open.TryDequeue(out var node, out _); i++)
+        if (_popped == 0)
         {
+            var root = new Node(default, start, 0, null);
+            _best.Add(default, root);
+            _open.Enqueue(root, default);
+        }
+
+        int stop = Math.Min(Budget, _popped + pops);
+        while (_popped < stop && _open.TryDequeue(out var node, out _))
+        {
+            _popped++;
             if (!ReferenceEquals(_best[node.Cell], node)) continue;
             if (node.Previous is { } parent && arrived?.Invoke(node.Point) == true) return Trace(parent, node.Point);
             if (clear && Check(node.Point, target) == Passage.Clear) return Trace(node, target);
@@ -114,7 +159,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
             {
                 if (dx == 0 && dz == 0) continue;
 
-                Visit(node, new(node.Cell.X + dx, node.Cell.Z + dz), target, serial++, inlandOnly);
+                Visit(node, new(node.Cell.X + dx, node.Cell.Z + dz), target, _serial++, inlandOnly);
                 if (inlandOnly && !Inland) return null;
             }
         }
@@ -156,6 +201,8 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         if (_best.TryGetValue(cell, out var known) && known.Cost <= cost) return;
         Inland = Inland && KenshiNavigation.Covers(point);
         if (inlandOnly && !Inland) return;
+
+        if (Math.Max(Math.Abs(point.X - start.X), Math.Abs(point.Z - start.Z)) >= WorldLayout.ZoneSize / 2) _local = false;
 
         var passage = navigation.Sweep(parent.Point, point, radius, out double height);
         if (passage == Passage.Pending) Pending = true;
