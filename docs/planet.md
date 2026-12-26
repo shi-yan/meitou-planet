@@ -381,20 +381,22 @@ left new clans [suspended](../src/Meitou.Simulation/OfflineProtection.cs) at cre
 Each clan had one character and issued random short moves every six seconds on average.
 All moved at least ten units. Some destinations had no path.
 
-**Observed** before slicing NPC detours, in ten-second server profiles. Around the Hub, 100 clients averaged 30 ticks/s over
-20 seconds and 200 averaged 28.6 over a minute with about 4.5 MB/s total outgoing traffic.
-Four clients in four towns recovered to 28.3 ticks/s over 30 seconds after loading. Eight in eight
-towns triggered [Slowshift](simulation.md#server-scaling) and averaged 13.9 ticks/s over a minute.
-The server accepted configured town indices even though the remote creation snapshots showed an empty town list.
+**Observed** on +Y with the same save, bot seeds and 13 cyclic spawn choices. Each 105-second run
+logged 1,277 town characters. Means cover the final six ten-second intervals. Baseline includes
+sliced NPC searches. Single-character clans exercise obstacle memory independently of squad routing.
 
-**Observed** with 32 simultaneous clients distributed cyclically over 13 spawn choices, same save
-and bot seeds, 105 seconds of local movement and replication on +Y. All three runs logged 1,277 town
-characters, compared with 40 around the Hub. Over the final six ten-second intervals, slicing NPC
-detours and indexing unit directions raised throughput from 4.3 to 29.7 ticks/s in both optimized runs. Mean simulation
-time fell from 231 to 20 ms/tick. Slowshift briefly selected 15 Hz during loading and recovered to 30.
-Blocked NPCs can wait longer for routes. These measurements exclude long-term settlement growth.
+| Clients | Baseline ticks/s | Shared obstacles ticks/s | Baseline ms/tick | Shared obstacles ms/tick |
+| --- | ---: | ---: | ---: | ---: |
+| 32 | 29.7 | 29.9 | 19.7 | 13.5 |
+| 64 | 29.2 | 21.9, 21.5 | 22.3 | 20.1, 20.3 |
+| 100 | 15.0 | 23.8 | 29.0 | 20.3 |
 
-**Observed** in a separate 80-second diagnostic with the same distribution and synchronous searches.
+**Observed** in server logs. [Slowshift](simulation.md#server-scaling) recovered later in both
+64-client runs with shared obstacles. All three loads ended at 29–30 ticks/s over their last
+two intervals. These short runs exclude sustained combat and settlement growth. An earlier
+200-client run concentrated at the Hub logged 40 town characters and averaged 28.6 ticks/s.
+
+**Observed** in a separate 80-second diagnostic with 32 clients and synchronous searches.
 Of 604 failed uncached NPC GoTo searches, 425 final destinations passed a stationary footprint
 check near the walker's floor. Of those, 233 exhausted the 1,024-entry limit, 190 ran out of
 reachable grid nodes and two failed before grid search. A long walk can fail at an intermediate
@@ -402,11 +404,24 @@ target. A blocked final footprint alone does not identify the cause.
 
 ### Movement cost
 
+**Observed** in [NavmeshWalkability](../src/Meitou.Simulation/Navigation/NavmeshWalkability.Slide.cs).
+Planetary walkers share the ordered blocked edges of nearby polygon cells by zone stamp and door
+version. Each checks its own floor, direction and radius. The cache holds no meshes or saved state.
+
+**Observed** in [PlanetSquadRoute](../src/Meitou.Simulation/Planet/PlanetSquadRoute.cs).
+A multi-character inland move can share the first detour for trips of at least 200 units, with
+starts within 200 and destinations within 80. Each member checks the remaining legs against live
+geometry and retains its own destination. A failed join falls back to an individual search.
+Members try the shared path at most once per order. In a no-GPU playcheck near the Hub, two
+selected characters starting ten units apart shared three waypoints and finished within 13 chart
+units of their click. Other clicks still failed when neither character found a route.
+
 **Observed** in [PlanetRoutes](../src/Meitou.Simulation/Planet/PlanetRoutes.cs). Inland walkers
 can reuse a detour for identical endpoints, floors and footprint. This includes waiting for a
 missing tile. Publishing a mesh, changing a door or replacing walls invalidates the results.
-External zone gates and machine-specific haul checks bypass the cache. Walkers still sweep every
-stride. Independent inland NPC follower searches share the simulation workers. They finish before
+External zone gates and machine-specific haul checks bypass the route cache. A short blocked inland
+GoTo stride can reuse an identical rejection until collision inputs change. Pending strides are retried.
+Independent inland NPC follower searches share the simulation workers. They finish before
 the action phase and apply in slot order. Terrain streaming and actor writes stay on the tick thread.
 An NPC follower on a slower cadence can wait two seconds between failed searches while more than
 1,500 units behind its leader. Nearby actors, combatants and carriers keep the usual half second.

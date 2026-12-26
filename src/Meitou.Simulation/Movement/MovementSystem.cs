@@ -818,7 +818,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     void GiveSurfaceMove(World world, MoveOrder order)
     {
         var table = world.Characters;
-        foreach (var id in world.Ordered(order, order.Characters))
+        var members = world.Ordered(order, order.Characters);
+        var group = members.Count > 1 ? new Planet.PlanetSquadRoute() : null;
+        foreach (var id in members)
         {
             if (!table.TryResolveNext(id, out int slot)) continue;
 
@@ -829,6 +831,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
 
             var entry = MoveEntry(point, FacingOf(order, id));
             entry.Face = face;
+            entry.SurfaceGroup = group;
             table.Cold(slot)!.FollowOrder = CharacterId.None;
             PlayerOrders.Give(world, slot, entry, order.Queued);
         }

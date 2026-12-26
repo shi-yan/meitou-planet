@@ -24,7 +24,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     /// <summary>
     /// The mesh snapshot used for every actor throughout this tick.
     /// </summary>
-    internal NavmeshWalkability Walk { get; } = new(service.Walkability);
+    internal NavmeshWalkability Walk { get; } = new(service.Walkability) { Obstacles = new() };
 
     /// <summary>
     /// Zones requested by at least one active actor.
@@ -39,8 +39,8 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     /// <summary>
     /// The original heightmap and level placements coincide only inland of the coastal taper.
     /// </summary>
-    internal static bool Covers(SurfacePosition p) =>
-        p.Face == Home && Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) <= WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth;
+    internal static bool Covers(SurfacePosition p, double margin = 0) =>
+        p.Face == Home && Math.Max(Math.Abs(p.X), Math.Abs(p.Z)) <= WorldLayout.HalfWorldSize - PlanetTerrain.CoastWidth - margin;
 
     /// <summary>
     /// Unqualified level data ends at the taper. Runtime-only charts build over the tapered ground itself.

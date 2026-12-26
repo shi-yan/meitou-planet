@@ -212,6 +212,11 @@ public sealed class OrderEntry(TaskType row, IOrderOwner owner)
     internal SquadRoute? SquadRoute { get; set; }
 
     /// <summary>
+    /// The local detour offered to other members of this surface move. Consumed once per walker.
+    /// </summary>
+    internal Planet.PlanetSquadRoute? SurfaceGroup { get; set; }
+
+    /// <summary>
     /// Pace shared only while running this move. Independent of the HUD's persistent speed mode.
     /// </summary>
     internal int RunGroup { get; set; } = -1;

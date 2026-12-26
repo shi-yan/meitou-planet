@@ -13,7 +13,7 @@ internal sealed class SquadRoute
     /// <summary>
     /// Nearby starts and scattered goals only. Leave short adjustments to individual pathfinding.
     /// </summary>
-    const float StartReach = 200, GoalReach = 80;
+    internal const float StartReach = 200, GoalReach = 80;
 
     /// <summary>
     /// The surface shared by the walkers.

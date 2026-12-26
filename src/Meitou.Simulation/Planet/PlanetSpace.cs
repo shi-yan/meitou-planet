@@ -299,7 +299,9 @@ public sealed class PlanetSpace
             double travel = Math.Min(Math.Min(remaining, budget), WorldLayout.ZoneSize);
             var step = motion.Advance(travel);
             var point = travel == remaining ? goal : step.Position;
-            var passage = Navigation.Sweep(actor.Surface, point, radius, out double height);
+            var passage = actor.Task == (byte)CharacterTask.GoTo
+                ? Navigation.Routes.Stride(Navigation, new(actor.Surface, point, radius), out double height)
+                : Navigation.Sweep(actor.Surface, point, radius, out height);
             if (passage == PlanetNavigation.Passage.Pending) return WalkEnd.None;
             if (passage == PlanetNavigation.Passage.Blocked)
             {
@@ -308,10 +310,9 @@ public sealed class PlanetSpace
                 PlanetRoutes.Follower? follower = actor.Surface == start && actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer
                     ? new(cold.Id.Slot, speed, seconds)
                     : null;
-                var result = Replan(world, actor, cold, target, radius, follower);
+                var result = Replan(world, actor, cold, target, radius, follower, out searched);
                 if (cold.SurfaceRoute is null) return result;
 
-                searched = true;
                 continue;
             }
 
@@ -346,20 +347,42 @@ public sealed class PlanetSpace
     /// Space out failed pursuit searches while the direct stride remains blocked. Missing geometry can arrive on the next tick.
     /// </summary>
     WalkEnd Replan(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius,
-        PlanetRoutes.Follower? follower)
+        PlanetRoutes.Follower? follower, out bool searched)
     {
+        searched = true;
         cold.SurfaceRoute = null;
         bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
         if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
 
         var request = new PlanetRoutes.Request(actor.Surface, target, radius);
+        var group = TakeGroup(actor, cold);
+        if (group?.Join(Navigation, request) is { } joined)
+        {
+            // A shorter first stride can still fail. Give this member its own search before failing the order.
+            cold.SurfaceRoute = joined;
+            searched = false;
+            return WalkEnd.None;
+        }
+
         bool slice = !cold.IsPlayer && actor.Task == (byte)CharacterTask.GoTo;
         cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, slice);
+        if (cold.SurfaceRoute is { } path) group?.Offer(request, path);
         if (cold.SurfaceRoute is not null || pending) return WalkEnd.None;
 
         if (pursuing) RetryLater(world, cold);
 
         return WalkEnd.Failed;
+    }
+
+    /// <summary>
+    /// A member can try the shared detour once. A later obstruction always gets an independent search.
+    /// </summary>
+    static PlanetSquadRoute? TakeGroup(in CharacterHot actor, CharacterCold cold)
+    {
+        if (actor.Task != (byte)CharacterTask.GoTo || !cold.OrderMove || cold.OrderQueue.Front is not { SurfaceGroup: { } group } entry) return null;
+
+        entry.SurfaceGroup = null;
+        return group;
     }
 
     /// <summary>

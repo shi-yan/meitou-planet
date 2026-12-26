@@ -41,6 +41,11 @@ internal sealed class PlanetRoutes
     readonly Dictionary<Request, Answer> _blocked = [];
 
     /// <summary>
+    /// Blocked first strides while walkers wait for a route. A neighbouring stride or a different footprint still gets a full sweep.
+    /// </summary>
+    readonly HashSet<Request> _stops = [];
+
+    /// <summary>
     /// The immutable set of published home tiles.
     /// </summary>
     NavWorld? _mesh;
@@ -133,6 +138,33 @@ internal sealed class PlanetRoutes
         _doors = walk?.Doors.Version ?? 0;
         _routes.Clear();
         _blocked.Clear();
+        _stops.Clear();
+    }
+
+    /// <summary>
+    /// Remember a known obstruction only for a short, exact inland step on the same collision snapshot.
+    /// </summary>
+    internal PlanetNavigation.Passage Stride(PlanetNavigation navigation, Request step, out double height)
+    {
+        var (from, to, radius) = step;
+        const int margin = WorldLayout.SampleSpacing;
+        bool reuse = _mesh is not null && navigation.Loaded is null && navigation.Kenshi?.Walk.Doors.Version == _doors
+            && KenshiNavigation.Covers(from, margin) && KenshiNavigation.Covers(to, margin)
+            && Math.Max(Math.Abs(from.X - to.X), Math.Abs(from.Z - to.Z)) < margin;
+        if (reuse && _stops.Contains(step))
+        {
+            height = from.Height;
+            return PlanetNavigation.Passage.Blocked;
+        }
+
+        var result = navigation.Sweep(from, to, radius, out height);
+        if (reuse && result == PlanetNavigation.Passage.Blocked)
+        {
+            if (_stops.Count >= Capacity * 8) _stops.Clear();
+            _stops.Add(step);
+        }
+
+        return result;
     }
 
     /// <summary>

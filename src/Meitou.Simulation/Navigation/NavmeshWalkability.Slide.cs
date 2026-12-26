@@ -161,86 +161,145 @@ public sealed partial class NavmeshWalkability
     }
 
     /// <summary>
+    /// Planetary movement can share the uncrossable edges in a patch across walkers and path workers.
+    /// </summary>
+    internal WallMemory? Obstacles { get; init; }
+
+    /// <summary>
+    /// One directed edge. Polygon order matters for equal-time hits.
+    /// </summary>
+    internal readonly record struct Edge(int Polygon, int Side);
+
+    /// <summary>
+    /// A rectangle in one zone's polygon index.
+    /// </summary>
+    internal readonly record struct Patch(int X0, int Z0, int X1, int Z1);
+
+    /// <summary>
+    /// Cache only topology. Each sweep still tests its own floor, direction and footprint. Immutable entries never retain the meshes.
+    /// </summary>
+    internal sealed class WallMemory
+    {
+        /// <summary>
+        /// Zone stamps also change when a border neighbour changes. The door counter covers temporarily closed passages.
+        /// </summary>
+        sealed record Entry(long Stamp, int Doors, Patch Area, Edge[] Edges);
+
+        /// <summary>
+        /// A collision evicts only one patch. Concurrent misses may compute the same ordered list independently.
+        /// </summary>
+        readonly Entry?[] _entries = new Entry[16384];
+
+        /// <summary>
+        /// Publish only complete lists. Restrict storage to short strides, which touch at most two cells on each axis.
+        /// </summary>
+        internal Edge[] Read(NavWorld world, int slot, ZoneCoordinate zone, NavDoors doors, Patch area)
+        {
+            long stamp = world.StampOf(zone);
+            int version = doors.Version;
+            int index = HashCode.Combine(stamp, area) & (_entries.Length - 1);
+            var hit = Volatile.Read(ref _entries[index]);
+            if (hit is not null && hit.Stamp == stamp && hit.Doors == version && hit.Area == area) return hit.Edges;
+
+            var edges = new List<Edge>();
+            Collect(world, slot, doors, area, default, 0, null, edges);
+            var entry = new Entry(stamp, version, area, edges.ToArray());
+            Volatile.Write(ref _entries[index], entry);
+            return entry.Edges;
+        }
+    }
+
+    /// <summary>
     /// The walls within <paramref name="reach"/> of <paramref name="from"/> (XZ) at about its height, over the loaded zones round it.
     /// </summary>
     void GatherWalls(NavWorld w, Vector3 from, float reach, List<Wall> walls)
     {
-        var doors = Doors;
         var lo = WorldLayout.ZoneOf(from.X - reach, from.Z - reach);
         var hi = WorldLayout.ZoneOf(from.X + reach, from.Z + reach);
         for (int zz = Math.Min(lo.Y, hi.Y); zz <= Math.Max(lo.Y, hi.Y); zz++)
+        for (int zx = Math.Min(lo.X, hi.X); zx <= Math.Max(lo.X, hi.X); zx++)
         {
-            for (int zx = Math.Min(lo.X, hi.X); zx <= Math.Max(lo.X, hi.X); zx++)
+            var zone = new ZoneCoordinate(zx, zz);
+            if (!w.TryGetSlot(zone, out int slot)) continue;
+
+            var m = w.Mesh(slot);
+            var ix = m.Index;
+            var area = new Patch(ix.Col(from.X - reach - m.BoundsMin.X), ix.Row(from.Z - reach - m.BoundsMin.Y),
+                ix.Col(from.X + reach - m.BoundsMin.X), ix.Row(from.Z + reach - m.BoundsMin.Y));
+            if (Obstacles is null || area.X1 - area.X0 > 1 || area.Z1 - area.Z0 > 1)
             {
-                if (!w.TryGetSlot(new ZoneCoordinate(zx, zz), out int slot)) continue;
+                Collect(w, slot, Doors, area, from, reach, walls, null);
+                continue;
+            }
 
-                var m = w.Mesh(slot);
-                var ix = m.Index;
-                int x0 = ix.Col(from.X - reach - m.BoundsMin.X);
-                int x1 = ix.Col(from.X + reach - m.BoundsMin.X);
-                int z0 = ix.Row(from.Z - reach - m.BoundsMin.Y);
-                int z1 = ix.Row(from.Z + reach - m.BoundsMin.Y);
-                bool multiCell = x0 != x1 || z0 != z1;
-                List<int>? seen = null;
-                if (multiCell)
-                {
-                    seen = s_seenScratch ??= [];
-                    seen.Clear();
-                }
-
-                for (int cz = z0; cz <= z1; cz++)
-                {
-                    for (int cx = x0; cx <= x1; cx++)
-                    {
-                        foreach (int p in ix.CellAt(cz * ix.Columns + cx))
-                        {
-                            if (!m.Kept[p] || ClosedDoor(m, p, doors)) continue;
-                            if (seen is not null)
-                            {
-                                if (System.Runtime.InteropServices.CollectionsMarshal.AsSpan(seen).Contains(p)) continue;
-
-                                seen.Add(p);
-                            }
-
-                            if (from.X < ix.Min[p].X - reach || from.X > ix.Max[p].X + reach || from.Z < ix.Min[p].Y - reach
-                                || from.Z > ix.Max[p].Y + reach)
-                                continue;
-
-                            AddWalls(w, slot, p, from, reach, doors, walls);
-                        }
-                    }
-                }
+            foreach (var edge in Obstacles.Read(w, slot, zone, Doors, area))
+            {
+                if (Near(ix, edge.Polygon, from, reach)) AddWall(m, edge, from, reach, walls);
             }
         }
     }
 
     /// <summary>
-    /// Adds to <paramref name="walls"/> the edges of polygon <paramref name="p"/> a walker cannot cross (<see cref="Open"/>) that pass within
-    /// <paramref name="reach"/> of <paramref name="from"/> in plan and within <see cref="WallHeightWindow"/> of its height there.
+    /// Collect all blocked edges for later sweeps or filter them immediately for an uncached query.
     /// </summary>
-    static void AddWalls(NavWorld w, int slot, int p, Vector3 from, float reach, NavDoors doors, List<Wall> walls)
+    static void Collect(NavWorld w, int slot, NavDoors doors, Patch area, Vector3 from, float reach, List<Wall>? walls, List<Edge>? edges)
     {
         var m = w.Mesh(slot);
-        var poly = m.Polygons[p];
-        for (int k = 0; k < poly.Length; k++)
+        var ix = m.Index;
+        List<int>? seen = null;
+        if (area.X0 != area.X1 || area.Z0 != area.Z1)
         {
-            if (Open(w, slot, p, k, doors)) continue;
-
-            var a = m.Vertices[poly[k]];
-            var b = m.Vertices[poly[(k + 1) % poly.Length]];
-            var ab = new Vector2(b.X - a.X, b.Z - a.Z);
-            float ab2 = ab.LengthSquared();
-            if (ab2 < 1e-8f) continue;
-
-            float u = Math.Clamp(((from.X - a.X) * ab.X + (from.Z - a.Z) * ab.Y) / ab2, 0, 1);
-            float nx = a.X + ab.X * u - from.X;
-            float nz = a.Z + ab.Y * u - from.Z;
-            if (nx * nx + nz * nz > reach * reach || MathF.Abs(a.Y + (b.Y - a.Y) * u - from.Y) > WallHeightWindow)
-                continue;
-
-            // Polygons wind so that the inside is left of each edge seen from above (ZoneNavMesh.Contains).
-            walls.Add(new Wall(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z), Vector2.Normalize(new Vector2(-ab.Y, ab.X))));
+            seen = s_seenScratch ??= [];
+            seen.Clear();
         }
+
+        for (int cz = area.Z0; cz <= area.Z1; cz++)
+        for (int cx = area.X0; cx <= area.X1; cx++)
+        foreach (int p in ix.CellAt(cz * ix.Columns + cx))
+        {
+            if (!m.Kept[p] || ClosedDoor(m, p, doors)) continue;
+            if (seen is not null)
+            {
+                if (System.Runtime.InteropServices.CollectionsMarshal.AsSpan(seen).Contains(p)) continue;
+
+                seen.Add(p);
+            }
+
+            if (edges is null && !Near(ix, p, from, reach)) continue;
+            for (int k = 0; k < m.Polygons[p].Length; k++)
+            {
+                if (Open(w, slot, p, k, doors)) continue;
+                if (edges is not null) edges.Add(new(p, k));
+                else AddWall(m, new(p, k), from, reach, walls!);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Only polygons within the original sweep bounds can contribute a wall.
+    /// </summary>
+    static bool Near(ZoneNavMesh.PointIndex ix, int p, Vector3 from, float reach) =>
+        from.X >= ix.Min[p].X - reach && from.X <= ix.Max[p].X + reach && from.Z >= ix.Min[p].Y - reach && from.Z <= ix.Max[p].Y + reach;
+
+    /// <summary>
+    /// Keep edges within reach in plan and within the walker's height window at their nearest point.
+    /// </summary>
+    static void AddWall(ZoneNavMesh m, Edge edge, Vector3 from, float reach, List<Wall> walls)
+    {
+        var poly = m.Polygons[edge.Polygon];
+        var a = m.Vertices[poly[edge.Side]];
+        var b = m.Vertices[poly[(edge.Side + 1) % poly.Length]];
+        var ab = new Vector2(b.X - a.X, b.Z - a.Z);
+        float ab2 = ab.LengthSquared();
+        if (ab2 < 1e-8f) return;
+
+        float u = Math.Clamp(((from.X - a.X) * ab.X + (from.Z - a.Z) * ab.Y) / ab2, 0, 1);
+        float nx = a.X + ab.X * u - from.X;
+        float nz = a.Z + ab.Y * u - from.Z;
+        if (nx * nx + nz * nz > reach * reach || MathF.Abs(a.Y + (b.Y - a.Y) * u - from.Y) > WallHeightWindow) return;
+
+        // Polygons wind so that the inside is left of each edge seen from above (ZoneNavMesh.Contains).
+        walls.Add(new Wall(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z), Vector2.Normalize(new Vector2(-ab.Y, ab.X))));
     }
 
     /// <summary>
