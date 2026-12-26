@@ -437,6 +437,12 @@ target. A blocked final footprint alone does not identify the cause.
 Planetary walkers share the ordered blocked edges of nearby polygon cells by zone stamp and door
 version. Each checks its own floor, direction and radius. The cache holds no meshes or saved state.
 
+**Observed** in [KenshiNavigation](../src/Meitou.Simulation/Planet/KenshiNavigation.cs).
+A player move order off the loaded home mesh uses the native goal polygon search and aims one
+footprint inside its edge when the floor and line of sight permit. For distant goals the planner
+uses the loaded floor even when it lies above a single step from the start. Every stride still
+checks its own reach, clearance and walls.
+
 **Observed** in [PlanetSquadRoute](../src/Meitou.Simulation/Planet/PlanetSquadRoute.cs).
 A multi-character inland move can share the first detour for trips of at least 200 units, with
 starts within 200 and destinations within 80. Each member checks the remaining legs against live

@@ -250,7 +250,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     {
         if (Mesh(to) is not { } mesh) return to;
 
-        return to with { Height = mesh.Floor(to, from.Height, terrain.TravelHeight(to)) };
+        return to with { Height = mesh.Floor(to, from.Height) ?? terrain.TravelHeight(to) };
     }
 
     /// <summary>

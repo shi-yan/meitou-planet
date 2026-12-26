@@ -151,14 +151,39 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     }
 
     /// <summary>
-    /// Select the closest reachable layer, falling back to ground for a distant goal.
+    /// A distant goal can be above the walker's step height. Use the native layer at that point, including its lowest floor
+    /// when none is within a single step. The route and every stride must still reach it from the walker's current layer.
     /// </summary>
-    internal double Floor(SurfacePosition at, double near, double ground)
+    internal double? Floor(SurfacePosition at, double near)
     {
         var p = Local(at);
-        if (Walk.AwaitsMesh(p.X, p.Z)) return ground;
+        if (Walk.AwaitsMesh(p.X, p.Z)) return null;
 
-        return Walk.TryStand(p.X, p.Z, (float)near, out float y) ? y : ground;
+        return Walk.GroundHeight(p.X, p.Z, (float)near);
+    }
+
+    /// <summary>
+    /// Resolve an off-mesh click as the native pathfinder does. Aim a footprint inside the edge so a swept walker can reach it.
+    /// Keep the click unchanged when the inset would leave the chosen floor or cross a wall.
+    /// </summary>
+    internal SurfacePosition MoveGoal(SurfacePosition goal, float radius)
+    {
+        var click = Local(goal);
+        if (Walk.AwaitsMesh(click.X, click.Z)) return goal;
+
+        click.Y = Walk.GroundHeight(click.X, click.Z, click.Y);
+        if (Walk.TryStand(click.X, click.Z, click.Y, out _)) return goal;
+        if (!Walk.World.TryFindGoalPolygon(click, out _, out var edge)) return goal;
+
+        var inward = new Vector2(edge.X - click.X, edge.Z - click.Z);
+        if (inward.LengthSquared() == 0) return goal;
+
+        inward = Vector2.Normalize(inward) * radius;
+        var point = new Vector3(edge.X + inward.X, edge.Y, edge.Z + inward.Y);
+        if (Walk.AwaitsMesh(point.X, point.Z) || !Walk.TryStand(point.X, point.Z, edge.Y, out point.Y)) return goal;
+        if (!Walk.LineOfSight(edge, point)) return goal;
+
+        return new(face, point.X, point.Z, point.Y);
     }
 
     /// <summary>

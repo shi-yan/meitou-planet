@@ -226,7 +226,11 @@ public sealed class PlanetSpace
     {
         if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
         {
-            cold.SurfaceGoal ??= PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
+            var goal = cold.SurfaceGoal ?? PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
+            if (cold.OrderMove && actor.Task == (byte)CharacterTask.GoTo && Navigation.Kenshi is { } home && home.Contains(goal))
+                goal = home.MoveGoal(goal, MovementSystem.Footprint(cold));
+
+            cold.SurfaceGoal = goal;
             cold.SurfaceRoute = null;
             actor.Flags = (ushort)((actor.Flags & ~(ushort)MoveFlags.AnyPath) | (ushort)MoveFlags.HasPath);
         }
