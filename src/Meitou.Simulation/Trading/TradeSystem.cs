@@ -2051,6 +2051,8 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         t = -1;
         if (!table.TryResolveNext(w.Customer, out c) || !table.TryResolveNext(w.Trader, out t)) return false;
 
+        if (!table.SameFace(c, t)) return false;
+
         var cc = table.Cold(c)!;
         if (!cc.IsPlayer || cc.Inventory is null) return false;
 
@@ -2081,6 +2083,8 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     /// </summary>
     static bool InReach(World world, int c, int t, float range)
     {
+        if (!world.Characters.SameFace(c, t)) return false;
+
         var a = world.Characters.Next[c].Position;
         var b = world.Characters.Next[t].Position;
         float dx = a.X - b.X, dz = a.Z - b.Z;

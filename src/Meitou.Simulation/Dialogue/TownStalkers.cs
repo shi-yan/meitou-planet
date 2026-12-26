@@ -99,7 +99,8 @@ sealed class TownStalkers(DialogueSystem system, PopulationData data)
         }
 
         // a walk that found no way there ends the task, as a walk step's failure ends its plan
-        bool over = !table.TryResolveNext(stalk.Target, out int t) || !DialogueSystem.Awake(table, t) || table.Cold(s)!.PathFailed;
+        bool over = !table.TryResolveNext(stalk.Target, out int t)
+            || !table.SameFace(s, t) || !DialogueSystem.Awake(table, t) || table.Cold(s)!.PathFailed;
         if (over || Finished(who, stalk))
         {
             _stalkers.Remove(who);

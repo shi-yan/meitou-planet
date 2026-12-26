@@ -539,6 +539,12 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
                 GiveTalk(world, seat, t);
                 break;
             case DialogueChoice choice when OpenOf(seat.Id) is { } open:
+                if (Separated(world.Characters, open))
+                {
+                    End(world, open);
+                    break;
+                }
+
                 Choose(world, open, choice.Index);
                 if (OpenOf(seat.Id) is { Ended: true } ended) End(world, ended);
                 break;
@@ -556,12 +562,23 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         world.FreedThanksFix && e.Event == UnlockMyCageOrShackles ? e with { CutIn = true } : e;
 
     /// <summary>
+    /// Close a conversation when its participants move to different charts.
+    /// </summary>
+    static bool Separated(CharacterTable table, Conversation talk) =>
+        table.Planetary && table.TryResolveNext(talk.Npc, out int n) && table.TryResolveNext(talk.Player, out int p) && !table.SameFace(n, p);
+
+    /// <summary>
     /// The slow-world step: the speech and trade window upkeep, the memory's ageing, the bubbles, the get-up events and the talk orders' act-outs
     /// (the player's talks, walk-ups, followers, stalkers; a talk's conversation opens in talk range). The sight events are
     /// <see cref="Perception.SightSystem"/>'s.
     /// </summary>
     public void SlowWorld(World world)
     {
+        if (world.Planet is not null && _opens.Count > 0)
+        {
+            foreach (var talk in _opens.Values.Where(c => Separated(world.Characters, c)).ToArray()) End(world, talk);
+        }
+
         ExpireSpeech(world);
         _characterTrading.KeepCharacterTrade(world);
         PruneGone(world);
@@ -688,8 +705,19 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     internal static bool InTalkRange(World world, int talker, int target)
     {
         var table = world.Characters;
-        var (a, b) = (table.Next[talker].Position, table.Next[target].Position);
+        if (!table.SameFace(talker, target)) return false;
+
         bool stopped = (table.Next[talker].Flags & (ushort)MoveFlags.AnyPath) == 0;
+        return InTalkRange(world, table.Next[talker].Position, target, stopped);
+    }
+
+    /// <summary>
+    /// Check the same floor and counter reach at a candidate approach point on the target's chart.
+    /// </summary>
+    internal static bool InTalkRange(World world, Vector3 a, int target, bool stopped)
+    {
+        var table = world.Characters;
+        var b = table.Next[target].Position;
         float stride = stopped ? TalkReach * 2
             : CounterReach(world, target) ? CounterTalkReach
             : TalkReach;
@@ -866,6 +894,8 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     {
         var table = world.Characters;
         if (!table.TryResolveNext(npc, out int n) || table.Cold(n) is not { } nc) return;
+        if (table.TryResolveNext(player, out int partner) && !table.SameFace(n, partner)) return;
+
         string pair = $"{EventLog.Who(world, npc)} with {EventLog.Who(world, player)}, {DialogueLog.Event(ev)}";
         int owner = seat >= 0 ? seat : NearestCameraSeat(world, player);
         if (owner == NoSeat)

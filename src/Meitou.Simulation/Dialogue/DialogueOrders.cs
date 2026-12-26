@@ -30,7 +30,7 @@ sealed class DialogueOrders(PlayerTalks talks, ApproachQueue approaches, TalkFol
     OrderCheck IOrderOwner.CanRun(World world, int slot, OrderEntry order)
     {
         var table = world.Characters;
-        if (!table.TryResolveNext(order.Target, out int t) || t == slot) return OrderCheck.Gone;
+        if (!table.TryResolveNext(order.Target, out int t) || t == slot || !table.SameFace(slot, t)) return OrderCheck.Gone;
         if (order.Row != TaskType.PlayerTalkTo) return OrderCheck.Run;
         if (!DialogueSystem.Talkable(table, t)) return OrderCheck.Gone;
 
@@ -182,10 +182,7 @@ sealed class DialogueOrders(PlayerTalks talks, ApproachQueue approaches, TalkFol
     /// </summary>
     internal static void Halt(CharacterTable table, int slot)
     {
-        ref var n = ref table.Next[slot];
-        n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.AnyPath);
-        n.PathCursor = 0;
-        table.Cold(slot)!.PathRequest = 0;
+        MovementSystem.StopApproach(ref table.Next[slot], table.Cold(slot)!);
     }
 
     /// <summary>

@@ -75,7 +75,7 @@ sealed class PlayerTalks(DialogueSystem dialogue)
             return;
         }
 
-        if (!table.TryResolveNext(talk.Target, out int n) || !DialogueSystem.Talkable(table, n))
+        if (!table.TryResolveNext(talk.Target, out int n) || !table.SameFace(p, n) || !DialogueSystem.Talkable(table, n))
         {
             Finish(world, talk, p);
             return;

@@ -134,15 +134,20 @@ public class TradeTests
         /// </summary>
         public DialogueSystem Dialogue { get; }
 
-        public Bazaar(params FcsRecord[] extra)
+        public Bazaar(params FcsRecord[] extra) : this(false, extra) { }
+
+        /// <summary>
+        /// The same shop with optional surface coordinates.
+        /// </summary>
+        public Bazaar(bool planet, params FcsRecord[] extra)
         {
             // The NPCs' record says is trader, as a real shopkeeper's: with the dialogue system there, IS_A_TRADER reads it (DialogueSystem.Trades).
             Data = TradeTests.Data([.. Shops, Rec("keeper-t", FcsRecordType.Character, r => r.Bools["is trader"] = true), .. extra]);
             Trade = new TradeSystem(Data);
             Dialogue = new DialogueSystem(Data);
             var ground = new OpenGroundWalkability((_, _) => 150);   // above the water line
-            ITickSystem[] systems = [new MovementSystem(new PathService(ground, true)), Trade, Dialogue];
-            World = new SimWorld(new WorldSettings { Seed = 3 }, ground, systems);
+            ITickSystem[] systems = [new MovementSystem(new PathService(ground, true)) { SurfaceOrders = planet }, Trade, Dialogue];
+            World = new SimWorld(new WorldSettings { Seed = 3 }, ground, systems, null, planet ? new PlanetTerrain(_ => null) : null);
             World.Player.Faction = Data.PlayerFaction;
             World.Player.Money = 1000;
 
@@ -174,6 +179,37 @@ public class TradeTests
         public Inventory Bag(CharacterId id) => World.Characters.Cold(id.Slot)!.Inventory!;
         public void Say(SimCommand c) => World.Commands.Enqueue(c with { Tick = World.Tick });
         public TradeView View => World.Snapshot.Trade!;
+    }
+
+    /// <summary>
+    /// The talk order opens a local shop, and a pending purchase cannot go through after the customer changes charts.
+    /// </summary>
+    [Fact]
+    public void Planet_trade_requires_local_participants_even_after_opening()
+    {
+        using var b = new Bazaar(true);
+        var hero = b.Spawn("customer", Vector2.Zero, b.Data.PlayerFaction, true);
+        var vendor = b.Spawn("keeper", new Vector2(10, 0), b.Data.FactionIndex("f-t"), false, "shop-t");
+        var world = b.World;
+        world.RunTicks(1);
+        Assert.True(DialogueSystem.InTalkRange(world, hero.Slot, vendor.Slot));
+        b.Say(new OpenTrade(hero, vendor) { Tick = world.Tick });
+        world.RunTicks(2);
+        var first = b.View.Stock[0];
+        b.Say(new BuyItem(first.Token, 1) { Tick = world.Tick });
+        world.RunTick();
+        Assert.Equal(1000 - first.UnitPrice, world.Player.Money);
+
+        var item = b.View.Goods.Single();
+        PlanetGameplayTests.Place(world, hero, new(PlanetFace.PositiveX, 0, 0, 150));
+        Assert.False(DialogueSystem.InTalkRange(world, hero.Slot, vendor.Slot));
+        b.Say(new SellItem(item.Token, 1) { Tick = world.Tick });
+        world.RunTick();
+        Assert.Single(b.Bag(hero).All());
+        Assert.Equal(1000 - first.UnitPrice, world.Player.Money);
+        b.Say(new OpenTrade(hero, vendor) { Tick = world.Tick });
+        world.RunTicks(3);
+        Assert.Null(world.Snapshot.Trade);
     }
 
     /// <summary>

@@ -101,7 +101,7 @@ sealed class ApproachQueue(DialogueSystem dialogue)
             return;
         }
 
-        if (!table.TryResolveNext(a.Target, out int t) || !DialogueSystem.Awake(table, t))
+        if (!table.TryResolveNext(a.Target, out int t) || !table.SameFace(n, t) || !DialogueSystem.Awake(table, t))
         {
             Finish(world, a, n, "dropped (the target is gone or down)");
             return;
@@ -135,7 +135,7 @@ sealed class ApproachQueue(DialogueSystem dialogue)
     void Converse(World world, Approach a, int n)
     {
         var table = world.Characters;
-        if (dialogue.Free(a.Npc) ||!table.TryResolveNext(a.Target, out int t))
+        if (dialogue.Free(a.Npc) || !table.TryResolveNext(a.Target, out int t) || !table.SameFace(n, t))
         {
             Finish(world, a, n, "done (its conversation is over)");
             return;

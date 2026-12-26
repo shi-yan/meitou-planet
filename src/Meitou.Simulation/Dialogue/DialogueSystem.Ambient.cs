@@ -278,6 +278,7 @@ public sealed partial class DialogueSystem
     {
         var table = world.Characters;
         if (!table.TryResolveNext(npc, out int n) || !table.Next[n].Alive || CoolingDown(world, npc, ev)) return false;
+        if (table.TryResolveNext(whom, out int partner) && !table.SameFace(n, partner)) return false;
         if (StarterRefuses(world, npc, ev) || UnseenIndoors(world, n, ev)) return false;
         if (!AwakeFor(table, n, ev, awakeAtSource) || SleepsThrough(table, n, ev) || BubbleOf(npc)) return false;
 
