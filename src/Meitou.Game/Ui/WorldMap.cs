@@ -70,7 +70,7 @@ sealed class WorldMap(PlayerInterface player)
     /// <summary>
     /// The chart currently followed by the game camera, independent of the atlas orientation.
     /// </summary>
-    WorldSession? PlanetSession => player.Session is WorldSession { World.Planet: not null } session ? session : null;
+    ClientSession? PlanetSession => player.Session is ClientSession { PlanetMap: not null } session ? session : null;
 
     /// <summary>
     /// Ordinary planar sessions keep the original overview.
@@ -671,7 +671,7 @@ sealed class WorldMap(PlayerInterface player)
     /// </summary>
     internal void MoveOnGlobe(SurfacePosition point, bool queued)
     {
-        var terrain = PlanetSession!.World.Planet!.Terrain;
+        var terrain = PlanetSession!.PlanetMap!;
         float y = (float)Math.Max(WorldWater.Height, terrain.RayHeight(point));
         var at = new Vector3((float)point.X, y, (float)point.Z);
         player.Say(new MoveOrder([], at) { Tick = player.Session.CommandTick, TargetFace = point.Face, Queued = queued });

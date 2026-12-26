@@ -25,7 +25,10 @@ static class ModParityLocal
         if (ModParity.Local is { } made) return made;
 
         var watch = Stopwatch.StartNew();
-        var manifest = ModParity.Ensure(install, data, Engine);
+        var path = Environment.GetEnvironmentVariable("MEITOU_PLANET_MARS");
+        string? atlas = string.IsNullOrWhiteSpace(path) ? null : Rendering.Terrain.PlanetChartFiles.Fingerprint(
+            Data.World.TerrainHeightmap.PathOf(install), path, Environment.GetEnvironmentVariable("MEITOU_PLANET_CLIMATE"));
+        var manifest = ModParity.Ensure(install, data, Engine, atlas);
         Console.WriteLine($"mods      parity manifest: {manifest.Mods.Count} data files in {watch.ElapsedMilliseconds} ms, hash {manifest.Hash}");
         return manifest;
     }

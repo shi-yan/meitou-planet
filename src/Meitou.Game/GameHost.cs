@@ -457,7 +457,7 @@ sealed partial class GameHost(
     /// <summary>
     /// Only the home chart has the installed biome, weather and node maps.
     /// </summary>
-    internal bool OnHomeChart => Session is not WorldSession local || local.ViewFace == Data.World.PlanetFace.PositiveY;
+    internal bool OnHomeChart => Session is null || Session.ViewFace == Data.World.PlanetFace.PositiveY;
 
     /// <summary>
     /// Weather at the visible chart. The home scheduler remains active while looking elsewhere.
@@ -470,7 +470,7 @@ sealed partial class GameHost(
     internal (float Speed, Vector2 Direction) WindAt(float x, float z)
     {
         if (OnHomeChart) return ActiveWeather?.World.WindAt(x, z) ?? default;
-        if (LocalWorld?.Planet is not { } planet || !planet.Landscapes.TryGetValue(LocalSession.ViewFace, out var land)) return default;
+        if (Session.Landscapes is not { } landscapes || !landscapes.TryGetValue(Session.ViewFace, out var land)) return default;
 
         var weather = Data.World.MarsWeather.At(land, x, z, Session.Clock.TotalHours);
         return (weather.WindSpeed, weather.Direction);
@@ -752,11 +752,11 @@ sealed partial class GameHost(
     internal float ActiveGround(float x, float z)
     {
         // The no-GPU placement and camera paths have no streamer. Sample the immutable chart without touching simulation tile residency.
-        if (Gpu is null && Session is WorldSession { World.Planet: { } planet } local
+        if (Gpu is null && Session is { PlanetMap: { } terrain } local
             && Math.Max(Math.Abs(x), Math.Abs(z)) < Data.World.WorldLayout.WorldSize)
         {
             var point = Data.World.PlanetSurface.Resolve(local.ViewFace, x, z);
-            return (float)planet.Terrain.RayHeight(point);
+            return (float)terrain.RayHeight(point);
         }
 
         return _hostGround?.Invoke(x, z) ?? (Gpu is null ? 0 : Gpu.Terrain.HeightAt(x, z));

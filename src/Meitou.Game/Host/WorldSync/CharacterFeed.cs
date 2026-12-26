@@ -41,7 +41,7 @@ sealed class CharacterFeed(GameHost host)
     /// Indexes the previous snapshot's characters by id (<see cref="PreviousById"/>), once per snapshot.
     /// </summary>
     internal void IndexPrevious() => PreviousById.Index(
-        host.Session is WorldSession local ? local.DrawSnapshot(previous: true) : host.Session.PreviousSnapshot);
+        host.Session.DrawSnapshot(previous: true));
 
     /// <summary>
     /// The character of <paramref name="id"/> in <paramref name="now"/>, the current snapshot; null when it has none.
@@ -498,7 +498,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     internal void FillWorldDrawList(CharacterDrawList list)
     {
-        var current = host.Session is WorldSession local ? local.DrawSnapshot(previous: false) : host.Session.CurrentSnapshot;
+        var current = host.Session.DrawSnapshot(previous: false);
         IndexPrevious();
         float alpha = host.Session.SimulationAlpha, seconds = SnapshotSeconds();
         GatherPortraitKeys(host.ActiveCharacters);
@@ -528,7 +528,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     void AddRemotePortraits(CharacterDrawList list, WorldSnapshot current)
     {
-        if (_portraitKeys.Count == 0 || host.Session is not WorldSession { World.Planet: not null } local) return;
+        if (_portraitKeys.Count == 0 || host.Session is not ClientSession { PlanetMap: not null } local) return;
 
         foreach (var member in local.Published.Characters)
         {
@@ -669,7 +669,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     void FillDrawListCore(CharacterDrawList list)
     {
-        var current = host.Session is WorldSession local ? local.DrawSnapshot(previous: false) : host.Session.CurrentSnapshot;
+        var current = host.Session.DrawSnapshot(previous: false);
         IndexPrevious();
 
         // The character editor is a scene of its own (CharacterEditorHost): only the character being edited is posed and drawn.

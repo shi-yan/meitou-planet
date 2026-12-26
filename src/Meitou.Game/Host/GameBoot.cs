@@ -76,7 +76,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     internal GlobeMap? Globe { get; private set; }
 
     /// <summary>
-    /// Planetary mode is local and requires a populated world.
+    /// Only a populated local world owns the planetary simulation. Replicas open their own terrain readers.
     /// </summary>
     internal bool Planetary => !string.IsNullOrWhiteSpace(_marsPath) && host.Replica is null && host.Nav is not null;
 
@@ -87,6 +87,15 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     {
         if (!Planetary) return null;
 
+        var (terrain, landscapes) = OpenPlanet();
+        return new(terrain, host.Nav!) { HostStreamsLevels = true, Landscapes = landscapes };
+    }
+
+    /// <summary>
+    /// Replicas keep the same terrain and climate readers without creating a simulation.
+    /// </summary>
+    (PlanetTerrain, IReadOnlyDictionary<PlanetFace, MarsLandscape>) OpenPlanet()
+    {
         _terrainGround ??= OpenTerrainGround();
         _mars ??= new(_terrainGround, _marsPath!);
         var terrain = new PlanetTerrain(_mars.Source) { AuthoredCoasts = _mars.Coordinated };
@@ -106,7 +115,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         }
 
         Console.WriteLine("planet    terrain on " + string.Join(", ", Enum.GetValues<PlanetFace>().Where(terrain.HasTerrain)));
-        return new(terrain, host.Nav!) { HostStreamsLevels = true, Landscapes = landscapes };
+        return (terrain, landscapes);
     }
 
     /// <summary>
@@ -341,7 +350,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     {
         float Ground(float x, float z)
         {
-            if (gpu.Streamer?.DrawnFace is { } drawn && host.Session is WorldSession local && drawn != local.ViewFace
+            if (gpu.Streamer?.DrawnFace is { } drawn && host.Session is { } local && drawn != local.ViewFace
                 && Math.Max(Math.Abs(x), Math.Abs(z)) < WorldLayout.WorldSize)
             {
                 var at = PlanetSurface.Resolve(local.ViewFace, x, z);
@@ -383,7 +392,14 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     {
         var bounds = (host.Scene.X0, host.Scene.Z0, host.Scene.X1, host.Scene.Z1);
         connection.Mods = host.Modding.WorldExtensions;
-        var session = new Replica.ReplicaSession(connection, host.Scene.Focus, bounds, heightAt, host.Config.TickRate, walkability, bindings);
+        var (terrain, landscapes) = string.IsNullOrWhiteSpace(_marsPath) ? default : OpenPlanet();
+        if (terrain is not null) heightAt = host.Gpu is { } gpu ? PlanetCameraGround(gpu) : host.ActiveGround;
+
+        var session = new Replica.ReplicaSession(connection, host.Scene.Focus, bounds, heightAt, host.Config.TickRate, walkability, bindings)
+        {
+            PlanetMap = terrain,
+            Landscapes = landscapes
+        };
         session.Derive(() => host.Scene.Database, () => host.AnimationLibrary);
         if (host.AnimationLibrary is { } library && host.AnimationLengths is { } lengths && host.PopData is { } animData)
             session.Animations = new ReplicaAnimations(library, lengths, host.CharacterRigs, animData.Bodies.Constants.AnimationBlendRate);

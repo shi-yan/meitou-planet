@@ -24,6 +24,11 @@ public sealed record SeatInterestMessage(
     IReadOnlySet<string>? ShownInteriors, float Near, float Gigantic, bool FormationDrag, bool SquadFormations, EventStreams Wanted)
 {
     /// <summary>
+    /// Chart of the camera focus. Planar clients use the home face.
+    /// </summary>
+    public Data.World.PlanetFace ViewFace { get; init; }
+
+    /// <summary>
     /// How far from <see cref="HighlightCentre"/> the client outlines characters (the player's setting), clamped to the seat's range on reading.
     /// </summary>
     public float HighlightReach { get; init; } = Player.PlayerSeat.DefaultHighlightReach;
@@ -52,7 +57,7 @@ public sealed record SeatInterestMessage(
     /// Whether two messages say the same (the client sends one only when this is false).
     /// </summary>
     public bool Says(SeatInterestMessage? other) =>
-        other is not null && View == other.View && Pointed == other.Pointed && HighlightCentre == other.HighlightCentre
+        other is not null && View == other.View && ViewFace == other.ViewFace && Pointed == other.Pointed && HighlightCentre == other.HighlightCentre
         && HighlightReach == other.HighlightReach && VoiceMuted == other.VoiceMuted
         && AllSelectedGrids == other.AllSelectedGrids && Near == other.Near && Gigantic == other.Gigantic && FormationDrag == other.FormationDrag
         && SquadFormations == other.SquadFormations && Wanted == other.Wanted && ShownMachines.SequenceEqual(other.ShownMachines)
@@ -78,6 +83,7 @@ public sealed record SeatInterestMessage(
         writer.WriteByte((byte)Wanted);
         writer.WriteFloat(HighlightReach);
         writer.WriteBit(VoiceMuted);
+        writer.WriteByte((byte)ViewFace);
     }
 
     /// <summary>
@@ -95,11 +101,14 @@ public sealed record SeatInterestMessage(
         var wanted = (EventStreams)reader.ReadByte() & EventStreams.All;
         float reach = Player.PlayerSeat.ClampHighlightReach(reader.ReadFloat());
         bool voiceMuted = reader.ReadBit();
+        var face = (Data.World.PlanetFace)reader.ReadByte();
+        if (!Enum.IsDefined(face)) throw new WireException("Invalid seat view chart.");
 
         return new SeatInterestMessage(view, pointed, highlight, machines, grids, interiors, Radius(near), Radius(gigantic), drag, formations, wanted)
         {
             HighlightReach = reach,
             VoiceMuted = voiceMuted,
+            ViewFace = face,
         };
     }
 

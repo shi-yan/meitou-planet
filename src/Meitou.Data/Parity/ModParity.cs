@@ -32,11 +32,20 @@ public static class ModParity
     /// The manifest of <paramref name="install"/> with <paramref name="data"/> loaded (its files and code edits), made on the first call and the same
     /// after, whatever the arguments of a later one.
     /// </summary>
-    public static ModParityManifest Ensure(GameInstall install, GameDatabase data, string engine)
+    public static ModParityManifest Ensure(GameInstall install, GameDatabase data, string engine) => Ensure(install, data, engine, null);
+
+    /// <summary>
+    /// Include the atlas fingerprint in the join check for a planetary world.
+    /// </summary>
+    public static ModParityManifest Ensure(GameInstall install, GameDatabase data, string engine, string? atlas)
     {
         lock (Gate)
         {
-            return s_local ??= ModParityBuilder.Build(install, data.Files, data.CodeEdits, engine, ModParityBuilder.CurrentConfig());
+            if (s_local is not null) return s_local;
+
+            var config = ModParityBuilder.CurrentConfig();
+            if (atlas is not null) config.Add("planet", atlas);
+            return s_local = ModParityBuilder.Build(install, data.Files, data.CodeEdits, engine, config);
         }
     }
 

@@ -539,10 +539,16 @@ public sealed class ReplicaSession : ClientSession
     }
 
     /// <inheritdoc/>
-    public override WorldSnapshot CurrentSnapshot => Shown.Current;
+    public override WorldSnapshot CurrentSnapshot => Visible(false);
 
     /// <inheritdoc/>
-    public override WorldSnapshot PreviousSnapshot => Shown.Previous;
+    internal override WorldSnapshot Published => Shown.Current;
+
+    /// <inheritdoc/>
+    internal override WorldSnapshot PublishedBefore => Shown.Previous;
+
+    /// <inheritdoc/>
+    public override WorldSnapshot PreviousSnapshot => Visible(true);
 
     /// <summary>
     /// The snapshot of the newest frame the server sent, without the echo and without the delay the picture is held back by.
@@ -743,6 +749,7 @@ public sealed class ReplicaSession : ClientSession
     void FollowNewWorld(ReplicaFrame latest)
     {
         _cameraEpoch = latest.Epoch;
+        CameraMember = null;
         _cameraFaction = -1;
         _echo.Clear();
         _managementEcho.Clear();
@@ -947,12 +954,14 @@ public sealed class ReplicaSession : ClientSession
             return;
         }
 
-        if (ManagementEcho.ReferencesSyntheticId(command)) return;
+        if (ManagementEcho.ReferencesSyntheticId(command) || ChartCommand(command) is not { } resolved) return;
+        command = resolved;
 
         try
         {
             MovePrediction? prediction = null;
-            if (command is OrderCommand order)
+            // Planar path prediction cannot follow an arc through a chart transition.
+            if (PlanetMap is null && command is OrderCommand order)
             {
                 prediction = MovePrediction.PlanOrder(order, ServerSnapshot, _frame.Current, _echo, _walkability);
                 if (prediction is not null) command = order with { Routes = prediction.Routes };
@@ -1324,6 +1333,7 @@ public sealed class ReplicaSession : ClientSession
         {
             HighlightReach = HighlightReach,
             VoiceMuted = VoiceMuted,
+            ViewFace = ViewFace,
         };
     }
 

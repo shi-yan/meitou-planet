@@ -170,7 +170,7 @@ sealed class AgentWorld(GameHost host)
             w.WriteNumber("fov", Math.Round(host.Camera.FieldOfView * 180 / MathF.PI, 1));
             w.WriteString("focus", host.Player.Follow is { } f ? $"c:{f.Slot}.{f.Generation}" : null);
             w.WriteBoolean("settled", CameraSettled);
-            if (host.Session is WorldSession { World.Planet: not null } local) w.WriteString("face", local.ViewFace.ToString());
+            if (host.Session is ClientSession { PlanetMap: not null } local) w.WriteString("face", local.ViewFace.ToString());
             WritePlanetView(w);
             w.WriteEndObject();
         }
@@ -935,7 +935,7 @@ sealed class AgentWorld(GameHost host)
     {
         bool waited = waitS > 0;
         SurfacePosition? destination = null;
-        if (host.Session is WorldSession { World.Planet: not null } local)
+        if (host.Session is ClientSession { PlanetMap: not null } local)
         {
             destination = face is { } chart
                 ? ExplicitDestination(chart, x, z, top, only)

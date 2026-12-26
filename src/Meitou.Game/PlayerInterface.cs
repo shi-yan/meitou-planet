@@ -2347,14 +2347,14 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// An owned roster member may be absent from local picking and rendering.
     /// </summary>
     internal CharacterSnapshot? PlanetMember(CharacterId id) =>
-        Session is WorldSession { World.Planet: not null } ? RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id && IsViewers(c)) : null;
+        Session is ClientSession { PlanetMap: not null } ? RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id && IsViewers(c)) : null;
 
     /// <summary>
     /// Places the camera's pivot on a character, keeping the view, and follows it (unless <paramref name="follow"/> is false).
     /// </summary>
     internal void CentreOn(CharacterId id, bool follow = true)
     {
-        if (Session is WorldSession local && PlanetMember(id) is { } member)
+        if (Session is ClientSession local && PlanetMember(id) is { } member)
         {
             local.CameraMember = id;
             if (member.Face != local.ViewFace)
@@ -2431,7 +2431,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// <summary>
     /// Squad membership and portraits span the planet. Picking and nearby interactions still use the displayed chart.
     /// </summary>
-    internal WorldSnapshot RosterSnapshot => Session is WorldSession { World.Planet: not null } local ? local.Published : Session.CurrentSnapshot;
+    internal WorldSnapshot RosterSnapshot => Session is ClientSession { PlanetMap: not null } local ? local.Published : Session.CurrentSnapshot;
 
     /// <summary>
     /// The ids of the player's characters in the snapshot.

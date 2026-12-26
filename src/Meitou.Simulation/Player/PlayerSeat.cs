@@ -251,14 +251,23 @@ public sealed class PlayerSeat
     /// </summary>
     public System.Numerics.Vector3? ViewPosition
     {
-        get => Volatile.Read(ref _view)?.At;
-        set => Volatile.Write(ref _view, value is { } at ? new SeatView(at) : null);
+        get => CameraView?.At;
+        set => CameraView = value is { } at ? new SeatView(at) : null;
     }
 
     /// <summary>
     /// A view position as one object, so a reader never sees half of a new one.
     /// </summary>
-    sealed record SeatView(System.Numerics.Vector3 At);
+    internal sealed record SeatView(System.Numerics.Vector3 At, Data.World.PlanetFace Face = default);
+
+    /// <summary>
+    /// Read or replace the camera position and chart together across the hub and sender threads.
+    /// </summary>
+    internal SeatView? CameraView
+    {
+        get => Volatile.Read(ref _view);
+        set => Volatile.Write(ref _view, value);
+    }
 
     /// <summary>
     /// The character of another faction the HUD shows (<see cref="InspectCommand"/>), or <see cref="CharacterId.None"/>. Display only: not hashed and

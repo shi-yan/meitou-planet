@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Meitou.Data;
 using Meitou.Data.World;
 
@@ -18,6 +19,36 @@ internal sealed class PlanetChartFiles(TerrainHeightmap home, string path) : IDi
         [PlanetFace.NegativeX] = "-X",
         [PlanetFace.NegativeY] = "-Y"
     };
+
+    /// <summary>
+    /// Compare content in fixed chart order, independent of installation paths. Each component contributes a fixed-width digest.
+    /// </summary>
+    internal static string Fingerprint(string homeFile, string maps, string? climate)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        bool folder = Directory.Exists(maps);
+        hash.AppendData(new byte[] { (byte)(folder ? 1 : 0), (byte)(string.IsNullOrEmpty(climate) ? 0 : 1) });
+        Add(homeFile);
+        foreach (var (face, name) in Names.OrderBy(entry => entry.Key))
+        {
+            if (!folder && face != PlanetFace.PositiveX) continue;
+
+            Add(folder ? Path.Combine(maps, name + ".tif") : maps);
+            if (string.IsNullOrEmpty(climate)) continue;
+
+            string grid = folder ? Path.Combine(climate, name + ".raw") : climate;
+            Add(grid);
+            Add(grid + ".wet");
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        void Add(string file)
+        {
+            using var stream = File.OpenRead(file);
+            hash.AppendData(SHA256.HashData(stream));
+        }
+    }
 
     /// <summary>
     /// Files opened by the owning thread.

@@ -887,8 +887,9 @@ public static class HubProtocol
     /// Version 127 sends the server's world settings (<see cref="ServerMessage.WorldSettings"/>) and lets the host change them while it runs
     /// (<see cref="HostRequestKind.WorldSettings"/>).
     /// Version 128 adds the planetary face to character, movement, building and outpost addresses.
+    /// Version 129 includes the camera chart in seat interest.
     /// </summary>
-    public const int Version = 128;
+    public const int Version = 129;
 
     /// <summary>
     /// The first <see cref="Version"/> whose servers answer a <see cref="ClientMessage.ModList"/>.

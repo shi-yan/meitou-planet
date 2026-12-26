@@ -291,6 +291,17 @@ including eight tiles counting the centre at a cube corner and nine elsewhere. S
 the same X/Z decode in six distinct streams with their original faces. Two faction replicas receiving
 their own zone subscriptions see each other when brought onto the same chart and lose sight on separation.
 
+**Observed** on one Linux machine with a dedicated co-op server and two TCP clients. Give all three
+the same `MEITOU_PLANET_MARS` and `MEITOU_PLANET_CLIMATE` content, separate `MEITOU_DATA_DIR` profiles
+and `--no-gpu --low-end --texture-quality 4`. Use `--server --transport tcp --listen-bind 127.0.0.1 --listen 38803`
+with a planetary save and `--connect tcp://127.0.0.1:38803` with distinct player IDs and control ports.
+Changing the +X heightmap alone failed the join check with a `planet` difference.
+
+**Observed** through `camera` and `observe --full`. The +X bakery showed 16 owned buildings and the +Y
+mine one. Both seats retained the shared roster. Following a swimmer from +X to +Y and back left the
+second camera on the working mine. After server save, reload and guest reconnect, both clients saw
+the new unfinished stool at (−34838, −43344) on +X. The +Y view still showed only the mine.
+
 **Verified** by [PlanetCombatTests](../tests/Meitou.Tests/Simulation/PlanetCombatTests.cs).
 Idle NPCs search by arc distance for an enemy with a clear direct approach. Pursuit, melee hit boxes,
 retaliation and animation root motion cross face edges. Actors at the same local coordinates on remote

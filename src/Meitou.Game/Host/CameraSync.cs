@@ -73,7 +73,7 @@ sealed class CameraSync(GameHost host)
     /// </summary>
     internal void FollowPlanet(bool afterCamera = false)
     {
-        if (host.Session is not WorldSession { World.Planet: not null } local) return;
+        if (host.Session is not ClientSession { PlanetMap: not null } local) return;
 
         if (!local.FollowPlanet()) return;
 

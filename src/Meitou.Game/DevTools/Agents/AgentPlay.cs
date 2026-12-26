@@ -1810,7 +1810,7 @@ sealed class AgentPlay(GameHost host)
             return;
         }
 
-        if (host.Session.Simulation.IsPaused)
+        if (host.Session is Host.WorldSession && host.Session.Simulation.IsPaused)
         {
             // A paused game takes no tick of its own: run them here, checking every tick, but never more than a frame can bear (like `step`).
             int steps = 0, cap = Math.Min(w.TimeoutTicks + 2, MoveWaitPausedTickCap);

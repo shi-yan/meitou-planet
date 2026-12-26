@@ -471,7 +471,8 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
 
         // The game first sends seat interest when the loading screen releases the session clock.
         if (!seat.AwaitingRules) seat.LoadingView = null;
-        if (message.View is { } view && IsInWorld(view)) seat.ViewPosition = view;
+        if (message.View is { } view && IsInWorld(view))
+            seat.CameraView = new(view, world.Planet is null ? default : message.ViewFace);
 
         var highlight = message.HighlightCentre is { } centre && IsInWorld(centre) ? centre : (Vector3?)null;
         bool machinesChanged = !message.ShownMachines.SequenceEqual(seat.ShownMachines);

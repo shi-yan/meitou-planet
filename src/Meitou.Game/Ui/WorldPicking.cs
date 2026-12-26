@@ -310,7 +310,7 @@ sealed class WorldPicking(PlayerInterface player)
     /// <summary>
     /// Native level meshes exist only on the home chart.
     /// </summary>
-    bool OffHome => player.Session is WorldSession { ViewFace: not PlanetFace.PositiveY };
+    bool OffHome => player.Session is ClientSession { ViewFace: not PlanetFace.PositiveY };
 
     /// <summary>
     /// On the planet a water click targets the surface. The seafloor is hidden and can be many units below the cursor.
@@ -318,7 +318,7 @@ sealed class WorldPicking(PlayerInterface player)
     float PickHeight(float x, float z)
     {
         float height = player.Ground(x, z);
-        return player.Session is WorldSession { World.Planet: not null } ? MathF.Max(height, WorldWater.Height) : height;
+        return player.Session is ClientSession { PlanetMap: not null } ? MathF.Max(height, WorldWater.Height) : height;
     }
 
     /// <summary>

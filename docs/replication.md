@@ -632,7 +632,7 @@ name. Without either, an interactive launch opens the title to ask for a name be
   server would not take from a seat (`CommandTable` access not `Seat`) is dropped and named once in the log. Menu and build-mode pauses never hold a
   shared game. `Events` is a `ReplicaSessionEvents`, fed by the Events segments (`ReplicaLink.FrameApplied` -> `ReplicaConnection` -> `Feed`) and by the events the replica derives
   itself ([Derived effects](#derived-effects-replica)).
-- **Seat inputs up**: one `SeatInterest` client message (at most every 50 ms, only on change): view position, pointed character, shown machines and
+- **Seat inputs up**: one `SeatInterest` client message (at most every 50 ms, only on change): view position and chart, pointed character, shown machines and
   containers, all-selected-grids, highlight centre and reach, formation drag and per-squad shapes, shown interiors, near reach and wanted event streams. The hub
   writes it into `PlayerSeat` (`ViewPosition`, `Reach`, `ShownInteriors`, `FormationDrag`, `SquadFormations`, ...) and `HubClient.WantedStreams`;
   the world reads them only on a server (`World.HasInteriorView`, `RemoteInteriorViews`, `FormationDragFor`, `SquadFormationsFor`; seat 0's reads are
@@ -1032,6 +1032,9 @@ Version 97 adds `SetMapOrigin` (command 289), `WorldSnapshot` map origin fields 
 Version 127 adds the server's [world settings](#world-settings) (`ServerMessage.WorldSettings` 15, `HostRequestKind.WorldSettings` 16).
 Version 128 includes the chart in building plans, site and outpost snapshots in addition to character
 and movement addresses ([planet](planet.md#single-world-simulation)).
+Version 129 adds the seat camera chart to `SeatInterest`. On a planet the server includes the camera zone
+and its neighbours across face edges, with an extra ring for buildings, alongside faction coverage.
+The mod manifest includes a `planet` fingerprint of the home and generated heightmaps and any climate and runoff grids.
 The version is the hello's first field after the magic, so a hub reads it from a hello of any version and rejects another with which side is older ("the game is older than the server's
 (protocol 11, the server's 12): update the game to the server's version"). A hello of another schema, or with no valid name, or (where the hub checks mods) with another mod hash, or with
 no key, is rejected. The frame header's flags byte (`FrameFlags`) has one bit, `Reset`: the frame is made of

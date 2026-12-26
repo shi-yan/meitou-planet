@@ -344,7 +344,7 @@ sealed class AgentOrders(PlayerInterface player)
             if (terrain is { } t)
             {
                 WritePosition(w, "terrain", t);
-                if (player.Session is WorldSession { World.Planet: not null } local && local.MoveAddress(t.X, t.Z) is { } address)
+                if (player.Session is ClientSession { PlanetMap: not null } local && local.MoveAddress(t.X, t.Z) is { } address)
                 {
                     w.WriteString("terrainFace", address.Face.ToString());
                     WritePosition(w, "terrainLocal", new((float)address.X, t.Y, (float)address.Z));

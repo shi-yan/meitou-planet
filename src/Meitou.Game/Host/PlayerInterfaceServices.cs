@@ -23,9 +23,7 @@ sealed class PlayerInterfaceServices(GameHost host)
     IResourceNodes? ResourceNodes()
     {
         if (host.OnHomeChart) return host.PopData?.ResourceNodes;
-        if (host.Session is not WorldSession { World.Planet: { } planet } local) return null;
-
-        return planet.Landscapes.GetValueOrDefault(local.ViewFace)?.Resources.Nodes;
+        return host.Session.Landscapes?.GetValueOrDefault(host.Session.ViewFace)?.Resources.Nodes;
     }
 
     /// <summary>

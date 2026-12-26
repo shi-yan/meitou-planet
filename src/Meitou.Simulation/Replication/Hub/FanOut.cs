@@ -188,7 +188,8 @@ sealed class FanOut(HubSettings settings, HubStats stats, ThreadScheduler thread
         WriteGlobal(client, send, frame);
         WriteFaction(client, send, frame);
         WriteSeat(client, seat.Id, send, frame);
-        WriteZones(client, seat.ViewPosition ?? client.FallbackView, send, zones, worker);
+        var camera = seat.CameraView;
+        WriteZones(client, camera?.At ?? client.FallbackView, camera?.Face ?? default, send, zones, worker);
         WriteEvents(client, seat.Id, worker, send.Planetary);
 
         bool sent = Queue(client, send, frame.Message, whole);
@@ -360,15 +361,27 @@ sealed class FanOut(HubSettings settings, HubStats stats, ThreadScheduler thread
     /// takes in, then a keyframe for each it does not hold (or holds no baseline of, after a restart, or one its last send lacks) and a delta from its
     /// last send (when not empty) for each it does.
     /// </summary>
-    static void WriteZones(HubClient client, System.Numerics.Vector3? view, ReplicationSend send, IReadOnlySet<int> zones, Worker worker)
+    static void WriteZones(HubClient client, System.Numerics.Vector3? view, PlanetFace face, ReplicationSend send, IReadOnlySet<int> zones, Worker worker)
     {
         int? camera = !send.Planetary && view is { } at ? ZoneKeys.KeyAt(at.X, at.Z) : null;
         var own = send.OwnZones(client.FactionIndex);
         worker.Wanted.Clear();
         if (camera is { } centre) worker.Wanted.UnionWith(ZoneKeys.Around(centre));
+        if (send.Planetary && view is { } eye && Math.Max(Math.Abs(eye.X), Math.Abs(eye.Z)) < WorldLayout.WorldSize)
+        {
+            var zone = PlanetSurface.Resolve(face, eye.X, eye.Z).Zone;
+            worker.Wanted.UnionWith(ZoneKeys.AroundSurface(ZoneKeys.SurfaceKey(zone)));
+        }
+
+        ZoneKeys.CollectBuildings(worker.Buildings, camera, own);
+        if (send.Planetary)
+        {
+            foreach (int key in worker.Wanted)
+            foreach (int neighbour in ZoneKeys.AroundSurface(key))
+                worker.Buildings.Add(ZoneKeys.BuildingStream(neighbour));
+        }
 
         worker.Wanted.UnionWith(own);
-        ZoneKeys.CollectBuildings(worker.Buildings, camera, own);
         worker.Wanted.UnionWith(worker.Buildings);
         WriteBuildingView(client, worker);
 

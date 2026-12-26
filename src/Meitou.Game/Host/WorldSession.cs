@@ -104,69 +104,25 @@ public sealed class WorldSession : ClientSession
     /// ahead (<see cref="BeginTickAhead"/>) or wait to fall due, the pair from before them: the picture moves on only when the clock reaches the last
     /// of them.
     /// </summary>
-    public override WorldSnapshot CurrentSnapshot => Visible(Published, ref _currentView);
+    public override WorldSnapshot CurrentSnapshot => Visible(false);
 
     /// <summary>
     /// Complete snapshot used to find a tracked actor even after it leaves the displayed face.
     /// </summary>
-    internal WorldSnapshot Published => _held ? _heldCurrent! : World.Snapshot;
+    internal override WorldSnapshot Published => _held ? _heldCurrent! : World.Snapshot;
     /// <summary>
     /// The snapshot before <see cref="CurrentSnapshot"/> (held while ticks run ahead).
     /// </summary>
-    public override WorldSnapshot PreviousSnapshot => Visible(_held ? _heldPrevious! : World.PreviousSnapshot, ref _previousView);
+    public override WorldSnapshot PreviousSnapshot => Visible(true);
 
-    /// <summary>
-    /// Local character lists for the renderer and hit tests, retaining the original tick's other data.
-    /// </summary>
-    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _currentView, _previousView;
+    /// <inheritdoc/>
+    internal override WorldSnapshot PublishedBefore => _held ? _heldPrevious! : World.PreviousSnapshot;
 
-    /// <summary>
-    /// Never interpolate or pick two characters from unrelated charts in the same local space.
-    /// </summary>
-    WorldSnapshot Visible(WorldSnapshot source, ref (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) cache)
-    {
-        if (_planet is null) return source;
-        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
+    /// <inheritdoc/>
+    internal override PlanetTerrain? PlanetMap => World.Planet?.Terrain;
 
-        var view = source.OnChart(ViewFace);
-        if (source.Projectiles.Count > 0)
-            view = view with { Projectiles = source.Projectiles.Where(p => p.Face == ViewFace).ToArray() };
-
-        foreach (var actor in source.Characters)
-        {
-            if (actor.Face == ViewFace) continue;
-
-            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: true).ToArray() };
-            break;
-        }
-
-        cache = (source, ViewFace, view);
-        return view;
-    }
-
-    /// <summary>
-    /// The interactive view includes nearby downed bodies and crew across a seam. Drawing includes other neighbours too.
-    /// </summary>
-    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _drawNow, _drawBefore;
-
-    /// <summary>
-    /// Snapshots for colour and shadow poses, including both endpoints of interpolation during a crossing.
-    /// </summary>
-    internal WorldSnapshot DrawSnapshot(bool previous)
-    {
-        if (_planet is null) return previous ? PreviousSnapshot : CurrentSnapshot;
-
-        ref var cache = ref (previous ? ref _drawBefore : ref _drawNow);
-        var source = previous ? (_held ? _heldPrevious! : World.PreviousSnapshot) : Published;
-        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
-
-        var view = previous ? PreviousSnapshot : CurrentSnapshot;
-        if (view.Characters.Count != source.Characters.Count)
-            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: false).ToArray() };
-
-        cache = (source, ViewFace, view);
-        return view;
-    }
+    /// <inheritdoc/>
+    internal override IReadOnlyDictionary<PlanetFace, MarsLandscape>? Landscapes => World.Planet?.Landscapes;
 
     /// <summary>
     /// Whether multi-tick frames also publish the second-to-last tick for renderer interpolation; headless loops set this false.
@@ -305,50 +261,13 @@ public sealed class WorldSession : ClientSession
     /// <inheritdoc/>
     public override void Enqueue(SimCommand command)
     {
-        if (_planet is not null)
-        {
-            if (command is SelectCommand) CameraMember = null;
-            if (command is MoveOrder { TargetFace: null } move)
-            {
-                var target = move.Target;
-                if (MoveAddress(target.X, target.Z) is not { } at) return;
-
-                command = move with
-                {
-                    TargetFace = at.Face,
-                    Target = new((float)at.X, target.Y, (float)at.Z),
-                    Points = at.Face == ViewFace ? move.Points : null
-                };
-            }
-
-            if (command is Meitou.Simulation.Construction.PlaceBuildings place)
-                command = place with { Plans = place.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
-
-            if (command is Meitou.Simulation.Construction.DebugPlacePlayerBuildings editor)
-                command = editor with { Plans = editor.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
-
-            if (command is DebugSpawn spawn) command = spawn with { Face = ViewFace };
-            if (command is FocusCommand focus) command = focus with { Face = FocusFace };
-        }
-
-        World.Commands.Enqueue(command);
+        if (ChartCommand(command) is { } resolved) World.Commands.Enqueue(resolved);
     }
-
-    /// <summary>
-    /// A local move or pick may extend onto another chart, but never beyond the projection horizon.
-    /// </summary>
-    internal SurfacePosition? MoveAddress(float x, float z) =>
-        Math.Max(Math.Abs(x), Math.Abs(z)) < WorldLayout.WorldSize ? PlanetSurface.Resolve(ViewFace, x, z) : null;
-
-    /// <summary>
-    /// A specific roster member requested by a camera command or portrait, until the next selection or load.
-    /// </summary>
-    internal CharacterId? CameraMember { get; set; }
 
     /// <summary>
     /// Before the first snapshot the camera has not followed the lead yet. Its initial coordinates already belong to the player's chart.
     /// </summary>
-    internal PlanetFace FocusFace
+    internal override PlanetFace FocusFace
     {
         get
         {
@@ -362,52 +281,6 @@ public sealed class WorldSession : ClientSession
 
             return ViewFace;
         }
-    }
-
-    /// <summary>
-    /// The chart whose coordinates the camera and local picks currently use.
-    /// </summary>
-    internal PlanetFace ViewFace { get; private set; } = PlanetFace.PositiveY;
-
-    /// <summary>
-    /// Sky and ocean transform accumulated with the camera's actual turns.
-    /// </summary>
-    internal PlanetLightFrame LightFrame { get; private set; }
-
-    /// <summary>
-    /// Explicit camera focus does not issue orders or change selection.
-    /// </summary>
-    CharacterSnapshot? CameraLead()
-    {
-        CharacterSnapshot? lead = null;
-        foreach (var actor in Published.Characters)
-        {
-            if (!actor.IsPlayer) continue;
-            if (actor.Id == CameraMember) return actor;
-            if (lead is null || actor.Selected && !lead.FirstSelected) lead = actor;
-            if (actor.FirstSelected && CameraMember is null) break;
-        }
-
-        CameraMember = null;
-        return lead;
-    }
-
-    /// <summary>
-    /// Follow the lead player across a chart transition without interpolating over an entire continent.
-    /// </summary>
-    internal bool FollowPlanet()
-    {
-        var lead = CameraLead();
-
-        if (lead is null || lead.Face == ViewFace) return false;
-
-        var view = Camera.Current;
-        var at = lead.Position;
-        var position = new SurfacePosition(lead.Face, at.X, at.Z, at.Y);
-        LightFrame = LightFrame.Cross(ViewFace, position, out float turn);
-        ViewFace = lead.Face;
-        Camera.Place(new(at.X, at.Z), view.Yaw + turn, view.Pitch, view.Distance, at.Y);
-        return true;
     }
 
     /// <inheritdoc/>

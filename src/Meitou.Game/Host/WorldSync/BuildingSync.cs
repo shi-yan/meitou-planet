@@ -46,7 +46,7 @@ sealed class BuildingSync(GameHost host)
     /// <summary>
     /// The chart used for local placement queries.
     /// </summary>
-    PlanetFace Chart => host.Session is WorldSession local ? local.ViewFace : default;
+    PlanetFace Chart => host.Session.ViewFace;
 
     /// <summary>
     /// The camp buildings last shown. Each client sees its own zones, which can change without a new server revision.
@@ -146,7 +146,7 @@ sealed class BuildingSync(GameHost host)
         if (host.ObjectSpace is not { } objects) return;
         _constructionLook.Clear();
         // Adjacent scaffolds need current progress even when neither side has changed its building revision.
-        var sites = host.Session is WorldSession { World.Planet: not null } local ? local.Published.Buildings : snapshot.Buildings;
+        var sites = host.Session is ClientSession { PlanetMap: not null } local ? local.Published.Buildings : snapshot.Buildings;
         foreach (var site in sites)
             if (!site.Complete && !site.Destroyed && !site.Hibernated && ShownBuildings.ContainsKey(site.Id)) _constructionLook[site.Id] = ConstructionLook(site);
         objects.Construction = _constructionLook.Count == 0 ? null : _constructionLook;
@@ -197,7 +197,7 @@ sealed class BuildingSync(GameHost host)
     {
         if (host.Nav is null || host.Scene.Database is not { } db) return;
 
-        if (host.Session is WorldSession { World.Planet: not null } local)
+        if (host.Session is ClientSession { PlanetMap: not null } local)
         {
             UpdateNavFoliageTowns(host.Nav, db, local.Published);
             return;
@@ -226,7 +226,7 @@ sealed class BuildingSync(GameHost host)
             .ToDictionary(group => group.Key, group => group.Select(o => new FoliageTown(new Vector2(o.Position.X, o.Position.Z), range, Owned: true))
                 .ToArray());
         nav.SetPlayerTowns(towns.GetValueOrDefault(PlanetFace.PositiveY) ?? []);
-        if (host.Session is WorldSession { World.Planet: not null })
+        if (host.Session is ClientSession { PlanetMap: not null })
             host.ActiveFoliage?.SetPlanetTowns(towns, nav.Runtime.FoliageTowns.LevelRange);
     }
 
@@ -285,7 +285,7 @@ sealed class BuildingSync(GameHost host)
             if (site.LevelPlacement is not { } level || !site.Destroyed || !host.TownChanges.LevelDestroyed(level))
                 current[site.Id] = site;   // a ruin the level already draws as one needs no overlay
         }
-        if (host.Session is WorldSession { World.Planet: not null } local)
+        if (host.Session is ClientSession { PlanetMap: not null } local)
         {
             foreach (var other in local.Published.Buildings)
             {
@@ -693,7 +693,7 @@ sealed class BuildingSync(GameHost host)
         {
             if (host.PopData is not { } d) return null;
             if (field?.Data != d) (field, lastReadout) = ((d, new ResourceField(d.Db, d.Biomes, d.ResourceNodes)), null);
-            var source = field.Value.Field.ForFace(Chart, host.LocalWorld?.Planet?.Landscapes);
+            var source = field.Value.Field.ForFace(Chart, host.Session.Landscapes);
             if (lastReadout is { } last && last.Record == record && last.At == at && last.Source == source) return last.Readout;
 
             if (!machines.TryGetValue(record, out var machine))

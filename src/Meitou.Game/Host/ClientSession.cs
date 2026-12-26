@@ -1,4 +1,6 @@
 using System.Numerics;
+using Meitou.Data.World;
+using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Host.Cameras;
 using Meitou.Game.Host.Input;
 using Meitou.Simulation;
@@ -518,6 +520,185 @@ public abstract class ClientSession : ISessionView, IDisposable
     /// Whether this player has muted their microphone or disabled proximity voice chat (replicated to other players' overhead name tags).
     /// </summary>
     public virtual bool VoiceMuted { get; set; }
+
+    #endregion
+
+    #region Planetary view
+
+    /// <summary>
+    /// Local character lists for the renderer and hit tests, retaining the original tick's other data.
+    /// </summary>
+    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _currentView, _previousView;
+
+    /// <summary>
+    /// The interactive view includes nearby downed bodies and crew across a seam. Drawing includes other neighbours too.
+    /// </summary>
+    (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) _drawNow, _drawBefore;
+
+    /// <summary>
+    /// The local world's height source or the replica's matching atlas.
+    /// </summary>
+    internal virtual PlanetTerrain? PlanetMap { get; init; }
+
+    /// <summary>
+    /// Generated landscapes shared by picking, weather and streaming.
+    /// </summary>
+    internal virtual IReadOnlyDictionary<PlanetFace, MarsLandscape>? Landscapes { get; init; }
+
+    /// <summary>
+    /// Full roster as published to this seat, before projecting the visible chart.
+    /// </summary>
+    internal virtual WorldSnapshot Published => CurrentSnapshot;
+
+    /// <summary>
+    /// Previous unprojected roster for interpolation.
+    /// </summary>
+    internal virtual WorldSnapshot PublishedBefore => PreviousSnapshot;
+
+    /// <summary>
+    /// Chart for the next focus command.
+    /// </summary>
+    internal virtual PlanetFace FocusFace => ViewFace;
+
+    /// <summary>
+    /// Project the displayed frame without changing the simulation or network baseline.
+    /// </summary>
+    private protected WorldSnapshot Visible(bool previous) =>
+        previous ? Visible(PublishedBefore, ref _previousView) : Visible(Published, ref _currentView);
+
+    /// <summary>
+    /// Never interpolate or pick two characters from unrelated charts in the same local space.
+    /// </summary>
+    WorldSnapshot Visible(WorldSnapshot source, ref (WorldSnapshot? Source, PlanetFace Face, WorldSnapshot? View) cache)
+    {
+        if (PlanetMap is null) return source;
+        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
+
+        var view = source.OnChart(ViewFace);
+        if (source.Projectiles.Count > 0)
+            view = view with { Projectiles = source.Projectiles.Where(p => p.Face == ViewFace).ToArray() };
+
+        foreach (var actor in source.Characters)
+        {
+            if (actor.Face == ViewFace) continue;
+
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: true).ToArray() };
+            break;
+        }
+
+        cache = (source, ViewFace, view);
+        return view;
+    }
+
+    /// <summary>
+    /// Snapshots for colour and shadow poses, including both endpoints of interpolation during a crossing.
+    /// </summary>
+    internal WorldSnapshot DrawSnapshot(bool previous)
+    {
+        if (PlanetMap is null) return previous ? PreviousSnapshot : CurrentSnapshot;
+
+        ref var cache = ref (previous ? ref _drawBefore : ref _drawNow);
+        var source = previous ? PublishedBefore : Published;
+        if (ReferenceEquals(source, cache.Source) && ViewFace == cache.Face) return cache.View!;
+
+        var view = previous ? PreviousSnapshot : CurrentSnapshot;
+        if (view.Characters.Count != source.Characters.Count)
+            view = view with { Characters = PlanetDisplay.Actors(source, ViewFace, interactive: false).ToArray() };
+
+        cache = (source, ViewFace, view);
+        return view;
+    }
+
+    /// <summary>
+    /// Resolve local coordinates once before enqueueing locally or sending over the wire.
+    /// </summary>
+    private protected SimCommand? ChartCommand(SimCommand command)
+    {
+        if (PlanetMap is null) return command;
+
+        if (command is SelectCommand) CameraMember = null;
+        if (command is MoveOrder { TargetFace: null } move)
+        {
+            var target = move.Target;
+            if (MoveAddress(target.X, target.Z) is not { } at) return null;
+
+            command = move with
+            {
+                TargetFace = at.Face,
+                Target = new((float)at.X, target.Y, (float)at.Z),
+                Points = at.Face == ViewFace ? move.Points : null
+            };
+        }
+
+        if (command is Meitou.Simulation.Construction.PlaceBuildings place)
+            command = place with { Plans = place.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
+
+        if (command is Meitou.Simulation.Construction.DebugPlacePlayerBuildings editor)
+            command = editor with { Plans = editor.Plans.Select(plan => PlanetDisplay.Resolve(ViewFace, plan)).ToArray() };
+
+        if (command is DebugSpawn spawn) command = spawn with { Face = ViewFace };
+        if (command is FocusCommand focus) command = focus with { Face = FocusFace };
+
+        return command;
+    }
+
+    /// <summary>
+    /// A local move or pick may extend onto another chart, but never beyond the projection horizon.
+    /// </summary>
+    internal SurfacePosition? MoveAddress(float x, float z) =>
+        Math.Max(Math.Abs(x), Math.Abs(z)) < WorldLayout.WorldSize ? PlanetSurface.Resolve(ViewFace, x, z) : null;
+
+    /// <summary>
+    /// A specific roster member requested by a camera command or portrait, until the next selection or load.
+    /// </summary>
+    internal CharacterId? CameraMember { get; set; }
+
+    /// <summary>
+    /// The chart whose coordinates the camera and local picks currently use.
+    /// </summary>
+    internal PlanetFace ViewFace { get; private set; } = PlanetFace.PositiveY;
+
+    /// <summary>
+    /// Sky and ocean transform accumulated with the camera's actual turns.
+    /// </summary>
+    internal PlanetLightFrame LightFrame { get; private set; }
+
+    /// <summary>
+    /// Explicit camera focus does not issue orders or change selection.
+    /// </summary>
+    CharacterSnapshot? CameraLead()
+    {
+        CharacterSnapshot? lead = null;
+        var snapshot = Published;
+        foreach (var actor in snapshot.Characters)
+        {
+            if (!actor.IsPlayer || snapshot.Viewer.Exists && actor.Faction != snapshot.Viewer.Faction) continue;
+            if (actor.Id == CameraMember) return actor;
+            if (lead is null || actor.Selected && !lead.FirstSelected) lead = actor;
+            if (actor.FirstSelected && CameraMember is null) break;
+        }
+
+        CameraMember = null;
+        return lead;
+    }
+
+    /// <summary>
+    /// Follow the lead player across a chart transition without interpolating over an entire continent.
+    /// </summary>
+    internal bool FollowPlanet()
+    {
+        var lead = CameraLead();
+
+        if (lead is null || lead.Face == ViewFace) return false;
+
+        var view = Camera.Current;
+        var at = lead.Position;
+        var position = new SurfacePosition(lead.Face, at.X, at.Z, at.Y);
+        LightFrame = LightFrame.Cross(ViewFace, position, out float turn);
+        ViewFace = lead.Face;
+        Camera.Place(new(at.X, at.Z), view.Yaw + turn, view.Pitch, view.Distance, at.Y);
+        return true;
+    }
 
     #endregion
 }
