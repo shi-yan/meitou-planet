@@ -108,7 +108,8 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
     /// the check plans no bash the lock system gives the target up (<see cref="GiveUp"/>).
     /// </summary>
     internal static bool BashesFirst(World world, CombatSystem combat, CharacterCold? self, in CombatSlot st, int s, int t) =>
-        self is not null && PlansThroughLocks(self, st) && combat.Locks is { } locks && locks.BlockedForFight(world, s, t, self);
+        self is not null && PlansThroughLocks(self, st) && world.Characters.OnHome(s) && world.Characters.OnHome(t)
+        && (world.Planet is null ? combat.Locks : world.SystemOf<LockSystem>()) is { } locks && locks.BlockedForFight(world, s, t, self);
 
     /// <summary>
     /// Whether the fighter's melee plan reaches its target through a locked route only by bashing (<see cref="BashesFirst"/>): an NPC person's melee

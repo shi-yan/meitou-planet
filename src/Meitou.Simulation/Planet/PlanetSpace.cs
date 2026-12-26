@@ -200,7 +200,8 @@ public sealed class PlanetSpace
 
             if (actor.Task == (byte)CharacterTask.Attack && combat is not null)
             {
-                if (CharacterFacts.Conscious(cold)) combat.Approach(world, i);
+                if (cold.Bashing is not null) Walk(world, i, cold, ref actor);
+                else if (CharacterFacts.Conscious(cold)) combat.Approach(world, i);
                 continue;
             }
 
@@ -230,8 +231,16 @@ public sealed class PlanetSpace
             && world.Buildings.OnWorkerFace(world, i, cage.Building) && world.SystemOf<MovementSystem>() is { } movement
             && movement.WalkToCell(world, i, cold)) return;
 
+        // The bash planner owns the stand point and stops the walk as soon as the leaf is in reach.
+        if (cold.Bashing is not null && (actor.Flags & (ushort)MoveFlags.AnyPath) == 0)
+        {
+            actor.Velocity = Vector3.Zero;
+            return;
+        }
+
         if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
         {
+            if (cold.Bashing is not null) cold.SurfaceGoal = null;
             var goal = cold.SurfaceGoal ?? PlanetSurface.Resolve(actor.Surface.Face, actor.Goal.X, actor.Goal.Y);
             if (cold.OrderMove && actor.Task == (byte)CharacterTask.GoTo && Navigation.Kenshi is { } home && home.Contains(goal))
                 goal = home.MoveGoal(goal, MovementSystem.Footprint(cold));
@@ -261,7 +270,8 @@ public sealed class PlanetSpace
         if (result == WalkEnd.None) return;
 
         cold.SurfaceRoute = null;
-        if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
+        if (cold.Bashing is not null) MovementSystem.StopApproach(ref actor, cold);
+        else if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
         else MovementSystem.FailWalk(world, i);
 
         cold.SurfaceGoal = null;

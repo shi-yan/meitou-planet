@@ -310,9 +310,9 @@ public sealed partial class LockSystem : IStateHashed, Player.IDutyRelease, IDut
     {
         ReadSaved(world);
         OpenArrestWays(world);
-        if (world.Planet is null)
+        if (world.Planet is null) Gates.Step(world);
+        if (world.Planet is null || Regions is not null)
         {
-            Gates.Step(world);
             Assaults.Look(world);
             Assaults.Step(world);
         }

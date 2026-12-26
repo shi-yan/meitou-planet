@@ -1245,6 +1245,12 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         if (t < 0 || t >= prev.Length || !prev[t].Alive || prev[t].Generation != s.TargetGeneration) return;
 
         var cold = table.Cold(i)!;
+        if (world.Planet is not null && PursuitSystem.BashesFirst(world, this, cold, in s, i, t))
+        {
+            n.Velocity = default;
+            return;
+        }
+
         var from = new Vector2(prev[i].Position.X, prev[i].Position.Z);
         var target = table.SeenFrom(i, t);
         var to = new Vector2(target.X, target.Z);

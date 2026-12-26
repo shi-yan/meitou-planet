@@ -72,7 +72,7 @@ internal sealed class AssaultGoals(LockSystem locks)
             foreach (int s in world.SlowTurns(WardenGoals.LookEveryTicks))
             {
                 var cold = table.Next[s].Alive ? table.Cold(s) : null;
-                if (cold is not { IsPlayer: false, IsImprisoned: false, Ai: { Player: false } })
+                if (!table.OnHome(s) || cold is not { IsPlayer: false, IsImprisoned: false, Ai: { Player: false } })
                 {
                     _picks.Remove(s);
                     continue;
@@ -121,7 +121,7 @@ internal sealed class AssaultGoals(LockSystem locks)
     {
         var table = world.Characters;
         var cold = table.Next[s].Alive ? table.Cold(s) : null;
-        if (cold is not { IsPlayer: false, IsImprisoned: false, Ai: { Player: false } }
+        if (!table.OnHome(s) || cold is not { IsPlayer: false, IsImprisoned: false, Ai: { Player: false } }
                 || !AiSystem.WeighsGoal(world, s, TaskType.AssaultFortificationsPreferGates))
         {
             _picks.Remove(s);
@@ -415,7 +415,7 @@ internal sealed class AssaultGoals(LockSystem locks)
         var table = world.Characters;
         if (!table.Next[ask.Slot].Alive || table.Cold(ask.Slot) is not { } c || c.InCombat || c.Medical is { Incapacitated: true })
             return false;
-        if (!StillWanted(world, ask.Slot, c, target)) return false;
+        if (!table.OnHome(ask.Slot) || !StillWanted(world, ask.Slot, c, target)) return false;
         if (LockSystem.BashersAt(world, id) - (c.Bashing == id ? 1 : 0) >= GatePlan.CrowdLimit) return false;
 
         bool isWall = world.Fixtures.Find(id) is null;

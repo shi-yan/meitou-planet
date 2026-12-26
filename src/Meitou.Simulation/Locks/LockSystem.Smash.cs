@@ -30,6 +30,7 @@ public sealed partial class LockSystem
         float bestD = float.MaxValue;
         foreach (var site in world.Buildings.All)
         {
+            if (site.Face != default) continue;
             if (site.Destroyed || site.WallParent is not null || site.Progress <= 0 || world.Offline.Frozen(site.Owner)
                     || construction.Data(site.Record) is not { LinksTogether: true, IsWallGate: false, LinkType: 0 or 3 })
                 continue;

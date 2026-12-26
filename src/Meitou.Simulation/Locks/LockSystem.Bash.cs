@@ -112,6 +112,12 @@ public sealed partial class LockSystem
         {
             // The bashes follow the fights; a way through a door (StartDoorWay) runs without them too.
             if (!next[s].Alive || table.Cold(s) is not { Bashing: { } doorId } c || Combat is null && c.DoorWay is null) continue;
+            if (!table.OnHome(s))
+            {
+                StopBashing(table, s, c);
+                continue;
+            }
+
             if (c.BashWall)
             {
                 Smash(world, s, c, doorId);
@@ -137,7 +143,7 @@ public sealed partial class LockSystem
 
         // The task itself ends on a broken door or one open or opening and reads no lock (FUN_140348c10); a planner NPC's plan is dropped once
         // its door is unlocked and the planner would open it (72) instead (see PlanDropped).
-        if (door is null || world.Offline.Frozen(door.Owner) || door.DoorBroken
+        if (door is null || !world.Buildings.OnWorkerFace(world, s, door.Building) || world.Offline.Frozen(door.Owner) || door.DoorBroken
             || door.Motion is DoorMotion.Open or DoorMotion.Opening || PlanDropped(world, door, c)
                 || c.Medical is { Incapacitated: true } || (!c.BashOrdered && !c.BashErrand && next[s].Task != (byte)CharacterTask.Attack)
                         || world.Fixtures.DoorSpotOf(door) is not { } spot)
@@ -362,8 +368,19 @@ public sealed partial class LockSystem
             var st = Combat!.StateOf(table.IdOf(s));
             int t = st.TargetSlot;
             if (t < 0 || t >= table.HighWater || !next[t].Alive || next[t].Generation != st.TargetGeneration) continue;
-            if (FindGateBasher(world, s, t, c)) continue;
+            if (!table.OnHome(s) || !table.OnHome(t)) continue;
+            if (FindGateBasher(world, s, t, c))
+            {
+                // A chase can still point through the gate. The bash needs its own stand point on the near side.
+                if (world.Planet is not null) MovementSystem.StopApproach(ref next[s], c);
+                continue;
+            }
+
             if (PlanFails(world, s, t, c, st)) continue;
+
+            // Only the home gate graph describes a planetary siege. House interiors use a separate, planar radius test.
+            if (world.Planet is not null) continue;
+
             shut ??= ShutBuildings(world);
             if (shut.Count == 0) continue;
             var target = Flat(next[t].Position);
@@ -940,10 +957,10 @@ public sealed partial class LockSystem
         var table = world.Characters;
         var scan = new WayScan { Table = table, Self = s, At = Flat(table.Previous[s].Position), Face = face / leaf, Leaf = leaf,
                 Radius = CombatSteering.Radius(table.Cold(s)) };
-        world.Grid.Query(scan.At.X, scan.At.Y, scan.Radius + BashBlockGap + CombatTuning.DefaultFootprint * 4, ref scan, static (int o, ref WayScan w)
-                =>
+        float reach = scan.Radius + BashBlockGap + CombatTuning.DefaultFootprint * 4;
+        world.Grid.QueryHome(scan.At.X, scan.At.Y, reach, ref scan, static (int o, ref WayScan w) =>
         {
-            if (w.Found || o == w.Self || !w.Table.Previous[o].Alive || w.Table.Cold(o) is { Medical.Incapacitated: true })
+            if (w.Found || o == w.Self || !w.Table.OnHome(o) || !w.Table.Previous[o].Alive || w.Table.Cold(o) is { Medical.Incapacitated: true })
                 return;
 
             var to = Flat(w.Table.Previous[o].Position) - w.At;
@@ -967,9 +984,7 @@ public sealed partial class LockSystem
         c.BashOrdered = false;
         c.BashTime = 0;
         ref var n = ref table.Next[s];
-        n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.AnyPath);
-        n.PathCursor = 0;
-        c.PathRequest = 0;
+        MovementSystem.StopApproach(ref n, c);
         n.TaskTime = 0;   // the pursuit asks for a path to the target at once
     }
 }
