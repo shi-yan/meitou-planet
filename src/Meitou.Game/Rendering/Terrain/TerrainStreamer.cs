@@ -137,6 +137,11 @@ public sealed class TerrainStreamer : IDisposable
     Task<PlanetWindows.Chart>? _chart;
 
     /// <summary>
+    /// Revision at the start of the active chart read. Do not reuse a chart across a terrain edit.
+    /// </summary>
+    TerrainPatches? _chartRevision;
+
+    /// <summary>
     /// The currently drawn chart, null until the first planetary upload.
     /// </summary>
     internal PlanetFace? DrawnFace { get; private set; }
@@ -405,7 +410,8 @@ public sealed class TerrainStreamer : IDisposable
             if (_planet is not null && (_chart is not null || DrawnFace != ViewFace)) SwitchView(_planet, eye);
             else
             {
-                _planet?.Prepare(ViewFace, eye, WindowSpan, WindowStep);
+                if (Guard is { Pressure: true }) _planet?.Trim();
+                else _planet?.Prepare(ViewFace, eye, WindowSpan, WindowStep);
                 RequestWindow(eye);
             }
         }
@@ -474,9 +480,13 @@ public sealed class TerrainStreamer : IDisposable
         _chart = null;
         if (chart.Face != ViewFace) return;
 
+        if (DrawnFace is { } previous && Guard is not { Pressure: true })
+            planet.Remember(new(previous, _terrain.Coarse, _terrain.Fine, _terrain.Bounds, _chartRevision));
+
         _swapping = true;
         _terrain.ChangeChart(chart, _uploads, () =>
         {
+            _chartRevision = chart.Revision;
             DrawnFace = chart.Face;
             _swapping = false;
             HeightWindows++;

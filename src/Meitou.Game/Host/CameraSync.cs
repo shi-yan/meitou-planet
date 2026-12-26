@@ -49,6 +49,26 @@ sealed class CameraSync(GameHost host)
 
 
     /// <summary>
+    /// Terrain and foliage caches accept local coordinates. Only characters in the displayed snapshot supply positions.
+    /// </summary>
+    internal IReadOnlyList<Vector3> KeptPositions(PlayerInterface ui)
+    {
+        if (!host.Config.KeepTexturesAtCharacters) return [];
+
+        var snapshot = host.Session.CurrentSnapshot;
+        IEnumerable<CharacterId> members = host.Config.KeepTexturesAtAllSquads
+            ? snapshot.PlayerSquads.SelectMany(s => s.Members)
+            : ui.PortraitBar.SquadBarMembers().Select(c => c.Id);
+        return [.. members.Select(TourPosition).OfType<Vector3>()];
+    }
+
+    /// <summary>
+    /// The position of a member represented in the current camera frame.
+    /// </summary>
+    internal Vector3? TourPosition(CharacterId id) =>
+        host.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is { } c ? host.Characters.TrackedPosition(c) : null;
+
+    /// <summary>
     /// A selected walker crossing the edge changes the camera's chart. Keep the rig distance and avoid interpolating across the map.
     /// </summary>
     internal void FollowPlanet(bool afterCamera = false)

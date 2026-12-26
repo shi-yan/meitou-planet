@@ -1115,8 +1115,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     /// <summary>
     /// Where a character is drawn (null when it is not in the snapshot).
     /// </summary>
-    Vector3? TourPosition(CharacterId id) =>
-        host.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is { } c ? host.Characters.TrackedPosition(c) : null;
+    Vector3? TourPosition(CharacterId id) => host.CameraSync.TourPosition(id);
 
     /// <summary>
     /// Stops the tour and hands the view back to the rig.
@@ -3271,8 +3270,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         if (_tour.Active && !_tour.Advance(dt, host.Camera, TourPosition)) EndTour();
         host.Gpu.Ahead = _tour.ArrivalEye(TourPosition) ?? host.Transitions.LoadAhead;
         if (_hud is not null)
-            host.Gpu.Kept = host.Config.KeepTexturesAtCharacters
-                ? [.. _hud.PortraitBar.SquadBarMembers().Select(c => TourPosition(c.Id)).OfType<Vector3>()] : [];
+            host.Gpu.Kept = host.CameraSync.KeptPositions(_hud);
         if (!_tourHolds && _hud is not null)
         {
             host.Sandbox.SandboxFollowCamera();

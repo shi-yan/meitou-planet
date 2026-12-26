@@ -135,7 +135,14 @@ it showed 50% iron with a selectable heatmap. The same survey at sea returned fi
 member hotkeys and control channel use the full player roster. Selecting one worker changes the
 displayed chart. In `observe --full`,
 read each member's position on its own `face`. Use `select c:slot.generation` then `step 1` while
-paused to inspect another settlement.
+paused to inspect another settlement. Focusing a different portrait changes the camera lead
+independently of selection. A swimmer ordered from +Y (147010, 64000) to +X (−136000, 64400)
+finished within 10 units while the camera watched the mine on +Y. The move order's point check
+and the [control channel](agent-playtest.md) use surface distance for planetary destinations.
+
+**Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
+A carrier ordered one unit past the seam enters the requested face even within the arrival radius.
+Both members stay together through reload.
 
 **Observed** in [CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs) and the local client.
 Player loot, pickup, Kidnap, put-down and rescue orders run without the NPC loot and abduction

@@ -229,6 +229,7 @@ public sealed class WorldSession : ClientSession
             Simulation.MaxTicksPerFrame = SimulationClock.DefaultMaxTicksPerFrame;
         }
 
+        CameraMember = null;
         World = next;
         _epoch = SessionEpochs.Next();
         old.Terrain.PublishTo(null);
@@ -306,12 +307,12 @@ public sealed class WorldSession : ClientSession
     {
         if (_planet is not null)
         {
+            if (command is SelectCommand) CameraMember = null;
             if (command is MoveOrder { TargetFace: null } move)
             {
                 var target = move.Target;
-                if (!(Math.Max(Math.Abs(target.X), Math.Abs(target.Z)) < WorldLayout.WorldSize)) return;
+                if (MoveAddress(target.X, target.Z) is not { } at) return;
 
-                var at = PlanetSurface.Resolve(ViewFace, target.X, target.Z);
                 command = move with
                 {
                     TargetFace = at.Face,
@@ -332,6 +333,17 @@ public sealed class WorldSession : ClientSession
 
         World.Commands.Enqueue(command);
     }
+
+    /// <summary>
+    /// A local move or pick may extend onto another chart, but never beyond the projection horizon.
+    /// </summary>
+    internal SurfacePosition? MoveAddress(float x, float z) =>
+        Math.Max(Math.Abs(x), Math.Abs(z)) < WorldLayout.WorldSize ? PlanetSurface.Resolve(ViewFace, x, z) : null;
+
+    /// <summary>
+    /// A specific roster member requested by a camera command or portrait, until the next selection or load.
+    /// </summary>
+    internal CharacterId? CameraMember { get; set; }
 
     /// <summary>
     /// Before the first snapshot the camera has not followed the lead yet. Its initial coordinates already belong to the player's chart.
@@ -363,17 +375,29 @@ public sealed class WorldSession : ClientSession
     internal PlanetLightFrame LightFrame { get; private set; }
 
     /// <summary>
-    /// Follow the lead player across a chart transition without interpolating over an entire continent.
+    /// Explicit camera focus does not issue orders or change selection.
     /// </summary>
-    internal bool FollowPlanet()
+    CharacterSnapshot? CameraLead()
     {
         CharacterSnapshot? lead = null;
         foreach (var actor in Published.Characters)
         {
             if (!actor.IsPlayer) continue;
-            if (lead is null || actor.Selected) lead = actor;
-            if (actor.FirstSelected) break;
+            if (actor.Id == CameraMember) return actor;
+            if (lead is null || actor.Selected && !lead.FirstSelected) lead = actor;
+            if (actor.FirstSelected && CameraMember is null) break;
         }
+
+        CameraMember = null;
+        return lead;
+    }
+
+    /// <summary>
+    /// Follow the lead player across a chart transition without interpolating over an entire continent.
+    /// </summary>
+    internal bool FollowPlanet()
+    {
+        var lead = CameraLead();
 
         if (lead is null || lead.Face == ViewFace) return false;
 

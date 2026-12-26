@@ -2344,10 +2344,27 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     }
 
     /// <summary>
+    /// An owned roster member may be absent from local picking and rendering.
+    /// </summary>
+    internal CharacterSnapshot? PlanetMember(CharacterId id) =>
+        Session is WorldSession { World.Planet: not null } ? RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id && IsViewers(c)) : null;
+
+    /// <summary>
     /// Places the camera's pivot on a character, keeping the view, and follows it (unless <paramref name="follow"/> is false).
     /// </summary>
     internal void CentreOn(CharacterId id, bool follow = true)
     {
+        if (Session is WorldSession local && PlanetMember(id) is { } member)
+        {
+            local.CameraMember = id;
+            if (member.Face != local.ViewFace)
+            {
+                // The next camera pass will place the pivot and rotate the view together.
+                Follow = follow ? id : null;
+                return;
+            }
+        }
+
         if (Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { } c) return;
         var view = Session.Camera.Current;
         c = Carrier(c);

@@ -656,20 +656,35 @@ sealed class WorldMap(PlayerInterface player)
         if (Globe is { } globe)
         {
             if (globe.Pick(_mapViewport, p) is not { } point) return;
-            var terrain = PlanetSession!.World.Planet!.Terrain;
-            float y = (float)Math.Max(WorldWater.Height, terrain.RayHeight(point));
-            _movementFace = point.Face;
-            _movementMarker = new((float)point.X, y, (float)point.Z);
-            player.Say(new MoveOrder([], _movementMarker) { Tick = player.Session.CommandTick, TargetFace = point.Face });
-        }
-        else
-        {
-            var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
-            at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
-            player.Move(at, queued: false);
-            _movementMarker = at;
+            MoveOnGlobe(point, queued: false);
+            return;
         }
 
+        var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
+        at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
+        player.Move(at, queued: false);
+        MarkDestination(at, PlanetFace.PositiveY);
+    }
+
+    /// <summary>
+    /// A globe click and an explicit control destination use the same terrain sample, marker and order.
+    /// </summary>
+    internal void MoveOnGlobe(SurfacePosition point, bool queued)
+    {
+        var terrain = PlanetSession!.World.Planet!.Terrain;
+        float y = (float)Math.Max(WorldWater.Height, terrain.RayHeight(point));
+        var at = new Vector3((float)point.X, y, (float)point.Z);
+        player.Say(new MoveOrder([], at) { Tick = player.Session.CommandTick, TargetFace = point.Face, Queued = queued });
+        MarkDestination(at, point.Face);
+    }
+
+    /// <summary>
+    /// Show the flag on the chart that received the order.
+    /// </summary>
+    void MarkDestination(Vector3 at, PlanetFace face)
+    {
+        _movementFace = face;
+        _movementMarker = at;
         _movementMarkerUntil = Stopwatch.GetTimestamp() + (long)(MovementMarkerSeconds * Stopwatch.Frequency);
     }
 
@@ -710,7 +725,14 @@ sealed class WorldMap(PlayerInterface player)
         if (Globe is not { } globe) return WorldAt(p) is { } world ? FormatCoords(world.X, world.Z) : null;
         if (globe.Pick(_mapViewport, p) is not { } point) return null;
 
-        string face = point.Face switch
+        return FaceLabel(point.Face) + "  " + FormatCoords((float)point.X, (float)point.Z);
+    }
+
+    /// <summary>
+    /// Signed axis shown on the globe and accepted as a destination.
+    /// </summary>
+    internal static string FaceLabel(PlanetFace face) =>
+        face switch
         {
             PlanetFace.PositiveY => "+Y",
             PlanetFace.NegativeY => "-Y",
@@ -719,8 +741,6 @@ sealed class WorldMap(PlayerInterface player)
             PlanetFace.PositiveZ => "+Z",
             _ => "-Z"
         };
-        return face + "  " + FormatCoords((float)point.X, (float)point.Z);
-    }
 
     /// <summary>
     /// Triggers the debug map pick callback at screen point <paramref name="p"/> when armed.

@@ -22,12 +22,32 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     /// <summary>
     /// One complete change of chart, published together when the fine texture is ready.
     /// </summary>
-    internal sealed record Chart(PlanetFace Face, ushort[] Coarse, HeightWindow Fine, TerrainHeightBounds Bounds);
+    internal sealed record Chart(PlanetFace Face, ushort[] Coarse, HeightWindow Fine, TerrainHeightBounds Bounds, TerrainPatches? Revision);
 
     /// <summary>
     /// One likely landing window, including its coarse heights and culling pyramid. Never share a stream with the main window worker.
     /// </summary>
     (PlanetFace Face, Vector3 Centre, TerrainPatches? Revision, Task<Chart>? Read) _ahead;
+
+    /// <summary>
+    /// Reuse the speculative slot for the previous settlement. The GPU textures stay with the renderer.
+    /// </summary>
+    internal void Remember(Chart chart)
+    {
+        if (_ahead.Read is { IsCompleted: false } || !ReferenceEquals(home.Edits?.Current, chart.Revision)) return;
+
+        var fine = chart.Fine;
+        var (x, z) = fine.WorldOf(fine.Columns / 2, fine.Rows / 2);
+        _ahead = (chart.Face, new((float)x, 0, (float)z), chart.Revision, Task.FromResult(chart));
+    }
+
+    /// <summary>
+    /// Release the spare CPU grids on memory pressure without starting a second speculative job.
+    /// </summary>
+    internal void Trim()
+    {
+        if (_ahead.Read is { IsCompleted: true }) _ahead = default;
+    }
 
     /// <summary>
     /// Predict the nearest edge in either axis. At a corner the actual crossing can still choose the other chart.
@@ -51,11 +71,7 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     internal void Prepare(PlanetFace face, Vector3 eye, int cells, int step)
     {
         if (_ahead.Read is { IsCompleted: false } || home.FilePath is not { } path) return;
-        if (Destination(face, eye) is not { } target)
-        {
-            _ahead = default;
-            return;
-        }
+        if (Destination(face, eye) is not { } target) return;
 
         var centre = new Vector3((float)target.X, 0, (float)target.Z);
         var edits = home.Edits;
@@ -164,9 +180,10 @@ internal sealed class PlanetWindows(TerrainHeightmap home, string marsPath) : ID
     {
         const int stride = WorldFrame.CoarseStep;
         const int side = WorldLayout.WorldSize / (stride * WorldLayout.SampleSpacing) + 1;
+        var revision = home.Edits?.Current;
         var coarse = Coarse(face, _atlas.Source(face));
         var fine = Window(face, column, row, cells + 1, step);
-        return new(face, coarse, fine, new(coarse, side, fine));
+        return new(face, coarse, fine, new(coarse, side, fine), revision);
     }
 
     /// <summary>

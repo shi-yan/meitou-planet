@@ -15,9 +15,14 @@ coarse grid outside the detail window. Moving inland removes the extra quadtree 
 The 1537² fine grid covers six zones across at native spacing or twelve at reduced detail. Near edges a
 1537² grid at 144 units per sample covers 48 zones across to include oblique views. Both grids share the view chart's axes.
 Terrain, reflections, shadow cascades and water use the same height textures. The far shadow sweep
-uses the projected coarse grid padded to its existing texture size. A chart change invalidates cached cascades and movers. A single speculative read prepares the nearest edge within one zone.
+uses the projected coarse grid padded to its existing texture size. A chart change invalidates cached cascades and movers.
+One spare CPU window keeps the previous chart for return visits. Within one zone of an edge,
+a speculative read for the nearest crossing takes priority. Terrain edits invalidate reuse and
+memory pressure releases completed spare grids.
 An unprepared crossing queues an urgent read and waits for the upload. The `terrain switch` log
 measures the render thread's wait and upload submission, excluding the rest of the frame.
+At 720p on a GTX 1080 Ti, the first switch from a Mars bakery to a Kenshi mine held that thread for 218 ms.
+Three alternating returns took 1.2–1.8 ms. Both sites repopulated grass pages.
 
 **Observed** in [PlanetWindowBorder](../src/Meitou.Game/Rendering/Terrain/PlanetWindowBorder.cs).
 Large overhangs project disjoint rows on up to four workers. The atlas reads each source tile

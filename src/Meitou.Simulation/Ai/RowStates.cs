@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Data.Gameplay.Ai;
+using Meitou.Data.World;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Locks;
@@ -13,7 +14,13 @@ namespace Meitou.Simulation.Ai;
 /// the site, a fixture or building id (null: none), the task's point (the original's tasker <c>+0x58</c>, <see cref="Player.OrderEntry.TaskPoint"/>;
 /// zero: none) and the ground item it names (<see cref="Items.GroundPick"/>; null: none).
 /// </summary>
-public readonly record struct RowTarget(CharacterId Character, string? Site, Vector3 Point = default, Items.GroundPick? Item = null);
+public readonly record struct RowTarget(CharacterId Character, string? Site, Vector3 Point = default, Items.GroundPick? Item = null)
+{
+    /// <summary>
+    /// A planetary move names the chart containing its point.
+    /// </summary>
+    internal PlanetFace? Face { get; init; }
+}
 
 /// <summary>
 /// The states of the order and job rows' lists for a character with no mind (a player character; docs/game/ai-tasks.md "Finished tests" and
@@ -86,9 +93,14 @@ public static class RowStates
     const float OpenPast = 0.8f;
 
     /// <summary>
-    /// State 1's reach of a point target: flat squared distance (<c>DAT_1416ad830</c>, 144) and height (<c>DAT_141683188</c>, 20).
+    /// State 1's reach of a point target from the squared distance (<c>DAT_1416ad830</c>, 144).
     /// </summary>
-    const float AtFlat2 = 144, AtHeight = 20;
+    const float PointReach = 12;
+
+    /// <summary>
+    /// Maximum vertical separation for a point target (<c>DAT_141683188</c>, 20).
+    /// </summary>
+    const float AtHeight = 20;
 
     /// <summary>
     /// The rested level above which state 72 holds (<c>DAT_14168a25c</c>, 0.9 as a float).
@@ -106,7 +118,7 @@ public static class RowStates
         {
             // AI slot 10 (FUN_140641540) answers 0: state 0 none (and 135, which shares the thunk) never holds, so 96's and 110's list A never does.
             StateType.None => false,
-            StateType.IsAtLocation => target.Character.IsNone && target.Site is null && AtPoint(world, slot, target.Point),
+            StateType.IsAtLocation => target.Character.IsNone && target.Site is null && AtPoint(world, slot, target),
             StateType.IsSubjectInInventory => target.Item is { } pick && SubjectInInventory(world, cold, pick),
             // 123 and 136 share the thunk 0x14002fb1c, which returns false.
             StateType.IsWorking or StateType.IsWorkingPretend => false,
@@ -168,16 +180,33 @@ public static class RowStates
     /// (<c>CharMovement</c> slot 12 <c>FUN_14065edb0</c>: no path, or a finished one and not moving; Meitou: no path followed, asked for or on its
     /// way) or the character stands within flat squared distance 144 of the point and less than 20 above or below it.
     /// </summary>
-    static bool AtPoint(World world, int slot, Vector3 point)
+    static bool AtPoint(World world, int slot, in RowTarget target)
     {
-        if (point == Vector3.Zero) return false;
+        var point = target.Point;
+        if (point == Vector3.Zero && target.Face is null) return false;
 
         ref readonly var n = ref world.Characters.Next[slot];
         const MoveFlags walking = MoveFlags.HasPath | MoveFlags.NeedPath | MoveFlags.Pending;
         if (((MoveFlags)n.Flags & walking) == 0) return true;
 
+        if (!(MathF.Abs(point.Y - n.Position.Y) < AtHeight)) return false;
+        if (target.Face is { } face)
+        {
+            if (n.Surface.Face != face) return false;
+            return ReachedSurfacePoint(n.Surface, new(face, point.X, point.Z), out _);
+        }
+
         float dx = point.X - n.Position.X, dz = point.Z - n.Position.Z;
-        return dx * dx + dz * dz < AtFlat2 && MathF.Abs(point.Y - n.Position.Y) < AtHeight;
+        return dx * dx + dz * dz < PointReach * PointReach;
+    }
+
+    /// <summary>
+    /// Even a move just over the edge must enter the requested chart. A waiting controller also needs the distance before crossing.
+    /// </summary>
+    public static bool ReachedSurfacePoint(SurfacePosition from, SurfacePosition to, out double distance)
+    {
+        distance = PlanetSurface.Distance(from, to);
+        return from.Face == to.Face && distance < PointReach;
     }
 
     /// <summary>

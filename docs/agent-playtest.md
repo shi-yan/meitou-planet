@@ -187,7 +187,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `mouse` | `mouse <x> <y>` |
 | `observe` | `observe [--radius <m>] [--full] \| observe --brief [--changed]` |
 | `operate` | `operate <building id>` |
-| `order` | `order move <x> <z> [--queue] [--top] [--wait <s> [--stuck <s>]] [--id <c:slot.gen>] \| order attack <id> \| order open <container> \| order turret <site>` (`--id`: that one character, whatever its faction, an NPC or an animal, instead of the selection; not with `--wait`; `--top`: to the highest walkable surface at x z, a carrier's open floor or a roof walk; open: the selected characters open a container, a fixture id or a mod container's key; turret: they man the turret site) |
+| `order` | `order move <x> <z> [--face <axis>] [--queue] [--top] [--wait <s> [--stuck <s>]] [--id <c:slot.gen>] \| order attack <id> \| order open <container> \| order turret <site>` (`--id`: that one character, whatever its faction, an NPC or an animal, instead of the selection; not with `--wait`; `--top`: to the highest walkable surface at x z, a carrier's open floor or a roof walk; open: the selected characters open a container, a fixture id or a mod container's key; turret: they man the turret site) |
 | `path-check` | `path-check <x1> <z1> <x2> <z2> \| path-check --id <c:slot.gen> <x> <z>` |
 | `pause` | `pause` |
 | `pickup` | `pickup <item id \| nearest>` |
@@ -272,7 +272,13 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `combat-status [--id <id>]` | small, read-only | stance flags, status, target, nearest hostile, damage dealt/taken over 5 s and 30 s (approximate: hp drops sampled at the 4 Hz control poll, bleeding counts, healing not subtracted), blows thrown/landed/blocked/parried (exact counters), `warn[]`. The same data is the `combat` field of `observe --brief`. No fleeing state exists, so none is reported. The window counters start at game load |
 | `ui-tree`, `screenshot` | medium / expensive | only for UI work or when the screen is the question |
 
-**Observed** in `AgentWorld`. On a rendered planet, `camera` includes `planet.drawnFace`, uploaded
+**Observed** in `AgentWorld`. On a planet, `camera focus c:slot.gen` follows a roster member across
+faces without changing selection. The next selection resets the camera lead. Read `camera.face`
+even without rendering. For a `world pick`, use `terrain` in the current view or `terrainLocal` with
+`order move <x> <z> --face <terrainFace>` for a destination independent of the view. Signed axes
+such as `+Y` also work. Omit `--top` and `--id` with `--face`. Waits measure surface distance.
+
+On a rendered planet, `camera` includes `planet.drawnFace`, uploaded
 `grassPages`, `rain`, `cloudDensity`, `windSpeed` and cumulative `cascadeDraws` where available.
 A control step can advance the camera before the renderer changes face.
 
@@ -282,7 +288,7 @@ Tips: poll with `--brief --changed`; filter big replies with `jq` before they re
 | Goal | Commands |
 |---|---|
 | Select | `select c:0.0` (ids are `c:<slot>.<gen>`), `select --squad`, `select --none` |
-| Walk | `order move <x> <z> [--queue] [--wait <s> [--stuck <s>]]`; the wait form replies once: `arrived`, `stuck`, `timeout` or `lost`; raise your client timeout above `<s>` |
+| Walk | `order move <x> <z> [--face <axis>] [--queue] [--wait <s> [--stuck <s>]]`; the wait form replies once: `arrived`, `stuck`, `timeout` or `lost`; raise your client timeout above `<s>` |
 | Fight | `order attack <id>`, `stance block\|hold\|passive\|ranged\|taunt\|sneak\|jobs\|alljobsoff [on\|off]`, `follow <id> [--guard]`, `stop` |
 | Heal / loot | `heal` (debug, also ends a knock-out), `firstaid <id>` (needs a kit in the medic's inventory), `loot <id>` (body only), `pickup <id\|nearest>` |
 | Scene | `spawn-at <x> <z> [record] [--ko\|--dead]` (default Dust Bandit, reply has the id), `kill --radius <m> [<x> <z>] [--animals]`, `kill --id <id>`, `ko`, `hurt`, `tp <x> <z> \| tp <town name>`, `give "<item record>" [qty] [quality] [--equip]`, `money <delta>`, `maxstats` |

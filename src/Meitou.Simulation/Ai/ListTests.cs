@@ -134,7 +134,8 @@ public static class ListTests
     /// <summary>
     /// The row target of an order.
     /// </summary>
-    static RowTarget Target(OrderEntry order) => new(order.Target, order.Site, order.TaskPoint, order.Detail as Items.GroundPick);
+    static RowTarget Target(OrderEntry order) =>
+        new(order.Target, order.Site, order.TaskPoint, order.Detail as Items.GroundPick) { Face = order.Face };
 
     /// <summary>
     /// The planner's search below an order's first unmet entry (<c>FUN_14050f800</c>, node expansion <c>FUN_14051bae0</c>, <b>Verified</b>; acceptance

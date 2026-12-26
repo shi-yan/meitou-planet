@@ -1730,7 +1730,8 @@ sealed class AgentPlay(GameHost host)
     /// <summary>
     /// A waited move (<c>order move --wait</c>): its reply id, the character, the target, the start tick, the tick limits and its progress.
     /// </summary>
-    sealed class ControlMoveWait(string id, CharacterId who, float x, float z, long startTick, int timeoutTicks, int stuckTicks, float dist0)
+    sealed class ControlMoveWait(string id, CharacterId who, float x, float z, long startTick, int timeoutTicks, int stuckTicks,
+        SurfacePosition? destination)
     {
         /// <summary>
         /// The command id the reply goes to.
@@ -1748,6 +1749,11 @@ sealed class AgentPlay(GameHost host)
         public float X = x, Z = z;
 
         /// <summary>
+        /// Globe address captured before any camera changes.
+        /// </summary>
+        public SurfacePosition? Destination = destination;
+
+        /// <summary>
         /// The tick the move started.
         /// </summary>
         public long StartTick = startTick;
@@ -1760,7 +1766,7 @@ sealed class AgentPlay(GameHost host)
         /// <summary>
         /// The least distance to the target yet.
         /// </summary>
-        public float BestDist = dist0;
+        public float BestDist;
 
         /// <summary>
         /// The tick of the last progress.
@@ -1786,10 +1792,10 @@ sealed class AgentPlay(GameHost host)
     /// <summary>
     /// Starts a waited move after the order was given; true when the reply is deferred or already written into <paramref name="con"/>.
     /// </summary>
-    internal void ControlMoveWaitStart(DevConsole con, float x, float z, float waitSeconds, float stuckSeconds)
+    internal void ControlMoveWaitStart(DevConsole con, float x, float z, float waitSeconds, float stuckSeconds, SurfacePosition? destination)
     {
         var who = host.Player.AgentOrders.ControlOrderers();
-        if (who.Count == 0 || host.Player.AgentOrders.ControlPosition($"c:{who[0].Slot}.{who[0].Generation}") is not { } p0)
+        if (who.Count == 0)
         {
             con.Error("order: no position for the ordered character");
             return;
@@ -1797,7 +1803,13 @@ sealed class AgentPlay(GameHost host)
 
         var w = new ControlMoveWait(host.AgentChannel.CurrentControlId ?? "0", who[0], x, z, host.Session.CommandTick,
             (int)MathF.Ceiling(waitSeconds * MoveWaitTicksPerSecond), (int)MathF.Ceiling(stuckSeconds * MoveWaitTicksPerSecond),
-            Vector2.Distance(new Vector2(p0.X, p0.Z), new Vector2(x, z)));
+            destination);
+        if (MovePosition(w, out w.BestDist, out _) is null)
+        {
+            con.Error("order: no position for the ordered character");
+            return;
+        }
+
         if (host.Session.Simulation.IsPaused)
         {
             // A paused game takes no tick of its own: run them here, checking every tick, but never more than a frame can bear (like `step`).
@@ -1808,6 +1820,7 @@ sealed class AgentPlay(GameHost host)
                 steps++;
             }
 
+            host.CameraSync.FollowPlanet(afterCamera: true);
             if (steps >= cap && w.TimeoutTicks + 2 > cap && !ControlMoveWaitProgress(w, out _))
             {
                 con.Error($"order: paused wait stopped after {cap} ticks without a result (cap); the move goes on - `step` and `observe`, "
@@ -1825,36 +1838,55 @@ sealed class AgentPlay(GameHost host)
     }
 
     /// <summary>
+    /// Use the unprojected actor during planetary travel. The view may show another settlement or interpolate across the seam.
+    /// </summary>
+    Vector3? MovePosition(ControlMoveWait w, out float distance, out bool arrived)
+    {
+        arrived = false;
+        distance = -1;
+        if (w.Destination is { } destination)
+        {
+            var actor = host.Player.RosterSnapshot.Characters.FirstOrDefault(c => c.Id == w.Who);
+            if (actor is null) return null;
+
+            var position = actor.Position;
+            arrived = Simulation.Ai.RowStates.ReachedSurfacePoint(new(actor.Face, position.X, position.Z), destination, out double arc);
+            distance = (float)arc;
+            return position;
+        }
+
+        var p = host.Player.AgentOrders.ControlPosition($"c:{w.Who.Slot}.{w.Who.Generation}");
+        if (p is { } at)
+        {
+            distance = Vector2.Distance(new(at.X, at.Z), new(w.X, w.Z));
+            arrived = distance <= MoveWaitArriveRadius;
+        }
+
+        return p;
+    }
+
+    /// <summary>
     /// One check; true (reply JSON in <see cref="_controlMoveWaitLast"/>) once arrived, stuck or timed out.
     /// </summary>
     bool ControlMoveWaitProgress(ControlMoveWait w, out string json)
     {
         json = "";
-        var p = host.Player.AgentOrders.ControlPosition($"c:{w.Who.Slot}.{w.Who.Generation}");
+        var p = MovePosition(w, out float dist, out bool arrived);
         long ticks = host.Session.CommandTick - w.StartTick;
         string result;
-        float dist;
-        if (p is not { } pos)
-        {
-            dist = -1;
-            result = "lost";
-        }
+        if (p is null) result = "lost";
+        else if (arrived) result = "arrived";
         else
         {
-            dist = Vector2.Distance(new Vector2(pos.X, pos.Z), new Vector2(w.X, w.Z));
-            if (dist <= MoveWaitArriveRadius) result = "arrived";
-            else
+            if (dist <= w.BestDist - MoveWaitProgressStep)
             {
-                if (dist <= w.BestDist - MoveWaitProgressStep)
-                {
-                    w.BestDist = dist;
-                    w.ProgressTick = host.Session.CommandTick;
-                }
-
-                if (host.Session.CommandTick - w.ProgressTick >= w.StuckTicks) result = "stuck";
-                else if (ticks >= w.TimeoutTicks) result = "timeout";
-                else return false;
+                w.BestDist = dist;
+                w.ProgressTick = host.Session.CommandTick;
             }
+
+            if (host.Session.CommandTick - w.ProgressTick >= w.StuckTicks) result = "stuck";
+            else if (ticks >= w.TimeoutTicks) result = "timeout";
+            else return false;
         }
         var c = CultureInfo.InvariantCulture;
         json = p is { } q

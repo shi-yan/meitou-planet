@@ -866,8 +866,7 @@ sealed class GameLoop(GameHost host)
     /// <summary>
     /// Where a character is drawn now (the tracked position, which photo mode freezes); null when it is not in the snapshot.
     /// </summary>
-    Vector3? TourPosition(CharacterId id) => host.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is { } c
-        ? host.Characters.TrackedPosition(c) : null;
+    Vector3? TourPosition(CharacterId id) => host.CameraSync.TourPosition(id);
 
     /// <summary>
     /// Ends the tour or flight: the rig takes the drawn camera back (as the strategy camera), and a flown-to member is followed.
@@ -1840,10 +1839,7 @@ sealed class GameLoop(GameHost host)
         host.Session.ViewEye = _cinemaHolds ? host.Camera.Eye : null;   // the simulation's far cadence follows the flying camera, not the rig it left
         host.Session.StorageLevelsApply = host.Player.UiMode == Data.Ui.UiMode.Meitou;   // the storages' own levels are the Meitou UI's
         host.Gpu.CameraFlying = _tour.Moving;   // the far shadow cascades wait for the landing (docs/render-shadows.md "Flights")
-        host.Gpu.Kept = !host.Config.KeepTexturesAtCharacters ? []
-            : host.Config.KeepTexturesAtAllSquads
-                ? [.. host.Session.CurrentSnapshot.PlayerSquads.SelectMany(s => s.Members).Select(TourPosition).OfType<Vector3>()]
-            : [.. host.Player.PortraitBar.SquadBarMembers().Select(c => TourPosition(c.Id)).OfType<Vector3>()];
+        host.Gpu.Kept = host.CameraSync.KeptPositions(host.Player);
         // A load's destination is a kept point too: the grass walk follows the eye and the kept points only, and its pages can be made during the climb.
         if (host.Transitions.LoadAhead is { } destination) host.Gpu.Kept = [.. host.Gpu.Kept, destination];
         host.CameraSync.ViewAspect = FramebufferSizeNow().X / (float)Math.Max(FramebufferSizeNow().Y, 1);   // headless: no window, the size asked for

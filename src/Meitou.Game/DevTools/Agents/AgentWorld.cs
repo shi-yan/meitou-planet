@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using Meitou.Data.World;
+using Meitou.Game.Host;
 using Meitou.Simulation;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Navigation;
@@ -168,6 +170,7 @@ sealed class AgentWorld(GameHost host)
             w.WriteNumber("fov", Math.Round(host.Camera.FieldOfView * 180 / MathF.PI, 1));
             w.WriteString("focus", host.Player.Follow is { } f ? $"c:{f.Slot}.{f.Generation}" : null);
             w.WriteBoolean("settled", CameraSettled);
+            if (host.Session is WorldSession { World.Planet: not null } local) w.WriteString("face", local.ViewFace.ToString());
             WritePlanetView(w);
             w.WriteEndObject();
         }
@@ -268,13 +271,15 @@ sealed class AgentWorld(GameHost host)
         Add("select", "select <id...> | select --squad | select --none  [--add]", "select characters through the game's select command (the world "
             + "applies it on its next tick)", ControlSelect);
 
-        Add("order", "order move <x> <z> [--queue] [--top] [--wait <s> [--stuck <s>]] [--id <c:slot.gen>] | order attack <id> | order open "
-            + "<container> | order turret <site>", "open: the selected characters open the container (a fixture id, or a mod container's key), as its "
+        Add("order", "order move <x> <z> [--face <axis>] [--queue] [--top] [--wait <s> [--stuck <s>]] [--id <c:slot.gen>] | order attack <id> "
+            + "| order open <container> | order turret <site>", "on a planet, --face takes a signed axis such as +Y, without --top or --id; "
+            + "open: the selected characters open the container (a fixture id, or a mod container's key), as its "
             + "Inventory row does; turret: the selected characters man the turret site, as a right click on it does; --top: to the highest walkable "
             + "surface at x z (a carrier's open floor, a roof walk) instead of the terrain; --id: orders that one "
             + "character (any faction, an NPC or an animal) instead of the selection, without --wait; give the selected characters a move or attack "
             + "order through the game's own order commands (what a right click gives); move --wait <s> replies once, "
-            + "when the first ordered character arrives (within 4 m), is stuck (distance fell by less than 1 m for --stuck game seconds, default 10) "
+            + "when the first ordered character arrives (within 4 units, 12 on a planet), "
+            + "is stuck (distance fell by less than 1 unit for --stuck game seconds, default 10) "
             + "or <s> game seconds pass: {result: arrived|stuck|timeout, pos, dist_to_target, ticks}", ControlOrder);
 
         Add("place-building", "place-building <building record id or name> <x> <z> [yawDegrees] [heightAboveGround] [--interior <layout>] "
@@ -609,7 +614,9 @@ sealed class AgentWorld(GameHost host)
                 return true;
             case "focus":
             case "orbit":
-                return CameraFocus(sub, args, con, over, goal, deg);
+                bool ok = CameraFocus(sub, args, con, over, goal, deg);
+                pivot = host.Session.Camera.Strategy.PivotXz;
+                return ok;
             default:
                 con.Error("usage: camera | camera set ... | camera rotate <deg> | camera pitch <deg> | camera zoom <v> | camera focus <id | x z> | "
                     + "camera orbit <id> <yawDeg>");
@@ -713,9 +720,16 @@ sealed class AgentWorld(GameHost host)
             CameraPlace(new Vector2(fx, fz), yaw, null, null);
             return true;
         }
-        if (ControlEntity(args[1], con) is not { } found) return false;
         bool isCharacter = AgentOrders.TryParseCharacter(args[1], out var cid)
             && !args[1].StartsWith("b:", StringComparison.OrdinalIgnoreCase);
+        if (isCharacter && host.Player.PlanetMember(cid) is { } member && member.Face != host.Session.CurrentSnapshot.ViewFace)
+        {
+            host.Player.CentreOn(cid, follow: !orbit);
+            host.CameraSync.FollowPlanet(afterCamera: true);
+            if (!orbit && over == 0) return true;
+        }
+
+        if (ControlEntity(args[1], con) is not { } found) return false;
         if (over > 0)
         {
             host.Player.Follow = null;
@@ -833,8 +847,8 @@ sealed class AgentWorld(GameHost host)
             Say(con, new Simulation.Items.OpenContainerOrder([], args[1]) { Tick = host.Session.CommandTick }, "open issued");
         else
         {
-            con.Error("usage: order move <x> <z> [--queue] [--top] [--wait <s> [--stuck <s>]] | order attack <id> | order open <container> | order "
-                + "turret <site>");
+            con.Error("usage: order move <x> <z> [--face <axis>] [--queue] [--top] [--wait <s> [--stuck <s>]] | order attack <id> "
+                + "| order open <container> | order turret <site>");
         }
     }
 
@@ -857,10 +871,21 @@ sealed class AgentWorld(GameHost host)
         bool waited = false, stuckGiven = false;
         var nums = new List<string>();
         CharacterId? only = null;
+        PlanetFace? face = null;
         for (int i = 1; i < args.Count; i++)
         {
             if (args[i].Equals("--queue", StringComparison.OrdinalIgnoreCase)) queue = true;
             else if (args[i].Equals("--top", StringComparison.OrdinalIgnoreCase)) top = true;
+            else if (args[i].Equals("--face", StringComparison.OrdinalIgnoreCase))
+            {
+                if (++i == args.Count || !TryMoveFace(args[i], out var target))
+                {
+                    con.Error("order: --face needs a planetary chart (+X, -X, +Y, -Y, +Z or -Z)");
+                    return;
+                }
+
+                face = target;
+            }
             else if (args[i].Equals("--id", StringComparison.OrdinalIgnoreCase))
             {
                 if (i + 1 >= args.Count || !AgentOrders.TryParseCharacter(args[++i], out var who))
@@ -896,7 +921,34 @@ sealed class AgentWorld(GameHost host)
 
         if (nums.Count != 2 || !Num(nums[0], out float x) || !Num(nums[1], out float z) || (stuckGiven && !waited))
         {
-            con.Error("usage: order move <x> <z> [--queue] [--top] [--wait <s> [--stuck <s>]]");
+            con.Error("usage: order move <x> <z> [--face <axis>] [--queue] [--top] [--wait <s> [--stuck <s>]]");
+            return;
+        }
+
+        IssueMove(con, x, z, queue, top, only, face, waitS, stuckS);
+    }
+
+    /// <summary>
+    /// Resolve the destination before an order or a waited move can change the camera chart.
+    /// </summary>
+    void IssueMove(DevConsole con, float x, float z, bool queue, bool top, CharacterId? only, PlanetFace? face, float waitS, float stuckS)
+    {
+        bool waited = waitS > 0;
+        SurfacePosition? destination = null;
+        if (host.Session is WorldSession { World.Planet: not null } local)
+        {
+            destination = face is { } chart
+                ? ExplicitDestination(chart, x, z, top, only)
+                : local.MoveAddress(x, z);
+            if (destination is null)
+            {
+                con.Error("order: invalid coordinates or --face combined with --top or --id");
+                return;
+            }
+        }
+        else if (face.HasValue)
+        {
+            con.Error("order: --face requires a planetary world");
             return;
         }
 
@@ -906,15 +958,39 @@ sealed class AgentWorld(GameHost host)
             return;
         }
 
-        if (!host.Player.AgentOrders.ControlMove(x, z, queue, out string message, top))
+        if (!host.Player.AgentOrders.ControlMove(x, z, queue, out string message, top, face.HasValue ? destination : null))
         {
             con.Error("order: " + message);
             return;
         }
 
-        if (waited) host.AgentPlay.ControlMoveWaitStart(con, x, z, waitS, stuckS);
+        if (waited) host.AgentPlay.ControlMoveWaitStart(con, x, z, waitS, stuckS, destination);
         else con.Print(message);
     }
+
+    /// <summary>
+    /// Read a signed axis or the face name reported by the camera.
+    /// </summary>
+    static bool TryMoveFace(string name, out PlanetFace face)
+    {
+        foreach (var value in Enum.GetValues<PlanetFace>())
+        {
+            if (!name.Equals(Ui.WorldMap.FaceLabel(value), StringComparison.OrdinalIgnoreCase)
+                && !name.Equals(value.ToString(), StringComparison.OrdinalIgnoreCase)) continue;
+
+            face = value;
+            return true;
+        }
+
+        face = default;
+        return false;
+    }
+
+    /// <summary>
+    /// A globe destination is on one named chart and has no local floor or NPC lookup.
+    /// </summary>
+    static SurfacePosition? ExplicitDestination(PlanetFace face, float x, float z, bool top, CharacterId? only) =>
+        !top && only is null && Math.Max(Math.Abs(x), Math.Abs(z)) <= WorldLayout.HalfWorldSize ? new(face, x, z) : null;
 
     /// <summary>
     /// <c>order move --id</c>: moves that one character, any faction's; not with <c>--wait</c>.

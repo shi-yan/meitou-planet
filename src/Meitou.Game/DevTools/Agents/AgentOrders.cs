@@ -5,6 +5,7 @@ using System.Text.Json;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.World;
 using Meitou.Game.Building;
+using Meitou.Game.Host;
 using Meitou.Simulation;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Construction;
@@ -340,7 +341,15 @@ sealed class AgentOrders(PlayerInterface player)
                 WritePosition(w, "position", ground);
             }
             else w.WriteString("kind", "none");
-            if (terrain is { } t) WritePosition(w, "terrain", t);
+            if (terrain is { } t)
+            {
+                WritePosition(w, "terrain", t);
+                if (player.Session is WorldSession { World.Planet: not null } local && local.MoveAddress(t.X, t.Z) is { } address)
+                {
+                    w.WriteString("terrainFace", address.Face.ToString());
+                    WritePosition(w, "terrainLocal", new((float)address.X, t.Y, (float)address.Z));
+                }
+            }
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
@@ -664,7 +673,13 @@ sealed class AgentOrders(PlayerInterface player)
     /// A move order to the selection at (x, z) on the terrain, or with <paramref name="top"/> on the highest walkable surface there (the same
     /// <see cref="MoveOrder"/> a right click gives); false with the reason when nothing is selected.
     /// </summary>
-    public bool ControlMove(float x, float z, bool queued, out string message, bool top = false)
+    public bool ControlMove(float x, float z, bool queued, out string message, bool top = false) =>
+        ControlMove(x, z, queued, out message, top, null);
+
+    /// <summary>
+    /// Use the globe's move path when the caller supplied a chart.
+    /// </summary>
+    internal bool ControlMove(float x, float z, bool queued, out string message, bool top, SurfacePosition? destination)
     {
         var who = ControlOrderers();
         if (who.Count == 0)
@@ -673,8 +688,8 @@ sealed class AgentOrders(PlayerInterface player)
             return false;
         }
 
-        var target = new Vector3(x, TargetHeight(x, z, top), z);
-        player.Move(target, queued);
+        if (destination is { } point) player.WorldMap.MoveOnGlobe(point, queued);
+        else player.Move(new Vector3(x, TargetHeight(x, z, top), z), queued);
         message = $"move issued to {who.Count} at {x:0.#} {z:0.#}{(queued ? " (queued)" : "")}";
         return true;
     }
