@@ -198,7 +198,9 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         // A positive edge cannot improve the root or the predecessor. Other arrivals share the same horizontal projection.
         if (cell == default || parent.Previous?.Cell == cell) return;
 
-        _best.TryGetValue(cell, out var known);
+        // Even a zero-length edge cannot improve an arrival already cheaper than its parent.
+        if (_best.TryGetValue(cell, out var known) && known.Cost <= parent.Cost) return;
+
         var point = (known?.Point ?? Project(cell)) with { Height = WorldWater.Height };
         double length = PlanetSurface.Distance(parent.Point, point);
         double cost = parent.Cost + length;

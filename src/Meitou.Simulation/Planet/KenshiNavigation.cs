@@ -197,7 +197,9 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
         var b = Local(target);
         if (Walk.AwaitsMesh(a.X, a.Z) || Walk.AwaitsMesh(b.X, b.Z)) yield break;
 
-        var path = Walk.FindPath(a, b);
+        // This local probe cannot consume partial paths or road continuations. Leave a difficult leg to the sliced surface search.
+        var query = new NavQuery(Walk.World, Walk.Doors) { IterationLimit = PlanetDetour.Budget };
+        var path = Walk.Exact(query, a, b, NavAgent.Human);
         if (!path.Found || path.IsProvisional || Vector3.DistanceSquared(path.Points[^1], b) > 4) yield break;
 
         for (int i = 1; i < path.Points.Count - 1; i++)

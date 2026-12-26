@@ -462,7 +462,8 @@ An NPC follower on a slower cadence can wait two seconds between failed searches
 1,500 units behind its leader. Nearby actors, combatants and carriers keep the usual half second.
 
 **Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and PlanetRoutes.
-Blocked inland NPC GoTo orders try the native corridor first. Per tick, up to three new fallback
+The native corridor probe requests an exact local path with a 1,024-iteration limit. Other
+native path queries retain their usual limit. For inland NPC GoTo orders up to three new fallback
 searches get eight queue pops each and three older ones get 24 each, in submission order.
 Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route still attempts its
 direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.

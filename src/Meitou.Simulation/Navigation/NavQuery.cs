@@ -83,6 +83,11 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
     /// The original's iteration limit.
     /// </summary>
     public const int MaxIterations = 100000;
+
+    /// <summary>
+    /// A local corridor probe with its own fallback can stop earlier. Ordinary paths retain the full search limit.
+    /// </summary>
+    internal int IterationLimit { get; init; } = MaxIterations;
     /// <summary>
     /// The most polygons a dead end round the start may hold to be left through exits too narrow for the radius (<see cref="SqueezeOut"/>; engine
     /// choice: the failed searches from #1025's ledge closed 2, #1032's pocket between two generators 4 and 5, #1554's slope band 19, 20 and 22, those of
@@ -251,11 +256,11 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
         /// </summary>
         public readonly List<NavKeyRange> ReachedRanges = [];
         /// <summary>
-        /// Whether the last search explored all it could reach without finding its goal (not cut short by <see cref="MaxIterations"/>).
+        /// Whether the last search explored all it could reach without finding its goal (not cut short by the query limit).
         /// </summary>
         public bool Exhaustive;
         /// <summary>
-        /// Whether the last search ran to <see cref="MaxIterations"/> without finding its goal (and without a proposal deadline).
+        /// Whether the last search ran to the query limit without finding its goal (and without a proposal deadline).
         /// </summary>
         public bool HitLimit;
         /// <summary>
@@ -479,7 +484,7 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
         || World.TryFindPolygon(from, StrandedStartReach, out start, out startPoint, skip);
 
     /// <summary>
-    /// When the last search on this thread failed after exploring all it could reach or hitting <see cref="MaxIterations"/>, adds the polygons it
+    /// When the last search on this thread failed after exploring all it could reach or hitting the query limit, adds the polygons it
     /// closed to <paramref name="into"/> (<see cref="NavRef.Key"/>): neighbouring off-mesh retry starts in the same component would fail the same way.
     /// </summary>
     public static void AddReachedByFailed(HashSet<long> into)
@@ -496,7 +501,7 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
 
     /// <summary>
     /// The keys (<see cref="NavRef.Key"/>) of the polygons the last search on this thread closed, ascending: the ground it covered, which is all
-    /// its start reaches when it failed without running to <see cref="MaxIterations"/>. Empty before any search.
+    /// its start reaches when it failed without running to the query limit. Empty before any search.
     /// </summary>
     public static long[] LastSearchReached()
     {
@@ -674,8 +679,8 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
         Interlocked.Increment(ref s_searches);
         Interlocked.Add(ref s_expanded, iterations);
         if (iterations > MaxIterations) Interlocked.Increment(ref s_exhausted);
-        scratch.Exhaustive = deadline == 0 && last < 0 && iterations <= MaxIterations;
-        scratch.HitLimit = deadline == 0 && last < 0 && iterations > MaxIterations;
+        scratch.Exhaustive = deadline == 0 && last < 0 && iterations <= IterationLimit;
+        scratch.HitLimit = deadline == 0 && last < 0 && iterations > IterationLimit;
 
         // The start polygon itself can be the nearest: a large one runs up to the wall between the walker and the goal, so it walks across it unless
         // it stands there already.
@@ -715,7 +720,7 @@ public sealed class NavQuery(NavWorld world, NavDoors? doors = null)
         int iterations = 0;
         int last = -1, nearest = first;
         float nearestDistance = float.MaxValue;
-        while (open.Count > 0 && iterations++ < MaxIterations)
+        while (open.Count > 0 && iterations++ < IterationLimit)
         {
             if (deadline != 0 && (iterations & 63) == 0 && Stopwatch.GetTimestamp() >= deadline) break;
 
