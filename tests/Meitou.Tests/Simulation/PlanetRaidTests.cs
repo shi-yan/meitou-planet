@@ -2,12 +2,16 @@ using System.Numerics;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
 using Meitou.Data.World;
+using Meitou.Game.Building;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Dialogue;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Population;
+using Meitou.Simulation.Saving;
+using BuildingBuildData = Meitou.Data.Gameplay.Construction.BuildingBuildData;
+using Passage = Meitou.Simulation.Planet.PlanetNavigation.Passage;
 using SimWorld = Meitou.Simulation.World;
 
 namespace Meitou.Tests.Simulation;
@@ -148,11 +152,14 @@ public class PlanetRaidTests
     [InlineData("Spring", 1000, "95993-Dialogue.mod", PlanetFace.PositiveY, false, true)]
     [InlineData("Spring", 1000, "95993-Dialogue.mod", PlanetFace.PositiveX, false, false)]
     [InlineData("Heng", -1000, "61094-Dialogue.mod", PlanetFace.PositiveY, true, false)]
-    public void Raid_requires_a_local_defender(string townName, int sourceX, string campaign, PlanetFace face, bool server, bool fortified)
+    public async Task Raid_requires_a_local_defender(string townName, int sourceX, string campaign, PlanetFace face, bool server, bool fortified)
     {
         Assert.SkipWhen(InstallData.Install is null, "Kenshi install not found.");
-        using var nav = fortified ? new NavSystem(InstallData.Install!, InstallData.BaseGame!, new(), SyntheticTown.Ground) : null;
         using var map = Terrain();
+        using var nav = fortified
+            ? new NavSystem(InstallData.Install!, InstallData.BaseGame!, new(), SyntheticTown.Ground, null, null,
+                new NavRuntimeBuildings { Chart = (new PlanetTerrain(map), PlanetFace.PositiveY) })
+            : null;
         var observer = new Observer();
         using var world = Session(map, observer, townName, sourceX, server);
         var population = world.SystemOf<PopulationSystem>()!;
@@ -161,7 +168,7 @@ public class PlanetRaidTests
         var player = party.Members[0];
         var town = Outpost(world, party.Faction, player, face);
 
-        var gate = nav is null ? null : Fortify(world, town, party.Faction, player, nav);
+        var gate = nav is null ? null : await Fortify(world, town, party.Faction, player, nav);
 
         int seat = server ? world.Players.AddSeat(world.Players.Factions[0]).Id : 0;
         Focus(world, seat, server ? PlanetFace.PositiveX : face);
@@ -190,38 +197,73 @@ public class PlanetRaidTests
     }
 
     /// <summary>
-    /// Model the two regions on either side of the west gate.
+    /// Enclose the wind generator with a west gate, two flanks and a solid east wall.
     /// </summary>
-    sealed class GateRegions(float leafX) : IGateRegions
+    static void Enclose(SimWorld world, CampaignTown town, int faction)
     {
-        /// <inheritdoc/>
-        public int CodeAt(Vector3 at) => at.X < leafX ? 0 : 1;
+        var parts = BuildingBuildData.LoadAll(InstallData.BaseGame!).ToDictionary(b => b.Id);
+        var gate = parts["3007-Walls.mod"];
+        var wall = parts["3005-Walls.mod"];
+        float length = wall.LinkLength;
+        var start = new Vector3(5000, 300, 2000 - gate.LinkLength / 2);
+        var at = start;
+        Place(gate, Vector3.UnitZ);
 
-        /// <inheritdoc/>
-        public IReadOnlyList<GateLink> Gates { get; } = [new("gate", [0, 1])];
+        int depth = (int)MathF.Ceiling(400 / length);
+        int width = (int)MathF.Ceiling(1300 / length);
+        for (int i = 0; i < depth; i++) Place(wall, Vector3.UnitZ);
+        for (int i = 0; i < width; i++) Place(wall, Vector3.UnitX);
+        while (at.Z - start.Z > 2 * length) Place(wall, -Vector3.UnitZ);
+
+        // Close the remaining span with two equal pieces meeting at their common tip.
+        float half = (at.Z - start.Z) / 2;
+        float reach = MathF.Sqrt(length * length - half * half);
+        Place(wall, new(reach, 0, -half));
+        Place(wall, new(-reach, 0, -half));
+        for (int i = 0; i < depth; i++) Place(wall, -Vector3.UnitZ);
+        for (int i = 0; i < width; i++) Place(wall, -Vector3.UnitX);
+        for (int i = 0; i < depth; i++) Place(wall, Vector3.UnitZ);
+        Assert.InRange(Vector3.Distance(at, start), 0, 0.1f);
+
+        void Place(BuildingBuildData part, Vector3 direction)
+        {
+            var piece = WallLine.Facing(part, at, at + direction);
+            world.Buildings.Add(new BuildSite
+            {
+                Id = part == gate ? "gate" : world.Buildings.NewId(WorldLayout.ZoneOf(at.X, at.Z)),
+                Town = town.PlayerTown, Owner = faction, Position = at, Rotation = piece.Rotation,
+                Record = part.Id, Complete = true, Materials = []
+            });
+            at = WallLine.Ends(part, at, piece.Rotation).End;
+        }
     }
 
     /// <summary>
-    /// Register a locked gate and supply the same region command as the host streamer.
+    /// Build both zones on the march from Spring and publish the same gate regions as the host streamer.
     /// </summary>
-    static Fixture Fortify(SimWorld world, CampaignTown town, int faction, CharacterId player, NavSystem nav)
+    static async Task<Fixture> Fortify(SimWorld world, CampaignTown town, int faction, CharacterId player, NavSystem nav)
     {
         world.Fixtures.Doors = new NavAdapter(nav.Walkability);
         var record = world.Characters.Cold(player.Slot)!.RecordId;
         world.Commands.Enqueue(new DebugSpawn(record, new(5560, 2000), "player") { Tick = world.Tick });
-        world.Buildings.Add(new BuildSite
-        {
-            Id = "gate", Town = town.PlayerTown, Owner = faction, Position = new(5000, 300, 2000),
-            Record = "3007-Walls.mod", Complete = true, Materials = []
-        });
+        Enclose(world, town, faction);
+        world.Planet!.Navigation.AttachKenshi(nav, hostStreams: true);
+        var cache = new Dictionary<string, BuildingBuildData?>();
+        var placements = world.Buildings.All
+            .Select(site => Assert.IsType<BuildingPlacement>(SaveNavSeed.PlayerPlacement(InstallData.BaseGame!, site, cache)));
+        await nav.AddRuntimeBuildings(placements.ToArray());
+        await Task.WhenAll(nav.LoadZone(WorldLayout.ZoneOf(1000, 2000)), nav.LoadZone(WorldLayout.ZoneOf(5500, 2000)))
+            .WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
         world.RunTick();
         Assert.Equal(2, world.Squads.Find(world.Player.Squad)!.Members.Count);
 
         var door = LockSystem.FirstDoor(world, "gate")!;
         Assert.NotNull(door);
-        var spot = world.Fixtures.DoorSpotOf(door);
-        Assert.NotNull(spot);
-        world.Commands.Enqueue(new GateRegionsCommand(new GateRegions(spot.Value.Centre.X)) { Tick = world.Tick });
+        var regions = nav.LabelGates();
+        Assert.Equal(door.Building, Assert.Single(regions.Gates).Building);
+        Assert.Equal(0, regions.CodeAt(new(4400, 300, 2000)));
+        Assert.True(regions.CodeAt(new(5500, 300, 2000)) > 0, string.Join(", ", regions.Log));
+        world.Commands.Enqueue(new GateRegionsCommand(regions) { Tick = world.Tick });
 
         door.Motion = DoorMotion.Closed;
         door.OpenAmount = 0;
@@ -237,17 +279,35 @@ public class PlanetRaidTests
     /// </summary>
     static void VerifyBreach(SimWorld world, CampaignInstance raid, Fixture door, NavSystem nav)
     {
+        var spot = world.Fixtures.DoorSpotOf(door)!.Value;
+        var a = spot.Centre - spot.Normal * 8;
+        var b = spot.Centre + spot.Normal * 8;
+        var start = new SurfacePosition(PlanetFace.PositiveY, a.X, a.Z, spot.Foot);
+        var end = start with { X = b.X, Z = b.Z };
+        Assert.Equal(Passage.Blocked, world.Planet!.Navigation.Sweep(start, end, 4));
         Assert.True(nav.Doors.IsClosed(door.Building));
+        var regions = world.SystemOf<LockSystem>()!.Regions!;
+        int courtyard = regions.CodeAt(new(5500, 300, 2000));
+        var lead = world.Platoons.Find(raid.Leader)!;
+        bool Inside(CharacterId id) => regions.CodeAt(world.Characters.Previous[id.Slot].Position) == courtyard;
+
         for (int i = 0; i < 240 && !door.DoorBroken; i++)
         {
             Assert.False(raid.FoughtPlayer);
+            if (world.Squads.Find(lead.SquadId) is { } attackers) Assert.DoesNotContain(attackers.Members, Inside);
             world.RunTicks(30);
         }
 
         Assert.True(door.DoorBroken);
         Assert.True(door.DoorProgress <= 0);
         Assert.False(door.Lock!.Locked);
+        Assert.Equal(Passage.Clear, world.Planet.Navigation.Sweep(start, end, 4));
         Assert.False(nav.Doors.IsClosed(door.Building));
+
+        var squad = world.Squads.Find(lead.SquadId);
+        Assert.NotNull(squad);
+        for (int i = 0; i < 120 && !squad.Members.Exists(Inside); i++) world.RunTicks(15);
+        Assert.Contains(squad.Members, Inside);
     }
 
     /// <summary>

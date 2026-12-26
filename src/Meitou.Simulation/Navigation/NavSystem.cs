@@ -74,7 +74,17 @@ public sealed class NavSystem : IDisposable
         Func<float, float, float> terrainHeight,
         NavBuildSettings? settings = null,
         NavMeshCache? cache = null)
+        : this(install, db, levels, terrainHeight, settings, cache, new())
     {
+    }
+
+    /// <summary>
+    /// Bind the zone builder to a chart before it starts gathering terrain and player placements.
+    /// </summary>
+    internal NavSystem(GameInstall install, GameDatabase db, WorldLevelData levels, Func<float, float, float> terrainHeight,
+        NavBuildSettings? settings, NavMeshCache? cache, NavRuntimeBuildings runtime)
+    {
+        Runtime = runtime;
         this._levels = levels;
         this._db = db;
         this._install = install;
@@ -376,7 +386,7 @@ public sealed class NavSystem : IDisposable
     /// <summary>
     /// The buildings the player placed, which every zone build sees (<see cref="AddRuntimeBuilding"/>).
     /// </summary>
-    public NavRuntimeBuildings Runtime { get; } = new();
+    public NavRuntimeBuildings Runtime { get; }
 
     /// <summary>
     /// The largest <c>no-foliage range</c> of the level's towns, read once (<see cref="PlayerFoliageTowns.LevelRange"/>).

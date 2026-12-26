@@ -26,10 +26,13 @@ when the only defender is on +X. On a server, the hunters wait to announce until
 camera returns to +Y, even at identical coordinates. [SeatCameras](../src/Meitou.Simulation/Population/SeatCameras.cs)
 keeps off-face views out of Kenshi town queries.
 
-**Verified** in the same tests. With two defenders and hostile relations, the Anti-Slavers break
-a locked gate before fighting the defenders. The test uses the installed gate geometry and lock
-with two supplied navigation regions. The client gets regions from [NavStreamer](../src/Meitou.Game/Host/WorldSync/NavStreamer.cs).
-On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
+**Verified** in the same tests. With hostile relations and two defenders inside a walled +Y outpost,
+the Anti-Slavers break the locked gate, enter the courtyard and fight. The test builds both navigation
+zones from flat terrain and installed building geometry. The gate regions come from `NavSystem.LabelGates`
+as in [NavStreamer](../src/Meitou.Game/Host/WorldSync/NavStreamer.cs). [PlanetAggro](../src/Meitou.Simulation/Planet/PlanetAggro.cs)
+lets a raiding squad target a hostile player behind a locked route on +Y. Melee still requires a clear path.
+
+**Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
 leaves the balance unchanged and the leader walks back towards headquarters.
 
 ## Town gameplay
