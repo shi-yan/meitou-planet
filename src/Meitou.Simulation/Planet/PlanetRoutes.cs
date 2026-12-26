@@ -56,7 +56,12 @@ internal sealed class PlanetRoutes
     int _doors;
 
     /// <summary>
-    /// Multi-tick NPC walks sharing the exact request cache.
+    /// Scheduling at the movement barrier. Only dedicated servers spread expensive player detours over ticks.
+    /// </summary>
+    internal enum Schedule { Immediate, Npc, Player }
+
+    /// <summary>
+    /// Multi-tick walks sharing the exact request cache.
     /// </summary>
     readonly WalkQueue _walks = new();
 
@@ -86,9 +91,14 @@ internal sealed class PlanetRoutes
         internal long Seen, Sequence;
 
         /// <summary>
-        /// Whether the search has already had a first turn.
+        /// A player waiting on this request gets a separate place in the batch.
         /// </summary>
-        internal bool Started => search.More;
+        internal bool Player;
+
+        /// <summary>
+        /// Whether the search has already had a worker turn. The player's initial serial probe does not count.
+        /// </summary>
+        internal bool Started { get; private set; }
 
         /// <summary>
         /// A worker reaching the coastal taper hands the whole search back to the tick thread.
@@ -100,6 +110,7 @@ internal sealed class PlanetRoutes
         /// </summary>
         internal void Run(int pops = PlanetDetour.Budget)
         {
+            Started = true;
             var route = search.Find(grid, null, inlandOnly: true, pops);
             if (search.Inland && (route is not null || !search.More)) Result = new(route?.ToArray(), search.Pending);
         }
@@ -171,7 +182,7 @@ internal sealed class PlanetRoutes
     /// Hauling also consults current machine state. Other charts can use mutable foliage and terrain outside the mesh.
     /// </summary>
     internal Queue<SurfacePosition>? Find(PlanetNavigation navigation, Request request, Predicate<SurfacePosition>? arrived,
-        Follower? follower, out bool pending, bool slice = false)
+        Follower? follower, out bool pending, Schedule schedule = Schedule.Immediate)
     {
         var (start, goal, radius) = request;
         bool reuse = _mesh is not null && arrived is null && KenshiNavigation.Covers(start) && KenshiNavigation.Covers(goal);
@@ -188,7 +199,7 @@ internal sealed class PlanetRoutes
             return null;
         }
 
-        if (reuse && slice && _walks.Waiting(request, out slice))
+        if (reuse && schedule != Schedule.Immediate && _walks.Waiting(request, ref schedule))
         {
             pending = true;
             return null;
@@ -205,20 +216,41 @@ internal sealed class PlanetRoutes
                 return null;
             }
 
-            if (reuse && slice && search.Inland)
+            if (!reuse || !search.Inland || schedule == Schedule.Immediate) route = search.Find(lattice, arrived);
+            else if (Defer(request, search, lattice, schedule, out route))
             {
-                _walks.Enqueue(new(request, search, lattice));
                 pending = true;
                 return null;
             }
-
-            route = search.Find(lattice, arrived);
         }
 
         pending = search.Pending;
         if (reuse && search.Inland) Remember(request, new(route?.ToArray(), pending));
 
         return route;
+    }
+
+    /// <summary>
+    /// Keep quick player detours on the requesting tick. A longer walk continues with the same frontier and tie breaks.
+    /// Crossing the inland boundary still requires the tick thread.
+    /// </summary>
+    bool Defer(Request request, PlanetDetour search, PlanetDetour.Grid lattice, Schedule schedule, out Queue<SurfacePosition>? route)
+    {
+        route = null;
+        bool player = schedule == Schedule.Player;
+        if (player)
+        {
+            route = search.Find(lattice, null, pops: 16);
+            if (route is not null || !search.More) return false;
+            if (!search.Inland)
+            {
+                route = search.Find(lattice, null);
+                return false;
+            }
+        }
+
+        _walks.Enqueue(new(request, search, lattice) { Player = player });
+        return true;
     }
 
     /// <summary>
@@ -244,7 +276,7 @@ internal sealed class PlanetRoutes
     }
 
     /// <summary>
-    /// Advance blocked NPC walks separately from same-tick followers.
+    /// Advance blocked walks separately from same-tick followers.
     /// </summary>
     internal void Advance(World world) => _walks.Advance(world, this);
 
@@ -286,19 +318,19 @@ internal sealed class PlanetRoutes
     sealed class WalkQueue
     {
         /// <summary>
-        /// Outstanding inland NPC walks, shared by exact request.
+        /// Outstanding inland walks, shared by exact request.
         /// </summary>
         readonly Dictionary<Request, Work> _slices = [];
 
         /// <summary>
-        /// Oldest walks first. Reserve half the batch for quick routes before long searches can monopolize the workers.
+        /// Each queue has three lanes, independent of the number of simulation threads.
         /// </summary>
         const int Lanes = 3;
 
         /// <summary>
         /// A fresh job gets a short first turn. Long searches then progress in submission order.
         /// </summary>
-        readonly Work?[] _batch = new Work[2 * Lanes];
+        readonly Work?[] _batch = new Work[4 * Lanes];
 
         /// <summary>
         /// Stable order even when cancelled walks leave holes in the request table.
@@ -328,18 +360,18 @@ internal sealed class PlanetRoutes
         /// <summary>
         /// A worker crossing the inland limit needs one serial retry on the current terrain.
         /// </summary>
-        internal bool Waiting(Request request, out bool slice)
+        internal bool Waiting(Request request, ref Schedule schedule)
         {
-            slice = true;
             if (!_slices.TryGetValue(request, out var running)) return false;
             if (running.Inland)
             {
+                running.Player = schedule == Schedule.Player || running.Seen == _tick && running.Player;
                 running.Seen = _tick;
                 return true;
             }
 
             _slices.Remove(request);
-            slice = false;
+            schedule = Schedule.Immediate;
             return false;
         }
 
@@ -366,7 +398,7 @@ internal sealed class PlanetRoutes
             }
 
             _tick++;
-            if (_batch[0] is null && _batch[Lanes] is null) return;
+            if (!Array.Exists(_batch, static job => job is not null)) return;
 
             world.ParallelFor(Lanes, RunLane);
             foreach (var job in _batch)
@@ -384,6 +416,8 @@ internal sealed class PlanetRoutes
         void Select(Work job)
         {
             int first = job.Started ? Lanes : 0;
+            if (job.Player) first += 2 * Lanes;
+
             for (int i = first; i < first + Lanes; i++)
             {
                 if (_batch[i] is not { } other)
@@ -400,10 +434,12 @@ internal sealed class PlanetRoutes
         }
 
         /// <summary>
-        /// Give quick local detours eight pops and the oldest longer walks the remaining slice.
+        /// Player work leaves both NPC budgets intact. A busy town cannot consume a player slot.
         /// </summary>
         void RunLane(int lane)
         {
+            _batch[lane + 2 * Lanes]?.Run(64);
+            _batch[lane + 3 * Lanes]?.Run(96);
             _batch[lane]?.Run(8);
             _batch[lane + Lanes]?.Run(24);
         }

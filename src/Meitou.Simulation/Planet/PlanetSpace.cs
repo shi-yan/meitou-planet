@@ -355,19 +355,31 @@ public sealed class PlanetSpace
         if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
 
         var request = new PlanetRoutes.Request(actor.Surface, target, radius);
-        var group = TakeGroup(actor, cold);
-        if (group?.Join(Navigation, request) is { } joined)
+        var order = actor.Task == (byte)CharacterTask.GoTo && cold.OrderMove ? cold.OrderQueue.Front : null;
+        if (order?.SurfaceGroup is { HasRoute: true } group)
         {
-            // A shorter first stride can still fail. Give this member its own search before failing the order.
-            cold.SurfaceRoute = joined;
-            searched = false;
-            return WalkEnd.None;
+            // Consume even a failed join once. A shorter first stride can still require an independent search.
+            order.SurfaceGroup = null;
+            if (group.Join(Navigation, request) is { } joined)
+            {
+                cold.SurfaceRoute = joined;
+                searched = false;
+                return WalkEnd.None;
+            }
         }
 
-        bool slice = !cold.IsPlayer && actor.Task == (byte)CharacterTask.GoTo;
-        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, slice);
-        if (cold.SurfaceRoute is { } path) group?.Offer(request, path);
-        if (cold.SurfaceRoute is not null || pending) return WalkEnd.None;
+        var schedule = Schedule(world, actor, cold);
+        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, schedule);
+        if (pending && cold.SurfaceRoute is null) return WalkEnd.None;
+
+        // Keep the offer open across worker turns until this member has a result.
+        if (order?.SurfaceGroup is { } offer)
+        {
+            order.SurfaceGroup = null;
+            if (cold.SurfaceRoute is { } path) offer.Offer(request, path);
+        }
+
+        if (cold.SurfaceRoute is not null) return WalkEnd.None;
 
         if (pursuing) RetryLater(world, cold);
 
@@ -375,14 +387,14 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// A member can try the shared detour once. A later obstruction always gets an independent search.
+    /// Server player walks have their own budget. Combat, followers and work-specific arrival checks use their normal paths.
     /// </summary>
-    static PlanetSquadRoute? TakeGroup(in CharacterHot actor, CharacterCold cold)
+    static PlanetRoutes.Schedule Schedule(World world, in CharacterHot actor, CharacterCold cold)
     {
-        if (actor.Task != (byte)CharacterTask.GoTo || !cold.OrderMove || cold.OrderQueue.Front is not { SurfaceGroup: { } group } entry) return null;
+        if (actor.Task != (byte)CharacterTask.GoTo) return PlanetRoutes.Schedule.Immediate;
+        if (!cold.IsPlayer) return PlanetRoutes.Schedule.Npc;
 
-        entry.SurfaceGroup = null;
-        return group;
+        return world.Settings.Server is null ? PlanetRoutes.Schedule.Immediate : PlanetRoutes.Schedule.Player;
     }
 
     /// <summary>

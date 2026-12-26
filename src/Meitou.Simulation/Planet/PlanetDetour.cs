@@ -195,10 +195,13 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// </summary>
     void Visit(Node parent, Cell cell, SurfacePosition target, int serial, bool inlandOnly)
     {
-        var offset = _frame.X * (cell.X * Spacing) + _frame.Z * (cell.Z * Spacing);
-        var point = PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset) with { Height = WorldWater.Height };
+        // A positive edge cannot improve the root or the predecessor. Other arrivals share the same horizontal projection.
+        if (cell == default || parent.Previous?.Cell == cell) return;
+
+        _best.TryGetValue(cell, out var known);
+        var point = (known?.Point ?? Project(cell)) with { Height = WorldWater.Height };
         double cost = parent.Cost + PlanetSurface.Distance(parent.Point, point);
-        if (_best.TryGetValue(cell, out var known) && known.Cost <= cost) return;
+        if (known is not null && known.Cost <= cost) return;
         Inland = Inland && KenshiNavigation.Covers(point);
         if (inlandOnly && !Inland) return;
 
@@ -213,6 +216,15 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
         var node = new Node(cell, point, cost, parent);
         _best[cell] = node;
         _open.Enqueue(node, (cost + PlanetSurface.Distance(point, target), serial));
+    }
+
+    /// <summary>
+    /// The lattice frame is fixed for the lifetime of a search. Each edge still resolves its own floor.
+    /// </summary>
+    SurfacePosition Project(Cell cell)
+    {
+        var offset = _frame.X * (cell.X * Spacing) + _frame.Z * (cell.Z * Spacing);
+        return PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset);
     }
 
     /// <summary>

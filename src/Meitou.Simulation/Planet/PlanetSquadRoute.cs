@@ -19,6 +19,11 @@ internal sealed class PlanetSquadRoute
     SurfacePosition[]? _points;
 
     /// <summary>
+    /// A member can offer its own pending path until someone has published a detour.
+    /// </summary>
+    internal bool HasRoute => _points is not null;
+
+    /// <summary>
     /// Only ordinary group movement can contribute a route. A new obstruction never replaces the plan of a member already walking.
     /// </summary>
     internal void Offer(PlanetRoutes.Request request, Queue<SurfacePosition> route)

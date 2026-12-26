@@ -381,20 +381,24 @@ left new clans [suspended](../src/Meitou.Simulation/OfflineProtection.cs) at cre
 Each clan had one character and issued random short moves every six seconds on average.
 All moved at least ten units. Some destinations had no path.
 
-**Observed** on +Y with the same save, bot seeds and 13 cyclic spawn choices. Each 105-second run
-logged 1,277 town characters. Means cover the final six ten-second intervals. Baseline includes
-sliced NPC searches. Single-character clans exercise obstacle memory independently of squad routing.
+**Observed** on +Y with the same save, 13 cyclic spawn choices and 1,277 town characters per
+105-second run. A local simulation trace measured the final minute. The 100-client baseline ran
+player detours synchronously with the same bot seeds. The recovery column measures time spent at
+15 Hz during loading before [Slowshift](simulation.md#server-scaling) returned to 30 Hz.
 
-| Clients | Baseline ticks/s | Shared obstacles ticks/s | Baseline ms/tick | Shared obstacles ms/tick |
-| --- | ---: | ---: | ---: | ---: |
-| 32 | 29.7 | 29.9 | 19.7 | 13.5 |
-| 64 | 29.2 | 21.9, 21.5 | 22.3 | 20.1, 20.3 |
-| 100 | 15.0 | 23.8 | 29.0 | 20.3 |
+| Clients | Player search | Ticks/s | Mean ms/tick | p99 ms/tick | Ticks over 33.3 ms | Recovery |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | Synchronous | 28.7 | 19.3 | 81.3 | 251 | 21.5 s |
+| 100 | Sliced | 30.0 | 16.6 | 32.4 | 14 | 13.0 s |
+| 64 | Sliced | 30.0 | 14.7 | 30.5 | 15 | 10.6 s |
+| 32 | Sliced | 30.0 | 13.4 | 21.3 | 7 | No shift |
 
-**Observed** in server logs. [Slowshift](simulation.md#server-scaling) recovered later in both
-64-client runs with shared obstacles. All three loads ended at 29–30 ticks/s over their last
-two intervals. These short runs exclude sustained combat and settlement growth. An earlier
-200-client run concentrated at the Hub logged 40 town characters and averaged 28.6 ticks/s.
+**Observed** across the 100-client runs. Of 1,535 sliced orders with displacement, 1,455 moved
+on the first simulation tick. From first movement processing to first displacement, p99 rose
+from 13 to 332 ms including loading, with an 811 ms maximum. In the final minute p99 rose from
+13 to 200 ms. At 32 clients p99 was 865 ms including loading and 139 ms in the final minute.
+These timings exclude network and input queuing. Walk failures remained frequent.
+Single-character clans do not exercise group routing.
 
 **Observed** in a separate 80-second diagnostic with 32 clients and synchronous searches.
 Of 604 failed uncached NPC GoTo searches, 425 final destinations passed a stationary footprint
@@ -432,8 +436,10 @@ searches get eight queue pops each and three older ones get 24 each, in submissi
 Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route still attempts its
 direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.
 Local searches survive unrelated mesh publication when the surrounding nine zone stamps match.
-Player orders, attacks, followers and hauling bypass this queue. Tick profiles separate streaming,
-strides, detours and followers under movement.
+Dedicated server player GoTo searches try 16 pops immediately. Separate worker slots take up to
+three new player searches at 64 pops each and three continuing searches at 96 each per tick.
+They share the same total search limit. Single-player orders, attacks, followers and hauling
+bypass this queue. Tick profiles separate streaming, strides, detours and followers under movement.
 
 **Observed** with [planet-bench.py](../tools/planet-bench.py). Load the same save in a fresh Release
 client for each run. Use `--no-gpu --low-end --texture-quality 4 --no-audio --control-port 38742`
