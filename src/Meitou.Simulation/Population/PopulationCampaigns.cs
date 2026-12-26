@@ -2319,14 +2319,19 @@ public sealed partial class PopulationSystem : IStateHashed
     /// <summary>
     /// Whom a loaded campaign platoon fights besides its faction's enemies (docs/game/factions-squads-towns.md "Campaigns", enemies): in phase 1,
     /// everyone in the target town or in none (<c>AggroSystem.WarEnemy</c>) when its <c>pt2</c> package is a Package_WarAssault (signal 20 or 32),
-    /// else the target faction when the campaign is hostile; nobody in the other phases.
+    /// a defence protects the town owner even on a hostile visit. Other hostile packages target the enemy faction.
     /// </summary>
     WarTargets AssaultTargets(World world, CampaignInstance inst, bool leads)
     {
         if (inst.Phase != 1 || CampaignOf(inst.CampaignId) is not { } c) return WarTargets.None;
 
-        if (c.PackageOf(1, leads) is { } id && _data.Ai.Package(id) is { Signal: 20 or 32 })
-            return new WarTargets(-1, true, inst.Target);
+        if (c.PackageOf(1, leads) is { } id && _data.Ai.Package(id) is { } package)
+        {
+            if (package.Signal is 20 or 32) return new WarTargets(-1, true, inst.Target);
+
+            // A paid Black Dog visit switches to base defence while the campaign record still says hostile.
+            if (package.Signal is AiSystem.DefendBaseSignal or AiSystem.CampaignDefendSignal) return WarTargets.None;
+        }
 
         return c.IsHostile && inst.Enemy >= 0 ? new WarTargets(inst.Enemy, false, CampaignTown.None) : WarTargets.None;
     }
