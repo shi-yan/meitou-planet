@@ -44,10 +44,16 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     internal bool Pending { get; private set; }
 
     /// <summary>
+    /// Only an inland search depends exclusively on the home mesh, doors and static walls.
+    /// </summary>
+    internal bool Inland { get; private set; } = KenshiNavigation.Covers(start);
+
+    /// <summary>
     /// Record missing terrain even when another candidate may still give a complete path.
     /// </summary>
     Passage Check(SurfacePosition from, SurfacePosition to)
     {
+        Inland = Inland && KenshiNavigation.Covers(to);
         var result = navigation.Sweep(from, to, radius);
         if (result == Passage.Pending) Pending = true;
 
@@ -55,10 +61,16 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     }
 
     /// <summary>
+    /// A clear destination and its native corridor are resolved on the simulation thread before any worker search.
+    /// </summary>
+    internal readonly record struct Grid(SurfacePosition Target, bool Clear);
+
+    /// <summary>
     /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
     /// </summary>
-    internal Queue<SurfacePosition>? Find(SurfacePosition goal, Predicate<SurfacePosition>? arrived = null)
+    internal Queue<SurfacePosition>? Prepare(SurfacePosition goal, bool canStopShort, out Grid? grid)
     {
+        grid = null;
         const int horizon = 16 * Spacing;
         var aim = SurfaceMotion.Towards(start, goal);
         double distance = PlanetSurface.Distance(start, goal);
@@ -74,9 +86,19 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
 
         target = navigation.Destination(start, target);
         bool clear = Check(target, target) == Passage.Clear;
-        if (!clear && (Pending || arrived is null)) return null;
+        if (!clear && (Pending || !canStopShort)) return null;
         if (clear && Corridor(target) is { } path) return path;
 
+        grid = new(target, clear);
+        return null;
+    }
+
+    /// <summary>
+    /// Each worker has its own queue and queries only the tick's inland mesh. Crossing the taper hands the search back to the tick thread.
+    /// </summary>
+    internal Queue<SurfacePosition>? Find(Grid grid, Predicate<SurfacePosition>? arrived, bool inlandOnly = false)
+    {
+        var (target, clear) = grid;
         var root = new Node(default, start, 0, null);
         _best.Add(default, root);
         _open.Enqueue(root, default);
@@ -92,7 +114,8 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
             {
                 if (dx == 0 && dz == 0) continue;
 
-                Visit(node, new(node.Cell.X + dx, node.Cell.Z + dz), target, serial++);
+                Visit(node, new(node.Cell.X + dx, node.Cell.Z + dz), target, serial++, inlandOnly);
+                if (inlandOnly && !Inland) return null;
             }
         }
 
@@ -125,12 +148,15 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// Price each edge by its actual surface length. A diagonal must pass the same swept test as a cardinal step.
     /// </summary>
-    void Visit(Node parent, Cell cell, SurfacePosition target, int serial)
+    void Visit(Node parent, Cell cell, SurfacePosition target, int serial, bool inlandOnly)
     {
         var offset = _frame.X * (cell.X * Spacing) + _frame.Z * (cell.Z * Spacing);
         var point = PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset) with { Height = WorldWater.Height };
         double cost = parent.Cost + PlanetSurface.Distance(parent.Point, point);
         if (_best.TryGetValue(cell, out var known) && known.Cost <= cost) return;
+        Inland = Inland && KenshiNavigation.Covers(point);
+        if (inlandOnly && !Inland) return;
+
         var passage = navigation.Sweep(parent.Point, point, radius, out double height);
         if (passage == Passage.Pending) Pending = true;
         if (passage != Passage.Clear) return;

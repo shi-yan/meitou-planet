@@ -18,6 +18,11 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// </summary>
     public IWalkability? Floors(SurfacePosition point) => Mesh(point)?.Walk;
 
+    /// <summary>
+    /// Inland detours against this tick's navigation snapshot.
+    /// </summary>
+    internal PlanetRoutes Routes { get; private set; } = new();
+
     #region Streaming
 
     /// <summary>
@@ -66,6 +71,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         }
 
         foreach (var chart in _charts.Values) chart.Navigation.Stream(world, space);
+        Routes.Refresh(this);
     }
 
     /// <summary>
@@ -77,6 +83,7 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
         Kenshi?.Release();
         foreach (var chart in _charts.Values) chart.Dispose();
         _charts.Clear();
+        Routes = new();
     }
 
     /// <summary>
@@ -127,7 +134,11 @@ public sealed class PlanetNavigation(PlanetTerrain terrain)
     /// <summary>
     /// Publish an immutable snapshot. Walkers sweep their next step again even on a cached route.
     /// </summary>
-    public void SetWalls(IEnumerable<PlanetWall> walls) => _walls = walls.ToArray();
+    public void SetWalls(IEnumerable<PlanetWall> walls)
+    {
+        _walls = walls.ToArray();
+        Routes = new();
+    }
 
     /// <summary>
     /// Missing data suspends the order. Only a known obstruction initiates a detour.

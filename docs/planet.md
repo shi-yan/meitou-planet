@@ -286,6 +286,26 @@ The fallback search expands at most 1,024 queue entries on a 9-unit tangent grid
 or long detours. Unqualified spatial objects and events belong to +Y. Planetary
 subscriptions follow squad members. The [separate processes](#native-face-worlds) exercise a different mode.
 
+### Movement cost
+
+**Observed** in [PlanetRoutes](../src/Meitou.Simulation/Planet/PlanetRoutes.cs). Inland walkers
+can reuse a detour for identical endpoints, floors and footprint. This includes waiting for a
+missing tile. Publishing a mesh, changing a door or replacing walls invalidates the results.
+External zone gates and machine-specific haul checks bypass the cache. Walkers still sweep every
+stride. Independent inland NPC follower searches share the simulation workers. They finish before
+the action phase and apply in slot order. Terrain streaming and actor writes stay on the tick thread.
+An NPC follower on a slower cadence can wait two seconds between failed searches while more than
+1,500 units behind its leader. Nearby actors, combatants and carriers keep the usual half second.
+
+**Observed** with [planet-bench.py](../tools/planet-bench.py). Load the same save in a fresh Release
+client for each run. Use `--no-gpu --low-end --texture-quality 4 --no-audio --control-port 38742`
+and compare `--sim-threads 1` and `--sim-threads 4` separately. Once loaded, run
+`python3 tools/planet-bench.py 38742 --actor c:1.0 --snapshots <new-folder>` with the resident
+to focus. The tool pauses, steps six ticks (or to `--start-tick N`), waits ten seconds for streaming and times eight
+300-tick batches. Each time includes the local step command round trip. Observations are outside
+the timer. Compare total ticks divided by total seconds, batch times, initial tick, roster, animal
+counts and movement. Tile arrival timing can differ between launches.
+
 ## Geometry tool
 
 **Observed** in `meitou-tools planet` with the installed Kenshi heightmap. The command runs separately from the playable world.

@@ -163,6 +163,8 @@ public sealed class PlanetSpace
 
             Walk(world, i, cold, ref actor);
         }
+
+        Navigation.Routes.Finish(world, this);
     }
 
     /// <summary>
@@ -234,6 +236,22 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
+    /// Complete the deferred first stride once, with the original time budget.
+    /// </summary>
+    internal void ResumeFollower(World world, PlanetRoutes.Follower follower, SurfacePosition target, Queue<SurfacePosition>? route)
+    {
+        var cold = world.Characters.Cold(follower.Slot)!;
+        if (route is null)
+        {
+            RetryLater(world, cold);
+            return;
+        }
+
+        cold.SurfaceRoute = route;
+        Step(world, ref world.Characters.Next[follower.Slot], cold, target, follower.Speed, follower.Seconds, searched: true);
+    }
+
+    /// <summary>
     /// A clip moves along its own local offset, carrying the actor's facing through any change of tangent frame.
     /// </summary>
     internal void RootMotion(ref CharacterHot actor, Vector2 root, double radius)
@@ -258,12 +276,12 @@ public sealed class PlanetSpace
     /// <summary>
     /// Move one walking or pursuit step, following any outstanding detour.
     /// </summary>
-    internal WalkEnd Step(World world, ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds)
+    internal WalkEnd Step(World world, ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds,
+        bool searched = false)
     {
         double budget = (double)speed * seconds;
         double radius = MovementSystem.Footprint(cold);
         var start = actor.Surface;
-        bool searched = false;
         actor.Velocity = Vector3.Zero;
         while (budget > 0)
         {
@@ -277,11 +295,12 @@ public sealed class PlanetSpace
             if (passage == PlanetNavigation.Passage.Pending) return WalkEnd.None;
             if (passage == PlanetNavigation.Passage.Blocked)
             {
-                // A corridor sampled at terrain spacing can fail at the walker's shorter first stride. Do not retry that same
-                // blocked stride every tick. A failed approach lets the job chooser try a different destination.
-                if (searched) return actor.Surface == start ? WalkEnd.Failed : WalkEnd.None;
+                if (searched) return BlockedAgain(world, actor, cold, start, target);
 
-                var result = Replan(world, actor, cold, target, radius);
+                PlanetRoutes.Follower? follower = actor.Surface == start && actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer
+                    ? new(cold.Id.Slot, speed, seconds)
+                    : null;
+                var result = Replan(world, actor, cold, target, radius, follower);
                 if (cold.SurfaceRoute is null) return result;
 
                 searched = true;
@@ -304,23 +323,62 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// Space out failed pursuit searches while the direct stride remains blocked. Missing geometry can arrive on the next tick.
+    /// A corridor sampled at terrain spacing can fail at the walker's shorter first stride. A failed approach lets
+    /// the job chooser try another destination. A distant follower still tests direct movement while waiting to retry.
     /// </summary>
-    WalkEnd Replan(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius)
+    static WalkEnd BlockedAgain(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition start, SurfacePosition target)
     {
-        cold.SurfaceRoute = null;
-        bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
-        if (pursuing && world.Tick < cold.SurfaceSearchTick) return WalkEnd.None;
-
-        var search = new PlanetDetour(Navigation, actor.Surface, radius);
-        cold.SurfaceRoute = search.Find(target, HaulArrival(world, actor, cold));
-        if (cold.SurfaceRoute is not null || search.Pending) return WalkEnd.None;
-
-        if (pursuing)
-            cold.SurfaceSearchTick = world.Tick + (long)MathF.Ceiling(MovementSystem.RepathSeconds / world.TickSeconds);
+        if (actor.Surface != start) return WalkEnd.None;
+        if (DistantFollower(world, actor, cold, target)) RetryLater(world, cold);
 
         return WalkEnd.Failed;
     }
+
+    /// <summary>
+    /// Space out failed pursuit searches while the direct stride remains blocked. Missing geometry can arrive on the next tick.
+    /// </summary>
+    WalkEnd Replan(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius,
+        PlanetRoutes.Follower? follower)
+    {
+        cold.SurfaceRoute = null;
+        bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
+        if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
+
+        var request = new PlanetRoutes.Request(actor.Surface, target, radius);
+        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending);
+        if (cold.SurfaceRoute is not null || pending) return WalkEnd.None;
+
+        if (pursuing) RetryLater(world, cold);
+
+        return WalkEnd.Failed;
+    }
+
+    /// <summary>
+    /// Only distant NPC followers outside combat use the longer failed-path interval. Reevaluate proximity every step
+    /// so approaching the herd immediately restores the normal pursuit interval. Direct strides never wait.
+    /// </summary>
+    static bool Waiting(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target)
+    {
+        long retry = cold.SurfaceSearchTick;
+        if (retry == 0) return false;
+
+        if (world.Tick < retry) return true;
+        const float extra = MovementSystem.FailedPathWait - MovementSystem.RepathSeconds;
+        return world.Tick < retry + (long)MathF.Ceiling(extra / world.TickSeconds) && DistantFollower(world, actor, cold, target);
+    }
+
+    /// <summary>
+    /// Keep a herd together around obstacles. Only a distant straggler separated from its leader backs off.
+    /// </summary>
+    static bool DistantFollower(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target) =>
+        actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer && !cold.InCombat && cold.Carrying.IsNone
+        && world.StepTicks(cold.Id.Slot) > 1 && PlanetSurface.Distance(actor.Surface, target) > World.PlayerNearRadius;
+
+    /// <summary>
+    /// A failed pursuit still tests its direct stride every step.
+    /// </summary>
+    static void RetryLater(World world, CharacterCold cold) =>
+        cold.SurfaceSearchTick = world.Tick + (long)MathF.Ceiling(MovementSystem.RepathSeconds / world.TickSeconds);
 
     /// <summary>
     /// A machine's preferred work point can be blocked for a walker with a footprint. Accept another reachable point only if
