@@ -32,11 +32,13 @@ zones from flat terrain and installed building geometry. The gate regions come f
 as in [NavStreamer](../src/Meitou.Game/Host/WorldSync/NavStreamer.cs). [PlanetAggro](../src/Meitou.Simulation/Planet/PlanetAggro.cs)
 lets a raiding squad target a hostile player behind a locked route on +Y. Melee still requires a clear path.
 
-**Verified** by `Natural_siege_resumes_after_reload` on the installed +Y heightmap with a leveled
-outpost plot and only the Sand Ninja town populated. The test advances time between territorial
-rolls at default odds and relations. After the announcement and first gate damage, a disk reload
-restores the assault, locked gate and damage. The attackers breach it, incapacitate a defender
-and win with open defences.
+**Verified** by `Natural_siege_resumes_after_reload` on the installed +Y heightmap. One outpost
+has a leveled plot. The other is across a ridge on unmodified ground, with a west-facing gate
+and walls pitched along the slope. Only the Sand Ninja town is populated. The test advances time
+between territorial rolls at default odds and relations. After the announcement and first gate
+damage, a disk reload restores the assault, locked gate and damage. The attackers breach it,
+incapacitate a defender and win with open defences. The assault package can target defenders
+while the factions are neutral.
 
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
 leaves the balance unchanged and the leader walks back towards headquarters.

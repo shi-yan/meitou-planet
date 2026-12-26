@@ -215,7 +215,8 @@ public class PlanetRaidTests
     /// <summary>
     /// Enclose the wind generator with a west gate, two flanks and a solid east wall.
     /// </summary>
-    static void Enclose(SimWorld world, CampaignTown town, int faction, Vector3 centre, float depthUnits, float widthUnits, bool faceWest)
+    static void Enclose(SimWorld world, CampaignTown town, int faction, Vector3 centre, float depthUnits, float widthUnits, bool faceWest,
+        TerrainHeightmap? map = null)
     {
         var parts = BuildingBuildData.LoadAll(InstallData.BaseGame!).ToDictionary(b => b.Id);
         var gate = parts["3007-Walls.mod"];
@@ -245,6 +246,13 @@ public class PlanetRaidTests
         {
             var end = at + Vector3.Normalize(direction) * part.LinkLength;
             var piece = part == gate && faceWest ? WallLine.Facing(part, end, at) : WallLine.Facing(part, at, end);
+            if (map is not null)
+            {
+                // Embed the level gate sill and pitch each wall along the slope, with its footing below the ground.
+                if (part == gate) piece = piece with { Position = piece.Position - Vector3.UnitY * 2 };
+                else piece = WallLine.Facing(part, Foot(at), Foot(end));
+            }
+
             world.Buildings.Add(new BuildSite
             {
                 Id = world.Buildings.NewId(WorldLayout.ZoneOf(piece.Position.X, piece.Position.Z)),
@@ -253,6 +261,8 @@ public class PlanetRaidTests
             });
             at = end;
         }
+
+        Vector3 Foot(Vector3 point) => point with { Y = map!.HeightAt(point.X, point.Z) - 5 };
     }
 
     /// <summary>
@@ -406,19 +416,24 @@ public class PlanetRaidTests
     /// <summary>
     /// Roll the Sand Ninjas' territorial campaign, then resume it from disk after the first gate damage.
     /// </summary>
-    [Fact]
-    public async Task Natural_siege_resumes_after_reload()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Natural_siege_resumes_after_reload(bool levelPlot)
     {
         Assert.SkipWhen(InstallData.Install is null, "Kenshi install not found.");
-        const int x = 16300, z = -58462;
+        int x = levelPlot ? 16300 : 19720;
+        const int z = -58462;
         var edits = new TerrainEditLayer();
         using var map = TerrainHeightmap.Open(TerrainHeightmap.PathOf(InstallData.Install!), edits);
+        if (levelPlot)
+        {
+            var (column, row) = WorldLayout.ToSample(x - 160, z - 438);
+            var raw = WorldLayout.HeightToRaw(map.HeightAt(x - 160, z));
+            var plot = new TerrainPatch("outpost", (int)column, (int)row, 50, 50, Enumerable.Repeat(raw, 2500).ToArray());
+            edits.Publish(TerrainPatches.Empty.With(plot));
+        }
 
-        // Level a building plot east of the source town, leaving the approach from the town on the installed terrain.
-        var (column, row) = WorldLayout.ToSample(x - 160, z - 438);
-        var raw = WorldLayout.HeightToRaw(map.HeightAt(x - 160, z));
-        var plot = new TerrainPatch("outpost", (int)column, (int)row, 50, 50, Enumerable.Repeat(raw, 2500).ToArray());
-        edits.Publish(TerrainPatches.Empty.With(plot));
         float Ground(float x, float z) => map.HeightAt(x, z);
         var source = InstallData.Levels!.Towns().Single(t => t.TownId == "96159-Dialogue.mod");
         using var nav = new NavSystem(InstallData.Install!, InstallData.BaseGame!, InstallData.Levels!, Ground);
@@ -427,19 +442,23 @@ public class PlanetRaidTests
         var population = world.SystemOf<PopulationSystem>()!;
         var party = world.Squads.Find(world.Player.Squad)!;
         Vector3 At(int offset) => new(x + offset, Ground(x + offset, z), z);
-        var defender = At(100);
+        var defender = At(levelPlot ? 100 : 80);
         var town = Outpost(world, party.Faction, party.Members[0], PlanetFace.PositiveY, At(315), defender);
         Reinforce(world, party.Members[0], new(x + 120, z));
-        Enclose(world, town, party.Faction, At(0), 90, 400, faceWest: true);
+        Enclose(world, town, party.Faction, At(0), 90, 400, faceWest: true, levelPlot ? null : map);
         var door = await StreamSiege(world, nav, source.Position, defender);
         LockGate(world, door);
 
         var raid = WaitForRaid(world, population, town);
-        for (int i = 0; i < 1200 && door.DoorProgress >= 1; i++) world.RunTicks(10);
+        for (int i = 0; i < 1800 && door.DoorProgress >= 1; i++) world.RunTicks(10);
         Assert.InRange(door.DoorProgress, float.Epsilon, MathF.BitDecrement(1));
         Assert.Equal(1, raid.Phase);
         Assert.True(raid.AnnouncedAt >= 0);
-        Assert.False(raid.FoughtPlayer);
+        Assert.True(nav.Doors.IsClosed(door.Building));
+
+        // FoughtPlayer includes a lead squad in combat within 300 units. On the ridge they can be that close while bashing the gate.
+        if (levelPlot) Assert.False(raid.FoughtPlayer);
+        Assert.DoesNotContain(party.Members, id => world.Characters.Cold(id.Slot)?.Medical?.Incapacitated == true);
 
         var save = Checkpoint(world, population.Data, source);
         using var next = new NavSystem(InstallData.Install!, InstallData.BaseGame!, InstallData.Levels!, Ground);
