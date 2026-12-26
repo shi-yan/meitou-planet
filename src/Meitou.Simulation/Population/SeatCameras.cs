@@ -16,9 +16,9 @@ sealed class SeatCameras
     sealed class Camera
     {
         /// <summary>
-        /// The last focus the seat sent.
+        /// The last focus the seat sent, null while viewing another face.
         /// </summary>
-        public Vector3 Focus;
+        public Vector3? Focus;
 
         /// <summary>
         /// The zone the seat's block is centred on (null: none yet); it moves as the original's does (<see cref="ZoneActivation.Recentres"/>).
@@ -54,17 +54,22 @@ sealed class SeatCameras
     /// <summary>
     /// Notes where <paramref name="seat"/>'s camera looks.
     /// </summary>
-    public void Note(int seat, Vector3 focus)
+    public void Note(int seat, Vector3? focus)
     {
         if (!_cameras.TryGetValue(seat, out var camera)) _cameras[seat] = camera = new Camera();
 
         camera.Focus = focus;
+        if (focus is null)
+        {
+            camera.Centre = null;
+            camera.Counts = false;
+        }
     }
 
     /// <summary>
-    /// Where <paramref name="seat"/>'s camera looked last (null: it has sent no focus).
+    /// The home focus, falling back to the replicated view only before the first focus command.
     /// </summary>
-    public Vector3? FocusOf(int seat) => _cameras.TryGetValue(seat, out var camera) ? camera.Focus : null;
+    public Vector3? FocusOf(int seat, Vector3? fallback = null) => _cameras.TryGetValue(seat, out var camera) ? camera.Focus : fallback;
 
     /// <summary>
     /// Works out which cameras count: those within <paramref name="leash"/> of a character of their seat's faction (<paramref name="anchors"/>).
@@ -75,11 +80,13 @@ sealed class SeatCameras
         _viewZones.Clear();
         foreach (var (seatId, camera) in _cameras)
         {
-            camera.Counts = world.Players.Seat(seatId) is { } seat && seat.Faction.Exists && anchors.NearOwn(seat.Faction.Index, camera.Focus, leash);
+            if (camera.Focus is not { } focus) continue;
+
+            camera.Counts = world.Players.Seat(seatId) is { } seat && seat.Faction.Exists && anchors.NearOwn(seat.Faction.Index, focus, leash);
             if (!camera.Counts) continue;
 
-            _counting.Add(camera.Focus);
-            _viewZones.Add(WorldLayout.ZoneOf(camera.Focus.X, camera.Focus.Z));
+            _counting.Add(focus);
+            _viewZones.Add(WorldLayout.ZoneOf(focus.X, focus.Z));
         }
     }
 
@@ -101,9 +108,9 @@ sealed class SeatCameras
     {
         foreach (var (seatId, camera) in _cameras)
         {
-            if (seatId == exceptSeat || !camera.Counts) continue;
+            if (seatId == exceptSeat || !camera.Counts || camera.Focus is not { } focus) continue;
 
-            if (ZoneActivation.Recentres(camera.Centre, camera.Focus)) camera.Centre = WorldLayout.ZoneOf(camera.Focus.X, camera.Focus.Z);
+            if (ZoneActivation.Recentres(camera.Centre, focus)) camera.Centre = WorldLayout.ZoneOf(focus.X, focus.Z);
 
             var centre = camera.Centre!.Value;
             for (int x = centre.X - 1; x <= centre.X + 1; x++)

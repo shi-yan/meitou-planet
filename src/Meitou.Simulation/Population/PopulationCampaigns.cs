@@ -574,7 +574,7 @@ public sealed partial class PopulationSystem : IStateHashed
         }
         else if (world.Players.Seat(seatId) is { Faction.Exists: true } seat)
         {
-            focus = FocusOf(seatId) ?? seat.ViewPosition;
+            focus = HomeView(this, seat);
             player = seat.Faction.Index;
         }
         else

@@ -80,7 +80,7 @@ sealed class AnnouncementCuts
         foreach (var seat in world.Players.Seats)
         {
             if (seat.Id == 0 || seat.Away || !seat.Faction.Exists) continue;
-            if ((population?.FocusOf(seat.Id) ?? seat.ViewPosition) is not { } cam) continue;
+            if (Population.PopulationSystem.HomeView(population, seat) is not { } cam) continue;
 
             float dx = pos.X - cam.X;
             float dz = pos.Z - cam.Z;

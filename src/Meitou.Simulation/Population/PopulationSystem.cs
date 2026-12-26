@@ -86,7 +86,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// </summary>
     readonly Thread? _worker;
     /// <summary>
-    /// The camera's focus of the last <see cref="FocusCommand"/> (null: none yet).
+    /// The last camera focus on the home face, null before the first command or while looking elsewhere.
     /// </summary>
     Vector3? _focus;
 
@@ -420,11 +420,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// </summary>
     internal IReadOnlyCollection<ZoneCoordinate> PlayerZones => _boxZones;
     /// <summary>
-    /// The camera's focus of the last <see cref="FocusCommand"/> (null: none yet).
+    /// The last camera focus on the home face, null before the first command or while looking elsewhere.
     /// </summary>
     public Vector3? Focus => _focus;
     /// <summary>
-    /// The focus of seat <paramref name="seat"/>'s camera (null: none yet): <see cref="Focus"/> for seat 0, the seat's own camera on a server for
+    /// The home focus of seat <paramref name="seat"/>'s camera, <see cref="Focus"/> for seat 0, the seat's own camera on a server for
     /// another seat (<see cref="SeatCameras"/>).
     /// </summary>
     public Vector3? FocusOf(int seat) => seat == 0 ? _focus : _cameras.FocusOf(seat);
@@ -814,9 +814,18 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// </summary>
     void NoteFocus(World world, FocusCommand focus)
     {
-        if (world.Settings.Server is null || focus.Seat == 0)
-            _focus = world.Planet is null || focus.Face == PlanetFace.PositiveY ? focus.Position : null;
-        if (world.Settings.Server is not null) _cameras.Note(focus.Seat, focus.Position);
+        Vector3? home = world.Planet is null || focus.Face == PlanetFace.PositiveY ? focus.Position : null;
+        if (world.Settings.Server is null || focus.Seat == 0) _focus = home;
+        if (world.Settings.Server is not null) _cameras.Note(focus.Seat, home);
+    }
+
+    /// <summary>
+    /// A remote camera for home-town queries. Only use its replicated view before the first focus command, and only on the home face.
+    /// </summary>
+    internal static Vector3? HomeView(PopulationSystem? population, PlayerSeat seat)
+    {
+        Vector3? view = seat.CameraView is { Face: PlanetFace.PositiveY } camera ? camera.At : null;
+        return population is null ? view : population._cameras.FocusOf(seat.Id, view);
     }
 
     /// <summary>
@@ -1041,7 +1050,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         {
             if (seat.Id == 0 || seat.Away || seat.Faction != player) continue;
 
-            AddFocusViewer(FocusOf(seat.Id) ?? seat.ViewPosition, characters);
+            AddFocusViewer(HomeView(this, seat), characters);
         }
     }
 
