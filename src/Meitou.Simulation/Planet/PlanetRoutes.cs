@@ -189,6 +189,45 @@ internal sealed class PlanetRoutes
     }
 
     /// <summary>
+    /// One moving opponent and the point a blocked attacker's current search aims at.
+    /// </summary>
+    internal sealed record Pursuit(CharacterId Opponent, Request Key);
+
+    /// <summary>
+    /// Keep the same frontier while a target runs. As with planar pursuit, refresh a stale goal once the pending search finishes.
+    /// Check the live target before consuming an answer, including a failed one. Never pin a missing tile or a cancelled job.
+    /// </summary>
+    internal Queue<SurfacePosition>? Chase(PlanetNavigation navigation, Request live, CharacterCold cold, CharacterId enemy,
+        Schedule schedule, out bool pending)
+    {
+        var previous = cold.SurfacePursuit;
+        var request = live;
+        if (previous is { Key: var key } && previous.Opponent == enemy && key.Start == live.Start && key.Radius == live.Radius
+            && (_walks.Contains(key) || !Stale(key.Goal, live.Goal)))
+            request = key;
+
+        var route = Find(navigation, request, null, null, out pending, schedule);
+        if (pending && route is null && _walks.Contains(request))
+        {
+            if (previous?.Opponent != enemy || previous.Key != request) cold.SurfacePursuit = new(enemy, request);
+            return null;
+        }
+
+        cold.SurfacePursuit = null;
+        if (request == live || !Stale(request.Goal, live.Goal)) return route;
+
+        pending = true;
+        return null;
+    }
+
+    /// <summary>
+    /// Do not take a turn for a target that changed floors, charts or moved beyond the pursuit tolerance.
+    /// </summary>
+    static bool Stale(SurfacePosition previous, SurfacePosition live) =>
+        previous.Face != live.Face || Math.Abs(previous.Height - live.Height) > Combat.PursuitSystem.RepathDistance
+        || PlanetSurface.Distance(previous, live) > Combat.PursuitSystem.RepathDistance;
+
+    /// <summary>
     /// Hauling also consults current machine state. Other charts can use mutable foliage and terrain outside the mesh.
     /// </summary>
     internal Queue<SurfacePosition>? Find(PlanetNavigation navigation, Request request, Predicate<SurfacePosition>? arrived,
@@ -381,6 +420,11 @@ internal sealed class PlanetRoutes
                 }
             }
         }
+
+        /// <summary>
+        /// Whether this request still owns a frontier in the current geometry.
+        /// </summary>
+        internal bool Contains(Request request) => _slices.ContainsKey(request);
 
         /// <summary>
         /// A worker crossing the inland limit needs one serial retry on the current terrain.

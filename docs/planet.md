@@ -469,16 +469,19 @@ Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route
 direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.
 Local searches survive unrelated mesh publication when the surrounding nine zone stamps match.
 
-On dedicated servers, treatment and attacks against stationary opponents also use this queue.
+On dedicated servers, treatment and attacks also use this queue. A blocked fighter keeps
+a pending search aimed at one position of the same opponent while still trying live strides.
+A change of chart or movement beyond the 12-unit pursuit tolerance invalidates the answer.
+A blocked first stride on a new combat route uses the usual half-second retry interval.
 NPCs have separate slots for three new combat or treatment searches at 16 pops each and three
 continuations at 48 each. For each patient the nearest new medic and oldest continuing request
 compete with fighters in submission order. Additional medics fill spare slots in submission order.
 Each medic keeps its own route and the [patient selection rules](game/ai-tasks.md#medic-jobs) still apply.
 Player searches for those tasks and GoTo try 16 pops immediately,
 then use three new slots at 64 pops each and three continuations at 96 each. Shared requests use
-the highest priority still waiting that tick. All retain the same total search limit. Attacks
-against moving opponents, followers and hauling bypass the queue. Tick profiles separate
-streaming, strides, detours and followers under movement.
+the highest priority still waiting that tick. All retain the same total search limit. Followers
+and hauling bypass the queue. Tick profiles separate streaming, strides, detours and followers
+under movement.
 
 **Observed** in PlanetRoutes and [CrimeSystem](../src/Meitou.Simulation/Crime/CrimeSystem.cs).
 Workers take individual searches in descending order of pop budget. Results still publish in

@@ -456,6 +456,11 @@ public sealed class CharacterCold
     internal long SurfaceSearchTick { get; set; }
 
     /// <summary>
+    /// The fixed request of an unfinished inland chase. The actual opponent position is still tested every step.
+    /// </summary>
+    internal Planet.PlanetRoutes.Pursuit? SurfacePursuit { get; set; }
+
+    /// <summary>
     /// The tick a walk sent to <see cref="GivenUpGoal"/> again asks for its path (<see cref="MovementSystem.BlockedRetrySeconds"/>); 0: no walk
     /// given up. Not hashed.
     /// </summary>

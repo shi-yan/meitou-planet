@@ -333,7 +333,7 @@ public sealed class PlanetSpace
     /// Move one walking or pursuit step, following any outstanding detour.
     /// </summary>
     internal WalkEnd Step(World world, ref CharacterHot actor, CharacterCold cold, SurfacePosition target, float speed, float seconds,
-        bool searched = false, bool stationaryOpponent = false)
+        bool searched = false, CharacterId? opponent = null)
     {
         double budget = (double)speed * seconds;
         double radius = MovementSystem.Footprint(cold);
@@ -358,7 +358,7 @@ public sealed class PlanetSpace
                 PlanetRoutes.Follower? follower = actor.Surface == start && actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer
                     ? new(cold.Id.Slot, speed, seconds)
                     : null;
-                var result = Replan(world, actor, cold, target, radius, follower, stationaryOpponent, out searched);
+                var result = Replan(world, actor, cold, target, radius, follower, opponent, out searched);
                 if (cold.SurfaceRoute is null) return result;
 
                 continue;
@@ -367,6 +367,7 @@ public sealed class PlanetSpace
             actor.Surface = point with { Height = height };
             actor.Yaw = (float)step.Yaw;
             cold.SurfaceSearchTick = 0;
+            cold.SurfacePursuit = null;
             actor.Goal = new((float)target.X, (float)target.Z);
             budget -= travel;
             if (travel < remaining) continue;
@@ -386,7 +387,13 @@ public sealed class PlanetSpace
     static WalkEnd BlockedAgain(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition start, SurfacePosition target)
     {
         if (actor.Surface != start) return WalkEnd.None;
-        if (DistantFollower(world, actor, cold, target)) RetryLater(world, cold);
+
+        // A fighter would otherwise retry the same cached corridor on every tick, even when its first stride cannot fit.
+        if (actor.Task == (byte)CharacterTask.Attack || DistantFollower(world, actor, cold, target))
+        {
+            cold.SurfaceRoute = null;
+            RetryLater(world, cold);
+        }
 
         return WalkEnd.Failed;
     }
@@ -395,7 +402,7 @@ public sealed class PlanetSpace
     /// Space out failed pursuit searches while the direct stride remains blocked. Missing geometry can arrive on the next tick.
     /// </summary>
     WalkEnd Replan(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius,
-        PlanetRoutes.Follower? follower, bool stationaryOpponent, out bool searched)
+        PlanetRoutes.Follower? follower, CharacterId? opponent, out bool searched)
     {
         searched = true;
         cold.SurfaceRoute = null;
@@ -416,9 +423,16 @@ public sealed class PlanetSpace
             }
         }
 
-        var schedule = Schedule(world, actor, cold, stationaryOpponent);
-        CharacterId? patient = schedule == PlanetRoutes.Schedule.Combat && actor.Task == (byte)CharacterTask.Treat ? cold.TreatTarget : null;
-        cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out bool pending, schedule, patient);
+        var schedule = Schedule(world, actor, cold);
+        bool pending;
+        if (opponent is { } enemy && schedule != PlanetRoutes.Schedule.Immediate)
+            cold.SurfaceRoute = Navigation.Routes.Chase(Navigation, request, cold, enemy, schedule, out pending);
+        else
+        {
+            CharacterId? patient = schedule == PlanetRoutes.Schedule.Combat && actor.Task == (byte)CharacterTask.Treat ? cold.TreatTarget : null;
+            cold.SurfaceRoute = Navigation.Routes.Find(Navigation, request, HaulArrival(world, actor, cold), follower, out pending, schedule, patient);
+        }
+
         if (pending && cold.SurfaceRoute is null) return WalkEnd.None;
 
         // Keep the offer open across worker turns until this member has a result.
@@ -436,15 +450,14 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// A medic retains its goal until the first aid system asks for a new one. An attacker aims every tick. A moving target would
-    /// continually replace the exact request, so keep its search on the tick thread.
+    /// Give inland attacks and treatment their own server budget, retaining priority for player characters.
     /// </summary>
-    static PlanetRoutes.Schedule Schedule(World world, in CharacterHot actor, CharacterCold cold, bool stationaryOpponent)
+    static PlanetRoutes.Schedule Schedule(World world, in CharacterHot actor, CharacterCold cold)
     {
         if (actor.Task == (byte)CharacterTask.GoTo && !cold.IsPlayer) return PlanetRoutes.Schedule.Npc;
         if (world.Settings.Server is null) return PlanetRoutes.Schedule.Immediate;
         if (actor.Task == (byte)CharacterTask.GoTo) return PlanetRoutes.Schedule.Player;
-        if (actor.Task != (byte)CharacterTask.Treat && !stationaryOpponent) return PlanetRoutes.Schedule.Immediate;
+        if (actor.Task != (byte)CharacterTask.Treat && actor.Task != (byte)CharacterTask.Attack) return PlanetRoutes.Schedule.Immediate;
 
         return cold.IsPlayer ? PlanetRoutes.Schedule.Player : PlanetRoutes.Schedule.Combat;
     }

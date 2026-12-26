@@ -940,6 +940,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         {
             cold.SurfaceGoal = null;
             cold.SurfaceRoute = null;
+            cold.SurfacePursuit = null;
         }
 
         if (table.Next[a].Task != (byte)CharacterTask.Attack) table.Next[a].TaskTime = 0;
@@ -1288,7 +1289,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
             if (clear) cold.SurfaceRoute = null;
             if (speed > 0)
             {
-                planet.Step(world, ref n, cold, prev[t].Surface, speed, step / speed, stationaryOpponent: prev[t].Velocity == Vector3.Zero);
+                planet.Step(world, ref n, cold, prev[t].Surface, speed, step / speed, opponent: table.IdOf(t));
             }
             return;
         }
