@@ -1575,6 +1575,13 @@ sealed class AgentOrders(PlayerInterface player)
             w.WriteNumber("toughness", R1(s.Toughness));
             w.WriteNumber("strength", R1(s.Strength));
             w.WriteNumber("athletics", R1(s.Athletics));
+
+            if (full && c.Hud?.Skill?.Swim is { } swim)
+            {
+                w.WriteNumber("swimming", swim.Skill);
+                w.WriteNumber("swimSpeed", swim.Speed);
+            }
+
             w.WriteEndObject();
         }
         else w.WriteNull("skills");

@@ -1166,7 +1166,7 @@ public sealed partial class World
             ? Locks.FixtureRegistry.LeanOf(bed)
             : cold?.ModHold?.Lean;
         s.Face = state[i].Surface.Face;
-        s.Position = DrawnPosition(cold, state[i].Position);
+        s.Position = DrawnPosition(cold, state[i]);
         s.Yaw = state[i].Yaw;
         if (Settings.Server is { AnimationProxy: true })
         {
@@ -1694,7 +1694,7 @@ public sealed partial class World
     /// Where the character in <paramref name="slot"/> is drawn (<see cref="DrawnPosition"/> of its position as of the last tick): what the
     /// interface measures its distances by.
     /// </summary>
-    internal Vector3 DrawnPositionOf(int slot) => DrawnPosition(Characters.Cold(slot), Characters.Previous[slot].Position);
+    internal Vector3 DrawnPositionOf(int slot) => DrawnPosition(Characters.Cold(slot), Characters.Previous[slot]);
 
     #endregion
 
@@ -1877,12 +1877,14 @@ public sealed partial class World
     /// seat, which sits where its mod puts it. A carried body is lowered as its carrier is, so it hangs on the shoulder of a carrier drawn swimming
     /// (#1617).
     /// </summary>
-    Vector3 DrawnPosition(CharacterCold? cold, Vector3 at)
+    Vector3 DrawnPosition(CharacterCold? cold, in CharacterHot actor)
     {
+        var at = actor.Position;
+
         if (cold?.InSomething == Locks.HeldState.Bed || cold?.ModHold is not null) return at;
         if (cold is { CarriedBy.IsNone: false }) return at with { Y = at.Y + CarrierDrop(cold.CarriedBy) };
 
-        return Lowered(cold, at);
+        return Lowered(cold, actor);
     }
 
     /// <summary>
@@ -1893,22 +1895,23 @@ public sealed partial class World
         var state = Characters.Previous;
         if (!Characters.TryResolveNext(carrier, out int slot) || slot >= state.Length) return 0;
 
-        var at = state[slot].Position;
-        return Lowered(Characters.Cold(slot), at).Y - at.Y;
+        return Lowered(Characters.Cold(slot), state[slot]).Y - state[slot].Position.Y;
     }
 
     /// <summary>
     /// <see cref="DrawnPosition"/>'s water rule for a character that is neither carried nor in a bed.
     /// </summary>
-    Vector3 Lowered(CharacterCold? cold, Vector3 at)
+    Vector3 Lowered(CharacterCold? cold, in CharacterHot actor)
     {
+        var at = actor.Position;
+
         if (cold is not { Race: { } race, Medical: not { Incapacitated: true } } || !cold.CarriedBy.IsNone
             || at.Y > Data.World.WorldWater.Height + Speed.WaterSlack)
         {
             return at;
         }
 
-        float bed = Walkability.WaterBed(at.X, at.Z, at.Y);
+        float bed = Floors(actor.Surface.Face, at).WaterBed(at.X, at.Z, at.Y);
         return bed < at.Y ? at with { Y = Speed.WadingHeight(bed, 1, race.Swims) } : at;
     }
 

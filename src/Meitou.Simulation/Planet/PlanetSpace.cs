@@ -141,6 +141,7 @@ public sealed class PlanetSpace
         Navigation.Stream(world, this);
 
         var combat = world.SystemOf<Combat.CombatSystem>();
+        bool nativeMovement = world.SystemOf<MovementSystem>() is not null;
         for (int i = 0; i < next.Length; i++)
         {
             if (!next[i].Alive || table.Previous[i].Dormant || !world.Steps(i)) continue;
@@ -148,13 +149,15 @@ public sealed class PlanetSpace
             var cold = table.Cold(i)!;
             if (!cold.CarriedBy.IsNone) continue;
 
-            if (next[i].Task == (byte)CharacterTask.Attack && combat is not null)
+            ref var actor = ref next[i];
+            if (nativeMovement) MovementSystem.UpdateSurfaceWater(world, actor, cold);
+
+            if (actor.Task == (byte)CharacterTask.Attack && combat is not null)
             {
                 if (CharacterFacts.Conscious(cold)) combat.Approach(world, i);
                 continue;
             }
 
-            ref var actor = ref next[i];
             if (actor.Task == (byte)CharacterTask.Follow)
             {
                 Follow(world, i, cold, ref actor);

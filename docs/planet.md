@@ -140,6 +140,12 @@ independently of selection. A swimmer ordered from +Y (147010, 64000) to +X (−
 finished within 10 units while the camera watched the mine on +Y. The move order's point check
 and the [control channel](agent-playtest.md) use surface distance for planetary destinations.
 
+**Observed** in a local game and on two clients of a dedicated server. From +X (−147402, 64366),
+`order move 147000 64000 --face +Y` changed `anim-layers` from `swim idle` to `swim` and back at rest.
+The [water state](game/pathfinding.md#water-states) and drawn depth use the actor's own chart.
+For the selected swimmer, `observe --full` reported `skills.swimming` rising from 50.30 to 50.68
+and `skills.swimSpeed` from 25.11 to 25.26 units/s. Athletics stayed at 58.9. A dry teleport restored standing.
+
 **Verified** by [PlanetGameplayTests](../tests/Meitou.Tests/Simulation/PlanetGameplayTests.cs).
 A carrier ordered one unit past the seam enters the requested face even within the arrival radius.
 Both members stay together through reload.

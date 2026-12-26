@@ -2703,6 +2703,17 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     }
 
     /// <summary>
+    /// Planetary movement samples after the chart meshes stream. Idle swimmers need the same water state as moving ones.
+    /// </summary>
+    internal static void UpdateSurfaceWater(World world, in CharacterHot actor, CharacterCold cold)
+    {
+        var at = actor.Position;
+        cold.WaterState = cold.Aboard is null
+            ? (byte)WaterStateAt(world.Floors(actor.Surface.Face, at), at, cold)
+            : (byte)0;
+    }
+
+    /// <summary>
     /// The water state of a character (<see cref="Speed.WaterState"/>, a race's own characters only, not a carried body): the original reads the
     /// height it stands at, which in water is the seabed, while here a character on the water keeps the navmesh's flat water surface for its height,
     /// so the depth is taken from what it stands on below (<see cref="IWalkability.WaterBed"/>: a floor just under it, else the terrain) while it is

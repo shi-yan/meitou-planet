@@ -565,9 +565,13 @@ public sealed partial class World : IDisposable
     /// </summary>
     internal IWalkability Floors(Data.World.PlanetFace face, System.Numerics.Vector3 at)
     {
-        if (Planet is null || face == Data.World.PlanetFace.PositiveY) return Walkability;
+        if (Planet is null) return Walkability;
 
-        return Planet.Navigation.Mesh(new(face, at.X, at.Z)) is { } mesh ? mesh.Walk : Planet.WorkFloors[face];
+        // The home navmesh stops before the tapered coast. Beyond it the ocean uses the planetary seabed too.
+        var point = new Data.World.SurfacePosition(face, at.X, at.Z);
+        if (Meitou.Simulation.Planet.KenshiNavigation.Covers(point)) return Walkability;
+
+        return Planet.Navigation.Floors(point) ?? Planet.WorkFloors[face];
     }
 
     /// <summary>
