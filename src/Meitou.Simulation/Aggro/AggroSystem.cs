@@ -2810,21 +2810,27 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// that is real and not a bandit one (the faction's <c>fundamental type</c> 8, not the character's class), and in no town or in the assault's
     /// target town (no distance test).
     /// </summary>
-    static bool WarEnemy(ref Scan s, CharacterCold c, Vector3 at)
+    static bool WarEnemy(ref Scan s, CharacterCold c, Vector3 at) =>
+        CampaignEnemy(s.World, s.Towns, s.Relations, s.War, s.Faction, c, at);
+
+    /// <summary>
+    /// Apply the assault package's extra targets to both ordinary sight and planetary scans.
+    /// </summary>
+    internal static bool CampaignEnemy(World world, PopulationData? towns, FactionRelations relations, WarTargets war, int faction,
+        CharacterCold c, Vector3 at)
     {
-        var war = s.War;
-        if (!war.IsSet || c.Faction == s.Faction) return false;
+        if (!war.IsSet || c.Faction == faction) return false;
         if (c.Faction == war.Faction) return true;
 
-        if (!war.Everyone || c.Fighter?.IsAnimal == true || !s.Relations.Knows(c.Faction)
-            || s.Relations.Record(c.Faction) is { NotReal: true } or { FundamentalType: FundamentalType.Bandit })
+        if (!war.Everyone || c.Fighter?.IsAnimal == true || !relations.Knows(c.Faction)
+            || relations.Record(c.Faction) is { NotReal: true } or { FundamentalType: FundamentalType.Bandit })
         {
             return false;
         }
 
-        if (s.Towns is not { } towns) return true;
+        if (towns is null) return true;
 
-        var town = AiSystem.HeldStatusTown(towns, s.World, c, at);
+        var town = AiSystem.HeldStatusTown(towns, world, c, at);
         return town.IsNone || town == war.Town;
     }
 

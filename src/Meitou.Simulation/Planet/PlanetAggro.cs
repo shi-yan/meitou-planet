@@ -49,7 +49,8 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
 
         var target = table.Cold(slot)!;
         if (target.Medical is null || !CharacterFacts.Conscious(target) || target.IsImprisoned || !target.CarriedBy.IsNone) return;
-        if (!CharacterFacts.RegardsEnemy(scan.world, scan.combat.Memory, scan.combat.Relations, scan.i, scan.cold, slot, target)) return;
+        if (!CharacterFacts.RegardsEnemy(scan.world, scan.combat.Memory, scan.combat.Relations, scan.i, scan.cold, slot, target)
+            && !CampaignEnemy(scan.world, scan.i, scan.cold, slot, target)) return;
 
         if ((target.Orders & CharacterOrders.Sneak) != 0 && scan.world.SystemOf<AggroSystem>() is { } senses
             && !senses.Spotted(scan.i, table.IdOf(slot))) return;
@@ -64,6 +65,18 @@ public sealed class PlanetAggro(CombatSystem combat) : ITickSystem
 
         scan.best = distance;
         scan.target = slot;
+    }
+
+    /// <summary>
+    /// A faction can send a hostile assault while its permanent relations with the town owner are neutral.
+    /// </summary>
+    static bool CampaignEnemy(World world, int attacker, CharacterCold cold, int defender, CharacterCold target)
+    {
+        if (world.Squads.Find(cold.SquadId) is not { War.IsSet: true } squad) return false;
+
+        var table = world.Characters;
+        return table.OnHome(attacker) && table.OnHome(defender) && world.SystemOf<AggroSystem>() is { } senses
+            && AggroSystem.CampaignEnemy(world, senses.Towns, senses.Relations, squad.War, cold.Faction, target, table.Previous[defender].Position);
     }
 
     /// <summary>
