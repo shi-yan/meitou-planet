@@ -106,6 +106,7 @@ public sealed partial class CarrySystem
         for (int k = 0; k < ground.Count; k++)
         {
             var g = ground[k];
+            if (g.Face != world.Characters.Next[slot].Surface.Face) continue;
             if (g.Item.Type != FcsRecordType.Weapon || g.Slot is not null || claimed.Contains(g.Id)) continue;
 
             float d2 = Vector2.DistanceSquared(at, new Vector2(g.Position.X, g.Position.Z));

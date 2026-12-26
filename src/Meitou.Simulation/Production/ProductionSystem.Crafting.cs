@@ -242,7 +242,7 @@ public sealed partial class ProductionSystem
             return;
         }
 
-        if (_items.Create(stack.Item, stack.Count) is { } dropped) world.GroundItems.Drop(dropped, m.Position, 0);
+        Spill(world, m, _items.Create(stack.Item, stack.Count));
     }
 
     /// <summary>

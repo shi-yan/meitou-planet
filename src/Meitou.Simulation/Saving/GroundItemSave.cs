@@ -126,7 +126,13 @@ public static class GroundItemSave
                 if (items[k].Camp is { } camp && items[k].Item.Saved is null) camps.Add((saved[k].Item, camp));
 
             SaveGroundItems.Write(zone, saved, kept);
-            for (int k = 0; k < items.Count; k++) WriteDeadline(saved[k].Item.Written, items[k].ExpiryUtc);
+            for (int k = 0; k < items.Count; k++)
+            {
+                if (saved[k].Item.Written is not { } record) continue;
+
+                WriteDeadline(record, items[k].ExpiryUtc);
+                PlanetSave.WriteFace(record, items[k].Face);
+            }
 
             if (zone.File.Records.Count == 0) game.Zones.Remove(z);
         }
@@ -166,7 +172,7 @@ public static class GroundItemSave
     {
         if (item.Item.Saved is not { } saved || !placed.TryGetValue(saved.StringId, out var entry)) return false;
         if (pose.Position != entry.Position || pose.Rotation != entry.Rotation) return false;
-        if (Deadline(saved) != item.ExpiryUtc) return false;
+        if (Deadline(saved) != item.ExpiryUtc || PlanetSave.SiteFace(saved) != item.Face) return false;
         if (item.Item.Contents is { Items.Count: > 0 } || held.Contains(saved.StringId)) return false;
 
         return SaveItem.TagsOf(saved) == item.Item.Tags;

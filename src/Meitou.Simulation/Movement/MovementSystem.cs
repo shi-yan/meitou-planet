@@ -400,18 +400,24 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// its floor was walked to on the level below, #901; one on a top shelf 22.7 over its floor and 20.3 under the floor above was walked to
     /// upstairs, #2802).
     /// </summary>
-    public static Vector3 ItemApproach(World world, Vector3 at) => FloorWithin(world, at, ItemRise, ItemDrop);
+    public static Vector3 ItemApproach(World world, Vector3 at) => ItemApproach(world, at, default);
+
+    /// <summary>
+    /// Resolve the floor on the loose item's own chart.
+    /// </summary>
+    internal static Vector3 ItemApproach(World world, Vector3 at, Data.World.PlanetFace face) => FloorWithin(world, at, ItemRise, ItemDrop, face);
 
     /// <summary>
     /// A floor point (<see cref="IWalkability.FloorNear"/>) at most <paramref name="rise"/> above <paramref name="at"/> and <paramref name="drop"/>
     /// below it, asked at its height and then lower, so the highest such floor wins; <paramref name="at"/> itself when there is none.
     /// </summary>
-    static Vector3 FloorWithin(World world, Vector3 at, float rise, float drop)
+    static Vector3 FloorWithin(World world, Vector3 at, float rise, float drop, Data.World.PlanetFace face = default)
     {
         const float slack = FloorSlack;
+        var walk = world.Floors(face, at);
         for (float lower = 0; lower <= slack; lower += slack / 2)
         {
-            if (world.Walkability.FloorNear(at.X, at.Z, at.Y - lower, slack) is not { } floor) continue;
+            if (walk.FloorNear(at.X, at.Z, at.Y - lower, slack) is not { } floor) continue;
             if (floor.Y <= at.Y + rise && floor.Y >= at.Y - drop) return floor;
         }
 

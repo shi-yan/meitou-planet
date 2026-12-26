@@ -1606,7 +1606,7 @@ public sealed record WorldSnapshot(
             Machines = Machines.Where(m => m.IsContainer ? showContainer && m.Site == OpenContainer : Visible(m.Site)).ToArray(),
             WorkSites = WorkSites.Where(w => Visible(w.Id)).ToArray(),
             NestBuildings = home ? NestBuildings : [],
-            GroundItems = home ? GroundItems : [],
+            GroundItems = GroundItems.Where(g => g.Face == face).ToArray(),
             Towns = home ? Towns : [],
         };
     }

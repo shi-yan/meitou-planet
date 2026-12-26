@@ -481,7 +481,8 @@ public sealed partial class DialogueSystem
             if (_data.Items.Create(id, count is >= 2 and <= 49 ? count : 1) is not { } item) continue;
 
             string name = item.ShownName();
-            if (tc.Inventory?.Add(item) != true && Position(world, target) is { } at) world.GroundItems.Drop(item, at, 0);
+            if (tc.Inventory?.Add(item) != true && Position(world, target) is { } at)
+                world.GroundItems.Drop(item, at, 0, world.Characters.WorkerFace(tc));
             world.PostAbout(tc, $"{Loc.Tr("Received")} {name}");
         }
     }

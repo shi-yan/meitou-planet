@@ -470,7 +470,7 @@ public sealed class ItemSlots
     /// <summary>
     /// Whether <paramref name="g"/> is a loaded ground item in no slot.
     /// </summary>
-    static bool IsLoose(GroundItem g) => g.Slot is null && g.Item.Saved is not null;
+    static bool IsLoose(GroundItem g) => g.Face == default && g.Slot is null && g.Item.Saved is not null;
 
     /// <summary>
     /// The loose ones (<see cref="IsLoose"/>) of the ground items <paramref name="items"/> that lie within <see cref="ClaimReach"/> in XZ of the box
@@ -519,7 +519,7 @@ public sealed class ItemSlots
 
         foreach (var g in loose)
         {
-            if (g.Slot is not null || g.Item.Saved is null || MathF.Abs(g.Position.Y - slot.Position.Y) > 10) continue;
+            if (!IsLoose(g) || MathF.Abs(g.Position.Y - slot.Position.Y) > 10) continue;
             if (Vector2.DistanceSquared(new(g.Position.X, g.Position.Z), new(slot.Position.X, slot.Position.Z)) > ClaimReach * ClaimReach)
                 continue;
 

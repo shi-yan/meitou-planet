@@ -20,6 +20,11 @@ sealed class GroundItemSync(GameHost host)
     /// The snapshot's <see cref="WorldSnapshot.GroundItemsRevision"/> last diffed; -1 diffs the next snapshot.
     /// </summary>
     long _groundRevision = -1;
+
+    /// <summary>
+    /// Changing the visible chart replaces the item set even on a paused tick.
+    /// </summary>
+    PlanetFace _groundFace;
     /// <summary>
     /// The ids of the ground items shown (as placements, falling or limbs at rest).
     /// </summary>
@@ -68,7 +73,9 @@ sealed class GroundItemSync(GameHost host)
     /// </summary>
     internal void UpdateGroundItems(WorldSnapshot snapshot)
     {
-        if (snapshot.GroundItemsRevision == _groundRevision) return;
+        if (snapshot.GroundItemsRevision == _groundRevision && snapshot.ViewFace == _groundFace) return;
+
+        _groundFace = snapshot.ViewFace;
         _groundRevision = snapshot.GroundItemsRevision;
         var headless = host.ObjectSpace as Rendering.Objects.HeadlessObjects;
         _batch = headless is not null;

@@ -201,8 +201,15 @@ A +X storage hauler skips a nearer +Y producer. A well operator unloads to a +X 
 fetches from it despite closer +Y tanks. Machines without a town handle join the nearest outpost
 on their own chart. A +X generator powers the local lamp and leaves the overlapping +Y lamp unpowered.
 
-**Observed** in the simulation. Builders and machine operators restrict supply searches to their
-chart. Loose items have no surface address and participate in pickup and supply searches on +Y.
+**Observed** in the local planet client. Loose items keep their chart through a save using
+`meitou planet face` on the item record (+Y when absent). Builders, haulers and pickup orders
+use local drops. Level slots, camp claims and original zone cleanup only consider +Y items.
+
+**Observed** after reloading two workers at the same X/Z on +X and +Y. Each saw only its own
+building materials. The +Y view refused a +X pickup by ID. From 36 units away the +X worker
+walked into reach and picked up one unit. The worker supplied a new stone mine with that unit,
+then fetched the missing materials from a second +X stack. The +Y stack remained on the ground.
+The setup used inventory overflow for the drops and raised skills after delivery to finish building.
 
 ## Coordinate audit
 

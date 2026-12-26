@@ -24,7 +24,8 @@ static class StartKitSupplies
             if (supply.Quantity < 1 || items.Create(supply.Item, supply.Quantity) is not { } item) continue;
 
             ItemCreatedObservers.Report(world, ItemCreatedKind.SpawnEquipment, item, id);
-            if (!inventory.Add(item, shut)) world.GroundItems.Drop(item, world.Characters.Next[id.Slot].Position, 0);
+            if (!inventory.Add(item, shut))
+                world.GroundItems.Drop(item, world.Characters.Next[id.Slot].Position, 0, world.Characters.WorkerFace(cold));
         }
     }
 }

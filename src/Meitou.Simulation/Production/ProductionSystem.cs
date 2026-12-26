@@ -341,6 +341,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             Site = site.Id,
             Data = data,
             Position = site.Position,
+            Placement = site,
             WindRotor = data.IsWind && _db.Find(site.Record) is { } record
                 ? Meitou.Data.World.WorldObjectLayout.WindRotor(_db, record, site.Position)
                 : null,
@@ -530,8 +531,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return;
         }
 
-        var at = old.Position;
-        void Drop(ItemInstance? item) { if (item is not null) world.GroundItems.Drop(item, at, 0); }
+        void Drop(ItemInstance? item) => Spill(world, old, item);
+
         foreach (var i in old.Inputs)
         {
             foreach (var stray in i.Strays) Drop(_items.Create(stray.Item, stray.Count));
@@ -573,13 +574,24 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
+    /// Drop excess stock on the machine's chart.
+    /// </summary>
+    static void Spill(World world, Machine machine, ItemInstance? item)
+    {
+        if (item is null) return;
+
+        var face = machine.Placement?.Face ?? world.Buildings.SiteFace(machine.Site);
+        world.GroundItems.Drop(item, machine.Position, 0, face);
+    }
+
+    /// <summary>
     /// Puts what a removed machine held on the ground at its last position (engine choice: the original's dismantle leaves items too, the details are
     /// Unknown).
     /// </summary>
     void DropAll(World world, Machine m)
     {
-        var at = m.Position;
-        void Drop(ItemInstance? item) { if (item is not null) world.GroundItems.Drop(item, at, 0); }
+        void Drop(ItemInstance? item) => Spill(world, m, item);
+
         foreach (var i in m.Inputs)
         {
             foreach (var stray in i.Strays) Drop(_items.Create(stray.Item, stray.Count));
@@ -1540,8 +1552,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     void HaulWalk(World world, int slot, ref CharacterHot n, CharacterCold cold, float dt)
     {
-        if (cold.HaulTo is not { } target || !world.Buildings.OnWorkerFace(world, slot, target)
-            || cold.HaulItem is not null && n.Surface.Face != default)
+        if (cold.HaulTo is not { } target || !world.Buildings.OnWorkerFace(world, slot, target))
         {
             End(world, slot);
             return;

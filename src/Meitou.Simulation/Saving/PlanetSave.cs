@@ -16,7 +16,7 @@ internal static class PlanetSave
     const string Key = "meitou planet v1";
 
     /// <summary>
-    /// Optional chart of a placed building or its owning settlement.
+    /// Optional chart of a settlement, building or loose item.
     /// </summary>
     const string Chart = "meitou planet face";
 
@@ -30,12 +30,12 @@ internal static class PlanetSave
     }
 
     /// <summary>
-    /// Reject corrupted face numbers instead of silently assigning an outpost to another continent.
+    /// Reject corrupted face numbers instead of silently assigning a placement to another continent.
     /// </summary>
     internal static PlanetFace SiteFace(FcsRecord state)
     {
         var face = (PlanetFace)state.Ints.GetValueOrDefault(Chart);
-        return Enum.IsDefined(face) ? face : throw new InvalidDataException("Invalid settlement chart.");
+        return Enum.IsDefined(face) ? face : throw new InvalidDataException("Invalid placement chart.");
     }
 
     /// <summary>

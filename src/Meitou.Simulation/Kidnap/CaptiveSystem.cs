@@ -1904,7 +1904,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
             return;
         if (into is not null && AddToInventory(into, item, wc)) return;
 
-        world.GroundItems.Drop(item, at, 0);
+        world.GroundItems.Drop(item, at, 0, world.Characters.WorkerFace(wc));
     }
 
     /// <summary>

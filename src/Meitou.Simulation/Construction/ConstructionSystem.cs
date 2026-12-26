@@ -1916,7 +1916,9 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     void WalkTo(World world, ref CharacterHot n, CharacterCold cold, (Vector3 At, BuildSite? Site, float Reach) goal)
     {
-        var spot = goal.Site is { } site ? SiteSpot(world, site, goal.Reach, n.Position) : MovementSystem.ItemApproach(world, goal.At);
+        var spot = goal.Site is { } site
+            ? SiteSpot(world, site, goal.Reach, n.Position)
+            : MovementSystem.ItemApproach(world, goal.At, n.Surface.Face);
         n.Goal = new Vector2(spot.X, spot.Z);
         (cold.GoalHeight, cold.GoalHeightAt) = (spot.Y, n.Goal);
         n.Flags |= (ushort)MoveFlags.NeedPath;
@@ -1964,7 +1966,9 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         if (task != (byte)CharacterTask.FetchMaterials) return (site.Position, site, ReachOf(site));
         if (cold.FetchItem is { } item)
-            return site.Face == default && world.GroundItems.Find(item) is { } loose ? (loose.Position, null, PickUps.PickUpReach) : null;
+            return world.GroundItems.Find(item) is { } loose && loose.Face == site.Face
+                ? (loose.Position, null, PickUps.PickUpReach)
+                : null;
         return cold.FetchSite is { } from && world.Buildings.Find(from) is { Complete: true } store
             && store.Face == site.Face && world.Machines.Find(from) is { } machine
             ? (store.Position, store, machine.Data.UseRange) : null;
@@ -2874,7 +2878,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         int taken = 0;
         if (cold.Inventory is { } inv && cold.FetchRecord is { } record)
         {
-            if (cold.FetchItem is { } id && world.GroundItems.Find(id) is { } loose) taken = PickUpLoose(world, slot, inv, id, loose);
+            if (cold.FetchItem is { } id && world.GroundItems.Find(id) is { } loose && loose.Face == site.Face)
+                taken = PickUpLoose(world, slot, inv, id, loose);
             else if (cold.FetchSite is { } from && world.Machines.Find(from) is { } m)
             {
                 int limit = world.FetchAllFix ? Short(site, inv, record) : PickupUnits;
@@ -3281,7 +3286,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
                 ulong stream = 2000 + ((ulong)i << 16) + 2 * (ulong)k;
                 float x = (2 * Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Build, stream)) - 1) * r;
                 float z = (2 * Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Build, stream + 1)) - 1) * r;
-                world.GroundItems.Drop(item, ItemSpot(world, site.Position + new Vector3(x, 0, z), site.Parent is not null), 0);
+                var at = ItemSpot(world, site.Position + new Vector3(x, 0, z), site.Parent is not null, site.Face);
+                world.GroundItems.Drop(item, at, 0, site.Face);
             }
         }
     }
@@ -3295,9 +3301,9 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// (<see cref="IWalkability.FloorNear"/>): furniture cuts holes in the floor's mesh, and the ground under the spot lies below an indoor floor
     /// (#2662); outdoors at the building's height a slope's items hung in the air (#1761).
     /// </summary>
-    internal static Vector3 ItemSpot(World world, Vector3 spot, bool furniture)
+    internal static Vector3 ItemSpot(World world, Vector3 spot, bool furniture, PlanetFace face = default)
     {
-        var walk = world.Walkability;
+        var walk = world.Floors(face, spot);
         if (walk.FloorNear(spot.X, spot.Z, spot.Y, RefundFloorSlack) is { } floor) return floor;
 
         spot.Y = furniture

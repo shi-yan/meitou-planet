@@ -635,11 +635,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         var ahead = new Vector3(StrictMathF.Sin(hot.Yaw), 0, StrictMathF.Cos(hot.Yaw));
         float yaw = Rng.Float(Rng.Hash(world.Seed, (ulong)slot, RngPurpose.Loot, (ulong)world.Tick)) * MathF.Tau;
 
-        var at = LimbSpot(world, hot.Position, right * (5 * side) + ahead * forward);
+        var at = LimbSpot(world, hot.Surface.Face, hot.Position, right * (5 * side) + ahead * forward);
 
         // The stump: the part of the limb's slot and its bone name 2 (BodyPartTemplate.BoneName2; FUN_14064edc0 reads it for the item's pose).
         string? stump = cold.Medical?.Parts.FirstOrDefault(p => p.Template.LimbSlot == limb)?.Template.BoneName2;
-        world.GroundItems.Drop(item, at, yaw,
+        world.GroundItems.Drop(item, at, yaw, hot.Surface.Face,
             stump is { Length: > 0 } bone
                 ? new FallSource(world.Characters.IdOf(slot), bone, world.Tick, cold.Appearance?.SkinToneParameter ?? default)
                 : null);
@@ -651,12 +651,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// feet's height), else next to the character, else at its own place. The ground under the spot alone was the storey below wherever the spot was
     /// off the character's floor: past a storey's edge, or in the hole a rack or bed cuts in the floor's navmesh.
     /// </summary>
-    static Vector3 LimbSpot(World world, Vector3 from, Vector3 offset)
+    static Vector3 LimbSpot(World world, Data.World.PlanetFace face, Vector3 from, Vector3 offset)
     {
-        var walk = world.Walkability;
+        var walk = world.Floors(face, from);
         var at = from + offset;
         // Inside an intact building, land on the building's floor rather than an exterior map feature or terrain layer poking through the room.
-        if (world.Sight.PlaceAt(from) >= 0)
+        if (face == default && world.Sight.PlaceAt(from) >= 0)
         {
             if (world.Sight.RoomFloorAt(at, from.Y + 2) is { } roomAt) return new Vector3(at.X, roomAt, at.Z);
             if (world.Sight.RoomFloorAt(from, from.Y + 2) is { } roomFrom) return new Vector3(from.X, roomFrom, from.Z);
@@ -2223,7 +2223,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         _states[site.Index].PendingTown = null;
         _committingSites.Remove(site.Index);
         world.Fixtures.TownReplaced(world, _data, site.Index);
-        foreach (int id in world.GroundItems.All.Where(g => WorldLayout.ZoneOf(g.Position.X, g.Position.Z) == site.Zone).Select(g => g.Id).ToList())
+
+        var local = world.GroundItems.All
+            .Where(g => g.Face == default && WorldLayout.ZoneOf(g.Position.X, g.Position.Z) == site.Zone)
+            .Select(g => g.Id)
+            .ToList();
+        foreach (int id in local)
             world.GroundItems.Take(id);
 
         world.ItemSlots.ResetZone(site.Zone);

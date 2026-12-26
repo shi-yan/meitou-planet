@@ -909,7 +909,7 @@ static class DebugCheats
         }
 
         if (prosthetic is not null && world.Characters.TryResolveNext(id, out int slot))
-            world.GroundItems.Drop(prosthetic, world.Characters.Next[slot].Position, 0);
+            world.GroundItems.Drop(prosthetic, world.Characters.Next[slot].Position, 0, world.Characters.Next[slot].Surface.Face);
     }
 
     /// <summary>
@@ -1692,7 +1692,7 @@ static class DebugCheats
             return;
         }
 
-        world.GroundItems.Drop(item, table.Next[owner].Position, 0);
+        world.GroundItems.Drop(item, table.Next[owner].Position, 0, table.Next[owner].Surface.Face);
         world.Post(give, $"{item.Quantity} x {item.Name} did not fit; dropped on the ground.");
     }
 

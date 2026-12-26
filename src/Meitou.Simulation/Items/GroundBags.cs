@@ -59,6 +59,7 @@ public static class GroundBags
         RecordId = bag.Item.Record,
         Owner = bag.OwnedBy,
         Position = bag.Position,
+        ContainerFace = bag.Face,
         Contents = bag.Item.Contents,
     };
 }

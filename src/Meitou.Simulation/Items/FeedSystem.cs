@@ -313,6 +313,8 @@ public sealed class FeedSystem(ItemFactory items, FeedSettings? settings = null)
         float d2Best = FoodOnGroundRange * FoodOnGroundRange;
         foreach (var g in world.GroundItems.All)
         {
+            if (g.Face != world.Characters.Next[slot].Surface.Face) continue;
+
             float d2 = Vector3.DistanceSquared(at, g.Position);
             if (d2 >= d2Best) continue;
 
@@ -442,7 +444,8 @@ public sealed class FeedSystem(ItemFactory items, FeedSettings? settings = null)
     public static void HoldInMouth(World world, int slot, CharacterCold cold, ItemInstance item, Vector3 tone = default)
     {
         if (cold.Mouth is { } before)
-            world.GroundItems.Drop(before, world.Characters.Next[slot].Position, world.Characters.Next[slot].Yaw);
+            world.GroundItems.Drop(before, world.Characters.Next[slot].Position, world.Characters.Next[slot].Yaw,
+                world.Characters.Next[slot].Surface.Face);
         cold.Mouth = item;
         cold.MouthSinceTick = world.Tick;
         cold.MouthTone = tone;

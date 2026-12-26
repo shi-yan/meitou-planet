@@ -414,7 +414,7 @@ public static class ContainerAccess
     internal static bool OnActorFace(World world, int slot, string site)
     {
         if (world.Planet is null) return true;
-        var fixture = ContainerSources.Find(world, site);
+        var fixture = GroundBags.IsKey(site) ? GroundBags.Find(world, site) : ContainerSources.Find(world, site);
         return SameChart(world, slot, site, fixture) || fixture is not null && ContainerSources.Reaches(world, slot, site);
     }
 

@@ -69,7 +69,7 @@ internal sealed class CampLootRespawn(PopulationSystem population)
         List<int>? mine = null;
         foreach (var g in world.GroundItems.All)
         {
-            if (g.Camp is not null || g.Item.Saved is not { } saved || Hand.Read(saved, "persist").IsNull) continue;
+            if (g.Face != default || g.Camp is not null || g.Item.Saved is not { } saved || Hand.Read(saved, "persist").IsNull) continue;
             if (drops.Any(d => At(d, g))) (mine ??= []).Add(g.Id);
         }
 

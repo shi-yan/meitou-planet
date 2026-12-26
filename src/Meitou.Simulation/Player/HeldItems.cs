@@ -1059,7 +1059,7 @@ sealed class HeldItems(PopulationData? data)
 
         bool own = HeldItemTheft.FromPlayerWindow(world, seat, held);
         bool loot = !own && world.DropFromLoot && held.From.Holder == ItemHolder.Character;
-        if (!own && !loot || DropSpot(world, held) is not var (at, slot))
+        if (!own && !loot || DropSpot(world, held) is not var (at, slot, face))
         {
             ReturnHeldItem(world, seat);
             return;
@@ -1072,7 +1072,7 @@ sealed class HeldItems(PopulationData? data)
         }
 
         seat.Held = null;
-        Ground(world, held.Item, at, slot, discarded: true);
+        Ground(world, held.Item, at, slot, face, discarded: true);
     }
 
     /// <summary>
@@ -1106,11 +1106,15 @@ sealed class HeldItems(PopulationData? data)
     /// so a crop dragged out of a farm lies in the middle of the field (#2783); a character's window, a bag lying on the ground or a mod's container
     /// (which the engine does not place) <see cref="Beside"/> the character.
     /// </summary>
-    static (Vector3 At, int Slot)? DropSpot(World world, HeldItem held)
+    static (Vector3 At, int Slot, Data.World.PlanetFace Face)? DropSpot(World world, HeldItem held)
     {
-        if (held.From.Holder != ItemHolder.Site || AtBuilding(world, held.From.Site) is not { } at) return Beside(world, held);
+        if (held.From.Holder == ItemHolder.Site && AtBuilding(world, held.From.Site) is { } at)
+        {
+            int actor = world.Characters.TryResolveNext(held.Actor, out int slot) ? slot : 0;
+            return (at, actor, world.Buildings.SiteFace(held.From.Site));
+        }
 
-        return (at, world.Characters.TryResolveNext(held.Actor, out int actor) ? actor : 0);
+        return Beside(world, held) is var (spot, owner) ? (spot, owner, world.Characters.Next[owner].Surface.Face) : null;
     }
 
     /// <summary>
@@ -1126,7 +1130,8 @@ sealed class HeldItems(PopulationData? data)
             return Construction.ConstructionSystem.ItemSpot(world, box.Position, furniture: true);
 
         var building = placed ?? world.SystemOf<Production.ProductionSystem>()?.MachineSite(world, site);
-        return building is null ? null : Construction.ConstructionSystem.ItemSpot(world, building.Position, building.Parent is not null);
+        return building is null ? null
+            : Construction.ConstructionSystem.ItemSpot(world, building.Position, building.Parent is not null, building.Face);
     }
 
     /// <summary>
@@ -1155,11 +1160,12 @@ sealed class HeldItems(PopulationData? data)
     static Vector3 AheadOf(World world, int slot)
     {
         ref var hot = ref world.Characters.Next[slot];
+        var walk = world.Floors(hot.Surface.Face, hot.Position);
         var ahead = new Vector3(StrictMathF.Sin(hot.Yaw), 0, StrictMathF.Cos(hot.Yaw));
         for (float reach = DropReach; reach > 0; reach -= 0.5f)
         {
             var at = hot.Position + ahead * reach;
-            if (!world.Walkability.TryStand(at.X, at.Z, hot.Position.Y, out float y) || MathF.Abs(y - hot.Position.Y) > DropStep) continue;
+            if (!walk.TryStand(at.X, at.Z, hot.Position.Y, out float y) || MathF.Abs(y - hot.Position.Y) > DropStep) continue;
 
             at.Y = y;
             return at;
@@ -1177,11 +1183,11 @@ sealed class HeldItems(PopulationData? data)
     /// <summary>
     /// An item on the ground, turned at random (the original's physics tumbles it) by a roll of the character and the tick.
     /// </summary>
-    static void Ground(World world, ItemInstance item, Vector3 at, int slot, bool discarded = false)
+    static void Ground(World world, ItemInstance item, Vector3 at, int slot, Data.World.PlanetFace? face = null, bool discarded = false)
     {
         item.Section = "main";
         float yaw = Rng.Float(Rng.Hash(world.Seed, (ulong)slot, RngPurpose.Loot, (ulong)world.Tick)) * MathF.Tau;
-        world.GroundItems.Drop(item, at, yaw, null, discarded);
+        world.GroundItems.Drop(item, at, yaw, face ?? world.Characters.Next[slot].Surface.Face, discarded: discarded);
     }
 
     #endregion
@@ -1232,7 +1238,7 @@ sealed class HeldItems(PopulationData? data)
                 || InventoryCommands.ArrangeSection(world, root, "backpack_content", held.From, InventoryArrangeReason.MakeRoom)
                 && root.AddTo("backpack_content", item))
                 return;
-            if (DropSpot(world, held) is var (spot, slot)) Ground(world, item, spot, slot);
+            if (DropSpot(world, held) is var (spot, slot, buildingFace)) Ground(world, item, spot, slot, buildingFace);
             return;
         }
 
@@ -1242,7 +1248,7 @@ sealed class HeldItems(PopulationData? data)
         bool canAdd = !shut || item.Contents is not { Items.Count: > 0 };
         if (canAdd && root.Add(item, shut)) return;
         if (canAdd && MakeRoom(world, root, held.From, shut) && root.Add(item, shut)) return;
-        if (DropSpot(world, held) is var (at, from)) Ground(world, item, at, from);
+        if (DropSpot(world, held) is var (at, from, face)) Ground(world, item, at, from, face);
     }
 
     /// <summary>
@@ -1259,7 +1265,7 @@ sealed class HeldItems(PopulationData? data)
         }
 
         if (root.Add(item)) return;
-        if (DropSpot(world, held) is var (at, slot)) Ground(world, item, at, slot);
+        if (DropSpot(world, held) is var (at, slot, face)) Ground(world, item, at, slot, face);
     }
 
     /// <summary>
@@ -1290,7 +1296,7 @@ sealed class HeldItems(PopulationData? data)
             world.Machines.Touch();
             if (back) return;
         }
-        if (DropSpot(world, held) is var (spot, slot)) Ground(world, item, spot, slot);
+        if (DropSpot(world, held) is var (spot, slot, face)) Ground(world, item, spot, slot, face);
     }
 
     /// <summary>

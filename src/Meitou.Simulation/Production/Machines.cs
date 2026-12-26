@@ -322,6 +322,11 @@ public sealed class Machine : IPowerDraw
     System.Numerics.Vector3 _position;
 
     /// <summary>
+    /// Retain the site through dismantling so spilled stock follows its last chart even after removal from the registry.
+    /// </summary>
+    internal Construction.BuildSite? Placement { get; init; }
+
+    /// <summary>
     /// Cached index in <see cref="MachineRegistry.All"/> (-1 when not registered).
     /// </summary>
     internal int ListIndex { get; set; } = -1;

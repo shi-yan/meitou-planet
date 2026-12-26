@@ -24,6 +24,11 @@ public readonly record struct GroundItemSnapshot(int Id, string Record, string N
     string ModTag = "")
 {
     /// <summary>
+    /// Chart containing this item. Original level placements belong to +Y.
+    /// </summary>
+    public Data.World.PlanetFace Face { get; init; }
+
+    /// <summary>
     /// The item's code-mod marks as stored (<see cref="Meitou.Content.ItemTags"/>: the shared <see cref="ModTag"/> and each mod's own; "" none).
     /// </summary>
     public string Tags { get; init; } = "";
@@ -76,6 +81,11 @@ public readonly record struct GroundItemSnapshot(int Id, string Record, string N
 /// </summary>
 public sealed record GroundItem(int Id, ItemInstance Item, Vector3 Position, Quaternion Rotation)
 {
+    /// <summary>
+    /// Chart containing this item. Original level placements belong to +Y.
+    /// </summary>
+    public Data.World.PlanetFace Face { get; init; }
+
     /// <summary>
     /// Laid by the host as a drop (turned about Y only here): dropped in play, or loaded never placed (<see cref="GroundItems.Load"/>).
     /// </summary>
@@ -280,17 +290,18 @@ public sealed class GroundItems
     /// docs/game/ui-input.md "Ground item labels").
     /// </summary>
     public void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall = null) =>
-        Drop(item, position, yaw, fall, discarded: false);
+        Drop(item, position, yaw, default, fall);
 
     /// <summary>
     /// Only explicit discards time out equipment. A limb can fall without a stump animation.
     /// </summary>
-    internal void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall, bool discarded)
+    internal void Drop(ItemInstance item, Vector3 position, float yaw, Data.World.PlanetFace face, FallSource? fall = null, bool discarded = false)
     {
         var rotation = SimRotation.AroundAxis(Vector3.UnitY, yaw);
         var entry = new GroundItem(_nextId++, item, position, rotation)
         {
             Dropped = true,
+            Face = face,
             Fall = fall,
             OwnedBy = item.Mark.Faction,
             ExpiryUtc = DropDeadline(item, discarded),
@@ -408,6 +419,7 @@ public sealed class GroundItems
         var entry = new GroundItem(_nextId++, item, position, rotation)
         {
             OwnedBy = ownedBy,
+            Face = item.Saved is { } saved ? Saving.PlanetSave.SiteFace(saved) : default,
             Dropped = NeverPlaced(item.Type, rotation),
             ExpiryUtc = Saving.GroundItemSave.Deadline(item.Saved),
         };
@@ -705,6 +717,7 @@ public sealed class GroundItems
             i.Item.MaterialId, i.Item.ModTag)
         {
             Tags = i.Item.Tags,
+            Face = i.Face,
             HasInventory = i.Item.Contents is not null,
         };
 
@@ -761,6 +774,7 @@ public sealed class GroundItems
             h.Add(Rng.StableHash(i.Item.Record));
             h.Add(i.Item.Quantity);
             h.Add(i.Position);
+            if (i.Face != default) h.Add((int)i.Face);
             h.Add(i.Rotation.X);
             h.Add(i.Rotation.Y);
             h.Add(i.Rotation.Z);

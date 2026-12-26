@@ -2021,7 +2021,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
             undressed |= !ProductionSystem.IsLoose(item);
             inv.Remove(item);
             if (store.Add(item)) continue;
-            if (!inv.Add(item)) world.GroundItems.Drop(item, at, 0);
+            if (!inv.Add(item)) world.GroundItems.Drop(item, at, 0, world.Characters.WorkerFace(gc));
             break;
         }
 

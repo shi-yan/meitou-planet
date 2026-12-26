@@ -131,7 +131,8 @@ sealed class ExtraExtensionActions(PopulationData data)
     static void Give(World world, CharacterId takerId, CharacterCold taker, ItemInstance item)
     {
         if (taker.Inventory!.Add(item)) return;
-        if (DialogueSystem.Position(world, takerId) is { } at) world.GroundItems.Drop(item, at, 0);
+        if (DialogueSystem.Position(world, takerId) is { } at)
+            world.GroundItems.Drop(item, at, 0, world.Characters.WorkerFace(taker));
     }
 
     /// <summary>

@@ -133,7 +133,7 @@ public sealed partial class LockSystem
         var inv = c.Inventory!;
         inv.Items.Remove(cuffs);
         cuffs.Section = "main";
-        if (!inv.Add(cuffs)) world.GroundItems.Drop(cuffs, at, 0);
+        if (!inv.Add(cuffs)) world.GroundItems.Drop(cuffs, at, 0, world.Characters.WorkerFace(c));
         Assembly?.RefreshEquipment(c);
     }
 

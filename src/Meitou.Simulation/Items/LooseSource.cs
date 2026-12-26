@@ -39,8 +39,7 @@ internal static class LooseSource
     static GroundItem? Find(World world, PopulationData? data, CharacterCold cold, Vector3 at, string? record, Func<GroundItem, bool>? wanted,
         bool ownOnly)
     {
-        // Loose items have no chart address and belong to the original level.
-        if (world.Characters.WorkerFace(cold) != default) return null;
+        var face = world.Characters.WorkerFace(cold);
 
         var all = world.GroundItems.All;
         var index = record is null ? null : world.GroundItems.RecordsLying();
@@ -51,7 +50,7 @@ internal static class LooseSource
         for (int k = first; (uint)k < (uint)all.Count; k = index is null ? k + 1 : index.Next[k])
         {
             var g = all[k];
-            if (g.Item.Quantity <= 0 || g.Item.Contents is not null || wanted is not null && !wanted(g)) continue;
+            if (g.Face != face || g.Item.Quantity <= 0 || g.Item.Contents is not null || wanted is not null && !wanted(g)) continue;
             if (ownOnly && g.OwnedBy >= 0 && g.OwnedBy != cold.Faction) continue;
 
             float d = Vector3.DistanceSquared(g.Position, at);

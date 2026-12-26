@@ -1106,8 +1106,9 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
                 float yaw = Rng.Float(Rng.Hash(world.Seed, Rng.Key(id), RngPurpose.Luckyren, n++)) * MathF.Tau;
                 item.Section = "main";
                 var spot = at + new Vector3(StrictMathF.Sin(angle), 0, StrictMathF.Cos(angle)) * far;
-                spot.Y = world.Walkability.GroundHeight(spot.X, spot.Z, at.Y);
-                world.GroundItems.Drop(item, spot, yaw);
+                var face = table.Next[slot].Surface.Face;
+                spot.Y = world.Floors(face, spot).GroundHeight(spot.X, spot.Z, at.Y);
+                world.GroundItems.Drop(item, spot, yaw, face);
             }
             inventory.Items.Clear();
         }

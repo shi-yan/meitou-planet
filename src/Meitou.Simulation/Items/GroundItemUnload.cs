@@ -133,7 +133,8 @@ sealed class GroundItemUnload
     /// The zone an item lies in; null off the zone grid (never unloaded).
     /// </summary>
     static ZoneCoordinate? ZoneOf(GroundItem g) =>
-        WorldLayout.ZoneOf(g.Position.X, g.Position.Z) is { X: >= 0 and < WorldLayout.ZoneCount, Y: >= 0 and < WorldLayout.ZoneCount } zone
+        g.Face == default && WorldLayout.ZoneOf(g.Position.X, g.Position.Z)
+            is { X: >= 0 and < WorldLayout.ZoneCount, Y: >= 0 and < WorldLayout.ZoneCount } zone
             ? zone
             : null;
 

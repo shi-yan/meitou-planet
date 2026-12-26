@@ -1729,7 +1729,7 @@ public sealed partial class ProductionSystem
             if (grid.Add(item)) continue;
 
             item.Mark = mark;
-            if (!inv.Add(item)) world.GroundItems.Drop(item, store.Position, 0);
+            if (!inv.Add(item)) Spill(world, store, item);
             break;
         }
     }
@@ -1869,7 +1869,7 @@ public sealed partial class ProductionSystem
     void PickUpLoose(World world, int slot, CharacterCold cold, Items.Inventory inv, Machine store, int item)
     {
         ref var n = ref world.Characters.Next[slot];
-        if (world.GroundItems.Find(item) is not { } loose)
+        if (world.GroundItems.Find(item) is not { } loose || loose.Face != n.Surface.Face)
         {
             End(world, slot);
             return;
@@ -1896,7 +1896,7 @@ public sealed partial class ProductionSystem
     void ApproachLoose(World world, int slot, ref CharacterHot n, CharacterCold cold, int item, float dt)
     {
         const ushort path = (ushort)MoveFlags.AnyPath;
-        if (world.GroundItems.Find(item) is not { } loose || !Able(cold))
+        if (world.GroundItems.Find(item) is not { } loose || loose.Face != n.Surface.Face || !Able(cold))
         {
             End(world, slot);
             return;

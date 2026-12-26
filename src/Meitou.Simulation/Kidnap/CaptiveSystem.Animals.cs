@@ -133,6 +133,7 @@ public sealed partial class CaptiveSystem
         for (int k = 0; k < items.Count; k++)
         {
             var g = items[k];
+            if (g.Face != world.Characters.Next[slot].Surface.Face) continue;
             if (!Items.FeedSystem.FreeLimb(g)) continue;
 
             float d2 = Vector3.DistanceSquared(at, g.Position);

@@ -285,7 +285,7 @@ public sealed partial class ProductionSystem
                 if (into.Add(item)) continue;
 
                 // What the storage has no room for stays with the character.
-                if (!inv.Add(item)) world.GroundItems.Drop(item, store.Position, 0);
+                if (!inv.Add(item)) Spill(world, store, item);
                 break;
             }
         }

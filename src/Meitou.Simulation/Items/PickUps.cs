@@ -48,7 +48,8 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
             walker.Shackles = null;
             (walker.PickingUpItem, walker.FetchingFood) = (item, false);
             if (request.Task == CharacterTask.GoTo)
-                MovementSystem.GoToFloor(world, slot, MovementSystem.ItemApproach(world, request.Point), MoveStart.Start(walker));
+                MovementSystem.GoToFloor(world, slot,
+                    MovementSystem.ItemApproach(world, request.Point, world.Characters.Next[slot].Surface.Face), MoveStart.Start(walker));
             return;
         }
         var seat = WalkSeat(world, walker, request.Site);
@@ -149,7 +150,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
         float bestDistance = float.MaxValue;
         foreach (var id in world.Ordered(order, order.Characters))
         {
-            if (!table.TryResolveNext(id, out int s) || table.Next[s].Surface.Face != default
+            if (!table.TryResolveNext(id, out int s) || table.Next[s].Surface.Face != item.Face
                     || table.Cold(s) is not { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } c
                             || !c.CarriedBy.IsNone
                 || !TaskStart.Eligible(world, c, Meitou.Data.Gameplay.Ai.TaskType.Pickup) || !MayPickUp(c, item.Item)) continue;
@@ -159,7 +160,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
         if (best < 0) return;
         if (walkOnly && world.SystemOf<MovementSystem>() is { } movement)
         {
-            var at = MovementSystem.ItemApproach(world, item.Position);
+            var at = MovementSystem.ItemApproach(world, item.Position, item.Face);
             PlayerOrders.Give(world, best, new OrderEntry(Meitou.Data.Gameplay.Ai.TaskType.MoveCusOrdered, movement) { Point = at }, order.Queued);
         }
         else if (!walkOnly)
@@ -179,12 +180,15 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
     OrderCheck IOrderOwner.CanRun(World world, int slot, OrderEntry order)
     {
         var c = world.Characters.Cold(slot)!;
-        if (order.Detail is GroundPick && world.Characters.Next[slot].Surface.Face != default) return OrderCheck.Blocked();
+        if (order.Detail is GroundPick ground)
+        {
+            if (world.GroundItems.Find(ground.Id) is not { } item) return OrderCheck.Gone;
+            if (world.Characters.Next[slot].Surface.Face != item.Face) return OrderCheck.Blocked();
+        }
+        else if (order.Site is null || ContainerAccess.PlaceOf(world, order.Site) is null) return OrderCheck.Gone;
+
         if (order.Site is { } site && !ContainerAccess.OnActorFace(world, slot, site)) return OrderCheck.Blocked();
 
-        if (order.Detail is GroundPick pick ? world.GroundItems.Find(pick.Id) is null
-                : order.Site is null || ContainerAccess.PlaceOf(world, order.Site) is null)
-            return OrderCheck.Gone;
         return c is { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } && c.CarriedBy.IsNone ? OrderCheck.Run
                 : OrderCheck.Blocked();
     }
@@ -234,7 +238,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
         foreach (int s in table.Slots(ColdColumn.PickingUpItem))
         {
             if (!next[s].Alive || table.Cold(s) is not { PickingUpItem: { } id } c) continue;
-            if (next[s].Surface.Face != default || world.GroundItems.Find(id) is not { } item
+            if (world.GroundItems.Find(id) is not { } item || next[s].Surface.Face != item.Face
                 || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone
                 || c.Inventory is not { } inventory)
             {
