@@ -15,7 +15,8 @@ can work on different continents. New terrain has no seeded towns or native popu
 [StandardSystems](../src/Meitou.Simulation/StandardSystems.cs). Planetary sessions run dialogue, trade,
 police, jail and NPC kidnapping. The [town duties](../src/Meitou.Simulation/Kidnap/TownGoals.cs)
 on the globe cover player food retrieval and NPC cage delivery. [PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs)
-controls doors while [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.cs) handles cage orders and release.
+handles door controls. [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.cs) handles cage orders,
+release and assaults using the home map's gate regions.
 
 **Verified** by [PlanetRaidTests](../tests/Meitou.Tests/Simulation/PlanetRaidTests.cs) with base-game
 campaigns requested directly on flat terrain. Anti-Slavers from Spring and United Cities hunters from
@@ -24,6 +25,12 @@ Advancing the clock past the withdrawal period releases the platoons. The Anti-S
 when the only defender is on +X. On a server, the hunters wait to announce until the remote
 camera returns to +Y, even at identical coordinates. [SeatCameras](../src/Meitou.Simulation/Population/SeatCameras.cs)
 keeps off-face views out of Kenshi town queries.
+
+**Verified** in the same tests. With two defenders and hostile relations, the Anti-Slavers break
+a locked gate before fighting the defenders. The test uses the installed gate geometry and lock
+with two supplied navigation regions. The client gets regions from [NavStreamer](../src/Meitou.Game/Host/WorldSync/NavStreamer.cs).
+On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
+leaves the balance unchanged and the leader walks back towards headquarters.
 
 ## Town gameplay
 
