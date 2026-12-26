@@ -17,6 +17,23 @@ can work on different continents. New terrain has no seeded towns or native popu
 trade, police arrests, NPC abductions and stealth knockouts, including on Kenshi. Player loot and kidnapping
 orders, crime reports and bounties have [separate coverage](planet.md#jobs-combat-and-saves).
 
+## Town gameplay
+
+**Observed** in [DialogueOrders](../src/Meitou.Simulation/Dialogue/DialogueOrders.cs) and
+[DialogueSystem.InTalkRange](../src/Meitou.Simulation/Dialogue/DialogueSystem.cs). Trade uses
+the Talk order. Talk range currently compares local coordinates and height. Two characters
+at matching coordinates on different faces must not be able to interact.
+
+| Milestone | Acceptance check |
+|---|---|
+| NPC approach and dialogue | In the Hub, approach a shopkeeper, talk, choose a reply and leave. A second player at the same coordinates on another face cannot join. |
+| Trading | Buy and sell at the counter. Verify both inventories, balances and shop stock after save and reload. |
+| Crime and stealth | Compare a hidden and a witnessed theft. Check stealth knockout, alarm, hostility and bounty. Exclude witnesses on distant faces. |
+| Police and imprisonment | Have a guard pursue, arrest and carry a suspect to a free cell. Reload during custody, then verify release and return to duty. |
+
+Repeat with [travelling squads](planet.md#travelling-squads) unloading and returning. Keep
+the same actors and their state through combat, separation, capture and death.
+
 ## Demo acceptance
 
 Board at the Hub, fly over Kenshi and out to sea, cross from +Y to +X, skim grassland and woodland,
@@ -130,8 +147,7 @@ as the baseline.
 |---|---|
 | Survival and production | Mine [visible deposits](planet.md#biomes-weather-and-resources) and sustain the [bakery](planet.md#jobs-combat-and-saves) while working a second settlement. Repeat with populated Kenshi through harvest. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
-| NPC simulation | Keep home populations on +Y. Follow [travelling squads](planet.md#travelling-squads) through separation, combat, unloading, reactivation and death without duplicating actors. |
-| Town life | Complete conversations and shop trades. Check stealth knockouts, NPC captures, arrest, jail and release. |
+| NPC simulation and town life | Complete the [town gameplay checks](#town-gameplay) in populated Kenshi. Keep home populations on +Y. |
 | Interactions and combat | Check [doors, locks, first aid, stealth, crime](planet.md#jobs-combat-and-saves), hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |
 | Rendering | Check [projected terrain](render-terrain.md#planetary-gameplay-window) at flight height. Measure cold crossings, grass redraw, weather and [building shadows](render-objects.md#fade-in) on both backends. |
 | Navigation and views | Verify [long trips and camera tracking](planet.md#jobs-combat-and-saves), picking across seams and [terrain and vegetation streaming](render-terrain.md#planetary-gameplay-window) when switching squads. |

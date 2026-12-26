@@ -414,6 +414,18 @@ result before replacement or the end of the run. A lower failure count alone can
 In a separate 260-second run with 50 such clans attacking nearby NPCs in five waves, all 250
 entered combat. The final minute averaged 30 ticks/s with p99 tick time 31.2 ms.
 
+**Observed** on the same setup in two local TCP runs. Each of 100 five-member squads received
+the same three seeded clicks on both builds, 80–500 units from its starting position. Each new
+click waited for all five members to finish or fail. All 1,500 walks per build resolved.
+Arrival includes the [move order ending near its point](../src/Meitou.Simulation/Player/OrderQueue.cs).
+Distances below use the original click, before any goal adjustment. Times cover completed walks
+from first processing, including route waits.
+
+| Build | Arrivals | Within 12 units | All five within 12 | Failed | Median / p95 |
+|---|---:|---:|---:|---:|---:|
+| `12ec7c5c3` | 895 | 895 | 159/300 | 605 | 5.32 / 27.48 s |
+| `46ff5fa75` | 976 | 937 | 166/300 | 524 | 5.51 / 38.13 s |
+
 **Observed** in three 260-second runs with 100 clients on the same setup. Five waves of 20 began
 attacking nearby NPCs at 45-second intervals starting at second 25. Over seconds 60–255, synchronous
 combat and treatment searches gave 28.8 ticks/s, p99 86.7 ms and 35 ticks over 100 ms. Sliced searches
