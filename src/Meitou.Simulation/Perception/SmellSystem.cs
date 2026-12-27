@@ -63,9 +63,26 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
     public ZoneBlood Blood(ZoneCoordinate zone) => _zones.TryGetValue(Key(zone), out var z) ? new ZoneBlood(z.Value, z.Position) : default;
 
     /// <summary>
-    /// The zone's key: row x zone count + column.
+    /// Keep the original zone numbers on the home chart and allocate a disjoint range to every other face.
     /// </summary>
-    static int Key(ZoneCoordinate z) => z.Y * WorldLayout.ZoneCount + z.X;
+    const int FaceSize = WorldLayout.ZoneCount * WorldLayout.ZoneCount;
+
+    /// <summary>
+    /// The chart, row and column of a smell source.
+    /// </summary>
+    static int Key(ZoneCoordinate z, PlanetFace face = default) => (int)face * FaceSize + z.Y * WorldLayout.ZoneCount + z.X;
+
+    /// <summary>
+    /// Decode the same address for residency checks and hunt weights.
+    /// </summary>
+    static PlanetZone Zone(int key) =>
+        new((PlanetFace)(key / FaceSize), new(key % WorldLayout.ZoneCount, key % FaceSize / WorldLayout.ZoneCount));
+
+    /// <summary>
+    /// A squad can split across charts. Never interpret the leader's destination on another member's map.
+    /// </summary>
+    bool LocalHunt(World world, int squad, int slot, out int key) =>
+        _hunts.TryGetValue(squad, out key) && Zone(key).Face == world.Characters.Next[slot].Surface.Face;
 
     /// <summary>
     /// Every <see cref="EveryTicks"/>: the zone step once <see cref="StepSeconds"/> have gathered, then the hunters.
@@ -100,8 +117,10 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
             float target = a.Corpses;
             var position = a.Corpses > 0 ? a.CorpseSum / a.Corpses : Vector2.Zero;
             value = value < target ? MathF.Min(target, value + dt * Rise) : MathF.Max(target, value - dt * Decay);
-            bool unloaded = world.LoadedZones is { } loaded
-                && !loaded.Contains(new ZoneCoordinate(key % WorldLayout.ZoneCount, key / WorldLayout.ZoneCount));
+            var zone = Zone(key);
+            bool unloaded = world.Planet is { } planet
+                ? planet.LoadedZones is { } charts && !charts.Contains(zone)
+                : world.LoadedZones is { } loaded && !loaded.Contains(zone.Local);
             if (target <= 0 && (value <= 0 || unloaded))
                 _zones.Remove(key);
             else
@@ -121,10 +140,10 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
             if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: true } } c || !c.HasFlies) continue;
 
             var p = table.Next[s].Position;
-            var zone = WorldLayout.ZoneOf(p.X, p.Z);
+            var zone = table.Planetary ? table.Next[s].Surface.Zone.Local : WorldLayout.ZoneOf(p.X, p.Z);
             if (zone.X is < 0 or >= WorldLayout.ZoneCount || zone.Y is < 0 or >= WorldLayout.ZoneCount) continue;
 
-            int key = Key(zone);
+            int key = Key(zone, table.Next[s].Surface.Face);
             var a = sums.GetValueOrDefault(key);
             var at = new Vector2(p.X, p.Z);
             sums[key] = (a.Corpses + 1, a.CorpseSum + at);
@@ -219,7 +238,7 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
         foreach (var (slot, _) in _hunters)
         {
             if (_duties?.Runs(world, slot, TaskType.HuntingBloodsmell) != true || world.Characters.Cold(slot)?.Ai is not { } mind) continue;
-            if (_hunts.TryGetValue(mind.Squad.Id, out int zone) && _zones.TryGetValue(zone, out var z)) RunTo(world, slot, z.Position);
+            if (LocalHunt(world, mind.Squad.Id, slot, out int zone) && _zones.TryGetValue(zone, out var z)) RunTo(world, slot, z.Position);
         }
     }
 
@@ -243,16 +262,20 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
     /// </summary>
     int PickZone(World world, Squad squad, int lead, float threshold)
     {
-        if (_hunts.TryGetValue(squad.Id, out int kept) && _zones.TryGetValue(kept, out var k) && k.Value >= threshold)
+        if (LocalHunt(world, squad.Id, lead, out int kept) && _zones.TryGetValue(kept, out var k) && k.Value >= threshold)
             return kept;
 
-        var here = WorldLayout.ZoneOf(world.Characters.Next[lead].Position.X, world.Characters.Next[lead].Position.Z);
+        ref readonly var actor = ref world.Characters.Next[lead];
+        var here = world.Planet is null ? WorldLayout.ZoneOf(actor.Position.X, actor.Position.Z) : actor.Surface.Zone.Local;
         int zone = -1;
         float best = threshold;
         foreach (var (key, z) in _zones)
         {
-            int dx = Math.Abs(key % WorldLayout.ZoneCount - here.X);
-            int dy = Math.Abs(key / WorldLayout.ZoneCount - here.Y);
+            var source = Zone(key);
+            if (source.Face != actor.Surface.Face) continue;
+
+            int dx = Math.Abs(source.Local.X - here.X);
+            int dy = Math.Abs(source.Local.Y - here.Y);
             float w = z.Value * (dx == 0 && dy == 0 ? 1 : dx <= 1 && dy <= 1 ? NeighbourWeight : FarWeight);
             if (w > best) (best, zone) = (w, key);
         }
@@ -272,7 +295,7 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
         /// zones only the serial step writes.
         /// </summary>
         public float Desire(World world, in DutyAsk ask) =>
-            world.Characters.Cold(ask.Slot) is { Fighter.IsAnimal: true } && smell._hunts.ContainsKey(ask.Squad.Id) ? 1 : 0;
+            world.Characters.Cold(ask.Slot) is { Fighter.IsAnimal: true } && smell.LocalHunt(world, ask.Squad.Id, ask.Slot, out _) ? 1 : 0;
 
         /// <summary>
         /// The act-out's start (serial): the hunter runs to its squad's zone's smell (<see cref="RunTo"/>) and is kept until the goal ends. False
@@ -280,7 +303,7 @@ public sealed class SmellSystem(PopulationData data, PopulationSystem? populatio
         /// </summary>
         public bool Start(World world, in DutyAsk ask, IReadOnlyList<PlanStep> plan)
         {
-            if (!smell._hunts.TryGetValue(ask.Squad.Id, out int zone) || !smell._zones.TryGetValue(zone, out var z)) return false;
+            if (!smell.LocalHunt(world, ask.Squad.Id, ask.Slot, out int zone) || !smell._zones.TryGetValue(zone, out var z)) return false;
 
             smell._hunters[ask.Slot] = ask.Id;
             RunTo(world, ask.Slot, z.Position);

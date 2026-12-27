@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data.World;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Movement;
@@ -65,10 +66,11 @@ public sealed class AttackMoves : ITickSystem, IStateHashed
         if (_pending.Count == 0) return;
 
         hasher.Add(_pending.Count);
-        foreach (var (who, _, anchor) in _pending)
+        foreach (var (who, move, anchor) in _pending)
         {
             hasher.Add(who);
             hasher.Add(anchor);
+            if (move.Face is { } face) hasher.Add((int)face);
         }
     }
 
@@ -115,8 +117,8 @@ public sealed class AttackMoves : ITickSystem, IStateHashed
         var table = world.Characters;
         var cold = table.Cold(slot)!;
         if (cold.OrderQueue.Any(e => e != move) || !CharacterFacts.Conscious(cold)) return;
-        if (Vector2.Distance(Flat(table.Next[slot].Position), Flat(move.Point)) > ArriveReach) return;
-        if (world.Players.OfCharacter(cold) is not { } faction || ClosestHostile(world, faction, anchor) is not { } target) return;
+        if (Distance(table.Next[slot], move.Point, move.Face) > ArriveReach) return;
+        if (world.Players.OfCharacter(cold) is not { } faction || ClosestHostile(world, faction, anchor, move.Face) is not { } target) return;
 
         // A completed walk can leave the queue before this step. Never overwrite a newer group or bring one back after a speed change.
         if (world.KeepGroupSpeedInCombat && cold.RunSpeed == SpeedMode.Group && cold.SpeedGroup < 0 && move.ArrivalGroup >= 0)
@@ -136,7 +138,7 @@ public sealed class AttackMoves : ITickSystem, IStateHashed
     /// (<see cref="CharacterFacts.TargetDown"/>: carried, out, crawling, playing dead, in a bed or cage) closest to <paramref name="anchor"/> within
     /// <see cref="SearchReach"/>; null for none.
     /// </summary>
-    static CharacterId? ClosestHostile(World world, PlayerFaction faction, Vector3 anchor)
+    static CharacterId? ClosestHostile(World world, PlayerFaction faction, Vector3 anchor, PlanetFace? face)
     {
         var table = world.Characters;
         var combat = world.SystemOf<CombatSystem>();
@@ -148,7 +150,7 @@ public sealed class AttackMoves : ITickSystem, IStateHashed
         {
             if (!table.Next[s].Alive || table.Cold(s) is not { } cold || CharacterFacts.TargetDown(cold)) continue;
 
-            float distance = Vector2.Distance(Flat(table.Next[s].Position), Flat(anchor));
+            float distance = Distance(table.Next[s], anchor, face);
             if (distance > bestDistance) continue;
 
             bool fightsUs = combat?.FightsFaction(world, s, cold, faction) == true;
@@ -161,7 +163,10 @@ public sealed class AttackMoves : ITickSystem, IStateHashed
     }
 
     /// <summary>
-    /// A point on the ground plane (X, Z).
+    /// Measure from the queued click's chart, even when a formation member or enemy has crossed the seam.
     /// </summary>
-    static Vector2 Flat(Vector3 p) => new(p.X, p.Z);
+    static float Distance(in CharacterHot actor, Vector3 point, PlanetFace? face) =>
+        face is { } chart
+            ? (float)PlanetSurface.Distance(actor.Surface, new(chart, point.X, point.Z))
+            : Vector2.Distance(new(actor.Position.X, actor.Position.Z), new(point.X, point.Z));
 }

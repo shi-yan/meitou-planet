@@ -603,7 +603,7 @@ public static class StandardSystems
             {
                 // The lift takes the length of the shoulder lift left clip (1 s when the lengths are not known).
                 _carry = new Carrying.CarrySystem(_data.Bodies.Constants, _data.BodyOptions,
-                    _o.AnimationLengths?.Of(Carrying.CarrySystem.LiftClip) ?? 1, _o.Carry) { PlayerLiftsOnly = _o.Planetary };
+                    _o.AnimationLengths?.Of(Carrying.CarrySystem.LiftClip) ?? 1, _o.Carry);
                 if (Has(StandardParts.Aggro)) _carry.Relations = _data.Relations;
 
                 _carry.Assembly = new CharacterAssembly(_data);
@@ -627,8 +627,6 @@ public static class StandardSystems
                     _townDuty = new Kidnap.TownDutySystem(_data, _population, _carry) { Deeds = _deeds, Planetary = _o.Planetary };
                     _systems.Add(StandardParts.Carry, _townDuty);
                 }
-
-                if (_o.Planetary) return;
 
                 // The zones' blood smell and the blood hunters (goal 176); nothing in the hash until a corpse has flies or someone bleeds.
                 if (Has(StandardParts.Ai)) _systems.Add(StandardParts.Carry, new SmellSystem(_data, _population));
@@ -661,7 +659,7 @@ public static class StandardSystems
                         Assembly = new CharacterAssembly(_data),
                         Construction = _construction,
                         Beds = _beds,
-                        Carry = _o.Planetary ? null : _carry,
+                        Carry = _carry,
                         Furniture = _o.Extensions?.Furniture
                     });
             }
@@ -732,7 +730,7 @@ public static class StandardSystems
                 _systems.Add(StandardParts.Aggro, new Planet.PlanetAggro(_combat));
             }
 
-            if (!_o.Planetary && Has(StandardParts.Combat)) _systems.Add(StandardParts.None, new AttackMoves());
+            if (Has(StandardParts.Combat)) _systems.Add(StandardParts.None, new AttackMoves());
 
             if (_o.Planetary)
             {
