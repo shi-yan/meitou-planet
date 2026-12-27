@@ -49,16 +49,16 @@ biomes, a 3×3 navigation area around the defenders and the three town-centre zo
 i7-7700K. Tick times include walk tracing during the march through first gate damage, excluding setup and save I/O.
 All three assaults won after reload.
 
-| Seed | March ticks | Mean / p99 tick (ms) | Failed / finished walks | Outside guard failures / repeats |
+| Seed | March ticks | Mean / p99 tick (ms) | Failed / finished walks | Shopping failures / repeats |
 | --- | ---: | ---: | ---: | ---: |
-| 55 | 10,900 | 4.89 / 30.45 | 273 / 586 | 15 / 10 |
-| 5 | 12,970 | 3.07 / 7.95 | 246 / 691 | 6 / 4 |
-| 42 | 10,920 | 4.22 / 27.58 | 291 / 421 | 9 / 6 |
+| 55 | 10,910 | 4.84 / 29.62 | 278 / 591 | 176 / 31 |
+| 5 | 13,000 | 3.08 / 9.12 | 202 / 673 | 157 / 14 |
+| 42 | 11,090 | 3.82 / 11.92 | 280 / 416 | 165 / 13 |
 
-Across 34,790 ticks, 160 exceeded 33.33 ms.
+Across 35,000 ticks, 18 exceeded 33.33 ms.
 Planetary `FailWalk` and `FinishWalk` count all ordinary walks. Direct pursuit and formation
-following use `PlanetSpace.Step` separately. Of 810 failures, 541 were shopping and 105 town
-patrols. There were 161 repeat failures for the same character slot and destination within a
+following use `PlanetSpace.Step` separately. Of 760 failures, 498 were shopping and 104 town
+patrols. There were 145 repeat failures for the same character slot and destination within a
 run (X and Z rounded to 0.1 units). See [planet movement](planet.md#movement-cost).
 
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand

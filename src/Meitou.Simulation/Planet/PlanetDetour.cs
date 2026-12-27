@@ -65,6 +65,19 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     internal bool More => _popped < Budget && _open.Count != 0;
 
     /// <summary>
+    /// A coarse grid can miss a narrow opening. Once its frontier empties, try half spacing if more than half the budget remains.
+    /// Keep the pop count and the footprint of previously visited zones across both attempts.
+    /// </summary>
+    internal bool RetryTightSpace()
+    {
+        if (fine || Pending || !Inland || More || _popped >= Budget / 2) return false;
+
+        fine = true;
+        _best.Clear();
+        return true;
+    }
+
+    /// <summary>
     /// Conservatively bound all earlier sweep endpoints before resuming against a new mesh snapshot.
     /// </summary>
     bool _local = true;
@@ -181,7 +194,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     internal Queue<SurfacePosition>? Find(Grid grid, Predicate<SurfacePosition>? arrived, bool inlandOnly = false, int pops = Budget)
     {
         var (target, clear, intermediate) = grid;
-        if (_popped == 0)
+        if (_best.Count == 0)
         {
             var root = new Node(default, start, 0, null);
             _best.Add(default, root);

@@ -493,7 +493,9 @@ Patrols redraw a destination. Shoppers skip the failed shop for 20 seconds. On t
 Kenshi mesh, patrols prefer a clear first step among ten draws. Shoppers check up to four
 equally eligible buildings, accepting counter shops without probing the building origin.
 Both keep the first legal choice if every approach needs a detour. The check sweeps one
-footprint radius and treats missing mesh data as inconclusive.
+footprint radius and treats missing mesh data as inconclusive. When an inland shopping
+search runs out of candidates before 512 pops, it retries at half spacing on the next
+worker turn. Both passes share the 1,024-pop limit. Missing tiles suspend the search.
 If the first stride clips a corner, these walkers can take a diagonal step within their movement budget
 when both legs clear the footprint and the step gets closer to the waypoint.
 

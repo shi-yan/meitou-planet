@@ -526,6 +526,8 @@ public sealed class PlanetSpace
 
         var request = new PlanetRoutes.Request(actor.Surface, target, radius)
         {
+            Shop = GoalWalk(actor, cold) && cold.Running!.Row == TaskType.Shopping,
+
             // A blocked chase can need a distant turn back through a breached gate. Try the local pursuit first.
             Guide = opponent is not null && cold.SurfaceSearchTick != 0
                 || !cold.IsPlayer && (actor.Task == (byte)CharacterTask.GoTo || cold.Bashing is not null)

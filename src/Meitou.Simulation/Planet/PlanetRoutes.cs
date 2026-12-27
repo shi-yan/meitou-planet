@@ -23,6 +23,11 @@ internal sealed class PlanetRoutes
         /// Keep NPC approaches separate from clicks and moving-target searches at the same coordinates.
         /// </summary>
         internal bool Guide { get; init; }
+
+        /// <summary>
+        /// A shopper can spend unused search work on narrow passages. Include that choice in the cached answer key.
+        /// </summary>
+        internal bool Shop { get; init; }
     }
 
     /// <summary>
@@ -128,6 +133,8 @@ internal sealed class PlanetRoutes
         {
             Started = true;
             var route = search.Find(grid, null, inlandOnly: true, pops);
+            if (route is null && Key.Shop && search.RetryTightSpace()) return;
+
             if (search.Inland && (route is not null || !search.More)) Result = new(route?.ToArray(), search.Pending);
         }
 
