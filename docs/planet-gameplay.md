@@ -1,6 +1,7 @@
 # Planet gameplay roadmap
 
-The first milestone is a **continuous low flight from Kenshi to a vegetated Mars** using the
+The priority is [a complete solo campaign](#full-gameplay-beyond-the-demo). The flight demo covers
+a continuous low flight from Kenshi to a vegetated Mars using the
 [Zeppelin scout](../mods/Zeppelin/README.md) in the [single-world client](planet.md#local-planetary-client).
 Keep one clock, craft, crew and world throughout. The base planet leaves Mars free of seeded settlements,
 factions and NPCs. The separate face servers, projected landing zones and scripted globe replay are references.
@@ -14,7 +15,9 @@ can work on different continents. New terrain has no seeded towns or native popu
 **Observed** in [GameSaves](../src/Meitou.Game/Host/GameSaves.cs) and
 [StandardSystems](../src/Meitou.Simulation/StandardSystems.cs). Planetary sessions run dialogue, trade,
 police, jail and NPC kidnapping. The [town duties](../src/Meitou.Simulation/Kidnap/TownGoals.cs)
-on the globe cover player food retrieval and NPC cage delivery. [PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs)
+on +Y include storage, looting, feeding, intruder removal, prisoner searches and bed or cage
+delivery. Other charts use local player food retrieval and NPC bed or cage delivery.
+[PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs)
 handles door controls. [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.cs) handles cage orders,
 release and assaults using the home map's gate regions.
 
@@ -65,6 +68,16 @@ run (X and Z rounded to 0.1 units). See [planet movement](planet.md#movement-cos
 leaves the balance unchanged and the leader walks back towards headquarters.
 
 ## Town gameplay
+
+**Observed** in the no-GPU Wanderer start. From (−51117, 2705) the Wanderer walked into the Hub bar,
+bought two basic first-aid kits and cooked vegetables for 386 cats and reached a gunner.
+The hire option appeared after adding the missing funds via console. Confirming the recruit editor
+and reloading restored both members and 614 cats. Both completed a queued round trip between
+(−50979, 2932) and (−51879, 4356) in the same order with and without a mid-walk reload.
+
+**Observed** in two branches of that save. A spawned hostile bandit incapacitated both characters.
+Reload restored their injuries and unconscious states. In a separate staged injury the Wanderer
+treated the recruit with a purchased kit, stopping the bleeding and clearing the request for aid.
 
 **Verified** with the no-GPU Wanderer start. A Talk order from the Hub spawn reached the bartender
 inside the bar and opened the shop through a reply. Buying two building materials and selling one
@@ -199,14 +212,16 @@ trees.
 
 ## Full gameplay beyond the demo
 
-The first end-to-end target is a self-sufficient Mars outpost. Gather local resources, keep workers
-fed and machines supplied, leave for Kenshi, save, reload and return to the same working settlement.
+Prioritise a solo campaign from a fresh Wanderer start. Trade at the Hub, recruit a companion,
+feed the squad, recover from a fight and reload with inventories, jobs and injuries intact.
+Build a self-sufficient Mars outpost from local resources, keep workers fed and machines supplied,
+leave for Kenshi, save, reload and return to the same working settlement.
 Use the [simulation checks](planet.md#jobs-combat-and-saves) and [resources and weather](planet.md#biomes-weather-and-resources)
 as the baseline.
 
 | Area | Completion check |
 |---|---|
-| Survival and production | Mine [visible deposits](planet.md#biomes-weather-and-resources) and sustain the [bakery](planet.md#jobs-combat-and-saves) while working a second settlement. Repeat with populated Kenshi through harvest. |
+| Survival and production | Mine [visible deposits](planet.md#biomes-weather-and-resources) and sustain the [bakery](planet.md#jobs-combat-and-saves) while working a second settlement. Keep Kenshi populated through harvest and reload. |
 | Items and jobs | Preserve the face of dropped items and fixtures. Exercise pickup, looting, rescue, carry jobs, offers, kidnapping and production errands across seams. |
 | NPC simulation and town life | Complete the [town gameplay checks](#town-gameplay) in populated Kenshi. Keep home populations on +Y. |
 | Interactions and combat | Check [doors, locks, first aid, stealth, crime](planet.md#jobs-combat-and-saves), hostility and fleeing on each face. Verify moving obstacles, targeting and projectile impacts across seams. |

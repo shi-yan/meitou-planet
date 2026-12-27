@@ -46,7 +46,7 @@ tree collision and building navigation. Without them the test uses flat terrain 
 The ordinary hungry player goal walks to an owned store in the current outpost and takes one item.
 Matching coordinates on another face cannot supply it. **Observed** with the saved bakery after harvest.
 The farmer ate repeatedly over three game days while continuing field work. Backpack sharing uses
-surface distance and height. Planetary food searches exclude level fixtures and looting.
+surface distance and height. Only the home chart includes level containers and NPC food looting.
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
@@ -151,10 +151,20 @@ A carrier ordered one unit past the seam enters the requested face even within t
 Both members stay together through reload.
 
 **Observed** in [CarrySystem](../src/Meitou.Simulation/Carrying/CarrySystem.cs) and the local client.
-Player loot, pickup, Kidnap, put-down and rescue orders run without the NPC loot and abduction
-finders. Carry offers rank by arc distance and height. Within 128 chart units beyond the edge,
+Player loot, pickup, Kidnap, put-down and rescue orders run alongside NPC looting, arming and rescue.
+Scavengers measure surface distance and height. Ground weapons stay local to their chart.
+The [animal foraging job](../src/Meitou.Simulation/Carrying/CarrySystem.Forage.cs)
+ranks bodies by surface distance. Both selection and collection require compatible, completed,
+deployed storage on the worker’s current face. Carry offers rank by arc distance and height.
+Within 128 chart units beyond the edge,
 the interactive view includes downed bodies, crew and standing patients needing aid or a splint.
 The simulation uses the original address.
+
+**Observed** in [ProductionSystem](../src/Meitou.Simulation/Production/ProductionSystem.Errands.cs).
+Corpse disposal and intruder removal use the worker’s chart for the body, building and destination.
+Only +Y uses level gate regions. [Blood hunters](../src/Meitou.Simulation/Perception/SmellSystem.cs)
+track the smell from corpses on their own chart. [Attack moves](game/ui-input.md#attack-move)
+measure both arrival and hostile search range from the queued destination chart.
 
 **Observed** with a standing patient at +Y (147380, 65430). A medic ordered from +X crossed the
 edge and bandaged the injured leg. Bleeding stopped and the patient no longer needed aid.
@@ -184,6 +194,11 @@ three stone. The ordinary +X farmer harvested and replanted both plots, milled w
 Hunger rose from 2.41 to 2.70 without supplied food. Only the mine used debug materials and stats.
 On a later harvest the farmer carried one loaf at the oven. After 130 ticks with the miner selected,
 the farmer was empty-handed by the basket and the mine held five stone.
+
+**Observed** over 135,000 ticks with a third member moved to the Hub by console after swimming
+to +Y. Both +X plots went through harvest and regrowth, the mill and oven ran and the +Y mine
+held ten stone. After reload both plots continued growing, the stone remained and the Hub
+bartender opened a shop with 31 stock entries.
 
 **Observed** after reloading a +X hauler carrying bread at the oven. The preferred
 basket approach was blocked. The hauler reached another point in range and unloaded within 506 ticks.
@@ -452,6 +467,11 @@ target. A blocked final footprint alone does not identify the cause.
 **Observed** in [NavmeshWalkability](../src/Meitou.Simulation/Navigation/NavmeshWalkability.Slide.cs).
 Planetary walkers share the ordered blocked edges of nearby polygon cells by zone stamp and door
 version. Each checks its own floor, direction and radius. The cache holds no meshes or saved state.
+
+**Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs). Inland +Y player
+conversations and solo move orders within one zone width can follow the native floor path.
+Incomplete corridors fall back to surface routing. [OrderSave](../src/Meitou.Simulation/Saving/OrderSave.cs)
+restores a list of chart-qualified moves in queue order when no active surface goal was saved.
 
 **Observed** in [KenshiNavigation](../src/Meitou.Simulation/Planet/KenshiNavigation.cs).
 A player move order off the loaded home mesh uses the native goal polygon search and aims one
