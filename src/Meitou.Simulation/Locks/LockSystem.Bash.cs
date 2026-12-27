@@ -171,12 +171,7 @@ public sealed partial class LockSystem
             return;
         }
 
-        if ((next[s].Flags & (ushort)MoveFlags.AnyPath) != 0)
-        {
-            next[s].Flags = (ushort)(next[s].Flags & ~(ushort)MoveFlags.AnyPath);
-            next[s].PathCursor = 0;
-            c.PathRequest = 0;
-        }
+        if ((next[s].Flags & (ushort)MoveFlags.AnyPath) != 0) MovementSystem.StopApproach(ref next[s], c);
 
         var face = new Vector2(spot.Centre.X, spot.Centre.Z) - Flat(next[s].Position);
         if (face.LengthSquared() > 1e-4f) next[s].Yaw = StrictMathF.Atan2(face.X, face.Y);

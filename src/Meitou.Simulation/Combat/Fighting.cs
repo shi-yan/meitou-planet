@@ -274,12 +274,7 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
     /// <summary>
     /// Drops the fighter's path: no path flags, the cursor back to the start, no request.
     /// </summary>
-    static void DropPath(ref CharacterHot n, CharacterCold cold)
-    {
-        n.Flags = (ushort)(n.Flags & ~PathFlags);
-        n.PathCursor = 0;
-        cold.PathRequest = 0;
-    }
+    static void DropPath(ref CharacterHot n, CharacterCold cold) => MovementSystem.StopApproach(ref n, cold);
 
     /// <summary>
     /// Ends the fighter's own way to its target, for one whose plan opens a door or gate first (<see cref="BashesFirst"/>): the path it still holds or

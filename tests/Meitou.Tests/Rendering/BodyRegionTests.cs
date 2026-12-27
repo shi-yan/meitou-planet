@@ -69,7 +69,7 @@ public sealed class BodyRegionTests
         var db = InstallData.BaseGame!;
         var root = InstallData.Install!.Root;
         var look = CharacterAppearance.Build(db, root, "Greenlander", new CharacterOptions { Female = female, Naked = true });
-        var meshPath = Path.Combine(root, look.BodyMesh!);
+        var meshPath = new AssetLocator(InstallData.Install!).FindMesh(look.BodyMesh!) ?? throw new FileNotFoundException(look.BodyMesh);
         var mesh = OgreMeshReader.ReadFile(meshPath);
         var skeletonFile = Directory.EnumerateFiles(Path.Combine(root, "data"), Path.GetFileName(mesh.SkeletonName!), SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal)

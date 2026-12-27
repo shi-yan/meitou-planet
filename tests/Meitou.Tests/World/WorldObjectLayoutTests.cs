@@ -138,7 +138,7 @@ public class WorldObjectLayoutTests
         // The bar's furniture: the beds stand on floor 1 (hidden at floor 0), the counter on floor 0.
         var layout = new BuildingLayouts(db, levels.Interiors).Find(record, "Bar", exterior: false)!;
         var items = new BuildingLayouts(db, levels.Interiors).Items(layout).ToList();
-        Assert.All(items.Where(i => i.Building.Name == "Bed"), i => Assert.Equal(1, i.Floor));
-        Assert.Equal(0, items.First(i => i.Building.Name == "Shop Counter").Floor);
+        Assert.All(items.Where(i => i.Building.BaseName == "Bed"), i => Assert.Equal(1, i.Floor));
+        Assert.Equal(0, items.First(i => i.Building.BaseName == "Shop Counter").Floor);
     }
 }
