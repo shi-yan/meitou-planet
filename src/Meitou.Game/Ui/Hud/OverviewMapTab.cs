@@ -432,12 +432,18 @@ internal sealed class OverviewMapTab
             }
         }
 
-        if (right) _rightPressed = true;
+        if (right)
+        {
+            map.BeginRoll(ptr);
+            _rightPressed = true;
+        }
+
+        bool rolled = _rightPressed && !_placingPin && (input.RightDown || input.RightJustReleased) && map.DragRoll(ptr);
         if (_rightPressed && input.RightJustReleased)
         {
             _rightPressed = false;
             if (_placingPin) _placingPin = false;
-            else if (inside) map.IssueMoveOrderAt(ptr);
+            else if (inside && !rolled) map.IssueMoveOrderAt(ptr);
         }
         else if (!input.RightDown)
         {

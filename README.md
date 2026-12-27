@@ -1,5 +1,8 @@
 # Meitou Planet (experimental developer build)
 
+Explore the world beyond Kenshi on a globe. The new continents are cropped from **real Mars elevation data**
+collected by NASA’s Mars Orbiter Laser Altimeter. You can travel from the Hub to the ridges of Tharsis and the island of Elysium.
+
 <img width="1280" height="720" alt="Screenshot From 2026-12-27 16-05-47" src="https://github.com/user-attachments/assets/24b42f11-7558-49c2-93f1-c4fb6e5a0b2e" />
 
 **Start Planet mode with the shell script below.** The Meitou Launcher in the original README installs the standard client.
@@ -15,6 +18,8 @@ export KENSHI_PATH="/path/to/Kenshi"
 
 The first run downloads and verifies about 874 MiB of [Planet assets](https://github.com/shi-yan/meitou-planet/releases/tag/planet-assets-v1),
 builds the Release client and starts the game. Later launches reuse the downloaded assets.
+
+On the globe, drag to rotate, **right-drag horizontally to roll**, scroll to zoom and right-click to move.
 
 Run `./planet.sh` for a Wanderer without the optional mods. See [Planet setup](docs/planet.md#local-planetary-client)
 for custom terrain, saves and local mod builds.

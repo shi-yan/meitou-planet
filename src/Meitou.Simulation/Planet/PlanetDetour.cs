@@ -32,7 +32,17 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// <summary>
     /// Bound the length of each candidate sweep, including a corridor corner several tiles away.
     /// </summary>
-    const int Horizon = 16 * Spacing, MaxLeg = 4 * Horizon;
+    const int Horizon = 16 * Spacing;
+
+    /// <summary>
+    /// Look ahead four local horizons for an explicit travel order.
+    /// </summary>
+    internal const int MaxLeg = 4 * Horizon;
+
+    /// <summary>
+    /// Search a wider area around a ridge before trying the narrow grid for doors.
+    /// </summary>
+    int _spacing = Spacing;
 
     /// <summary>
     /// Coordinates are relative to the starting frame, independent of chart orientation.
@@ -132,6 +142,81 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// A clear destination and its native corridor are resolved on the simulation thread before any worker search.
     /// </summary>
     internal readonly record struct Grid(SurfacePosition Target, bool Clear, bool Intermediate = false);
+
+    /// <summary>
+    /// A distant map click has no required local endpoint. Look ahead before walking into a wall or down a dead end.
+    /// Prefer a clear forward arc, then a turn on the side the walker is already taking around a ridge.
+    /// </summary>
+    internal Queue<SurfacePosition>? Travel(SurfacePosition goal, double heading, Queue<SurfacePosition>? trail)
+    {
+        var aim = SurfaceMotion.Towards(start, _frame, goal, heading);
+        int side = StrictMath.Sin(heading - aim.Yaw) < 0 ? -1 : 1;
+        var ahead = navigation.Destination(start, aim.Sample(_frame, MaxLeg));
+        var direct = Check(start, ahead);
+
+        // An unpublished neighbour is not a cliff. Strides can approach its boundary and wait there for streaming.
+        if (direct == Passage.Pending) return new([ahead]);
+
+        var recent = trail?.Select(p => PlanetSurface.Direction(p) * PlanetSurface.Radius).ToArray() ?? [];
+        bool clear = Outside(ahead) && Penalty(ahead, recent) == 0;
+        if (clear && direct == Passage.Clear) return new([ahead]);
+
+        clear = clear && Check(ahead, ahead) == Passage.Clear;
+        if (clear && Corridor(ahead) is { } path) return path;
+
+        _spacing = TurnReach;
+        var grid = new Grid(ahead, clear);
+        var route = Find(grid, null) ?? Exit(aim.Yaw, side, recent);
+        if (route is not null || More || _popped >= Budget / 2) return route;
+
+        _spacing = Spacing;
+        _best.Clear();
+        route = Find(grid, null) ?? Exit(aim.Yaw, side, recent);
+        if (route is null && RetryTightSpace()) route = Find(grid, null) ?? Exit(aim.Yaw, side, recent);
+        return route;
+    }
+
+    /// <summary>
+    /// Repeated visits increase the cost of turning back. Chord distances stay continuous at chart seams.
+    /// </summary>
+    static double Penalty(SurfacePosition point, Vector3d[] recent)
+    {
+        var position = PlanetSurface.Direction(point) * PlanetSurface.Radius;
+        double cost = 0;
+        foreach (var previous in recent) cost += Math.Max(0, MaxLeg - (position - previous).Length);
+
+        return cost;
+    }
+
+    /// <summary>
+    /// Mesh interiors can be above a traversable patch of terrain at the same coordinates.
+    /// </summary>
+    bool Outside(SurfacePosition point) =>
+        navigation.Mesh(point)?.Walk.InteriorNear(new((float)point.X, (float)point.Height, (float)point.Z), (float)radius) is null;
+
+    /// <summary>
+    /// When the direct sample is unreachable, choose a reachable outdoor turn. Prefer progress along the obstacle to reversing.
+    /// </summary>
+    Queue<SurfacePosition>? Exit(double yaw, int side, Vector3d[] recent)
+    {
+        Node? best = null;
+        double score = double.NegativeInfinity;
+        double x = StrictMath.Sin(yaw), z = StrictMath.Cos(yaw);
+        foreach (var node in _best.Values)
+        {
+            if (node.Previous is null || PlanetSurface.Distance(start, node.Point) < TurnReach / 2) continue;
+
+            double forward = x * node.Cell.X + z * node.Cell.Z;
+            double lateral = side * (z * node.Cell.X - x * node.Cell.Z);
+            double value = (forward + lateral * 0.6) * _spacing - 2 * Penalty(node.Point, recent);
+            if (value <= score || !Outside(node.Point)) continue;
+
+            best = node;
+            score = value;
+        }
+
+        return best?.Previous is { } parent ? Trace(parent, best.Point) : null;
+    }
 
     /// <summary>
     /// Rejoin the original arc locally so distant orders do not cause continent-wide terrain reads.
@@ -286,7 +371,7 @@ internal sealed class PlanetDetour(PlanetNavigation navigation, SurfacePosition 
     /// </summary>
     SurfacePosition Project(Cell cell)
     {
-        double step = fine ? Spacing / 2.0 : Spacing;
+        double step = fine ? Spacing / 2.0 : _spacing;
         var offset = _frame.X * (cell.X * step) + _frame.Z * (cell.Z * step);
         return PlanetSurface.FromCartesian(_frame.Up * PlanetSurface.Radius + offset);
     }

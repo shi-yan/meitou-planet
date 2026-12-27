@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Numerics;
 using Meitou.Data.Gameplay.Ai;
+using Meitou.Data.World;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Movement;
@@ -215,6 +216,11 @@ public sealed class OrderEntry(TaskType row, IOrderOwner owner)
     /// The local detour offered to other members of this surface move. Consumed once per walker.
     /// </summary>
     internal Planet.PlanetSquadRoute? SurfaceGroup { get; set; }
+
+    /// <summary>
+    /// Recent leg origins for this move only, so a temporary turn does not lead back into the same dead end.
+    /// </summary>
+    internal Queue<SurfacePosition>? TravelTrail { get; set; }
 
     /// <summary>
     /// The group the character shares its route with on this move; null: none.

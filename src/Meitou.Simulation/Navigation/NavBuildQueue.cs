@@ -143,6 +143,16 @@ internal sealed class NavBuildQueue
             if (((MoveFlags)n.Flags & MoveFlags.HasPath) == 0) continue;
 
             float soon = NavmeshWalkability.Lookahead * Math.Max(gameSpeed, 1) * Math.Max(n.MaxSpeed / LookaheadPace, 1);
+            // Surface orders carry their next leg separately from the flat path. Only home zones belong to this builder.
+            if (cold.SurfaceRoute is { Count: > 0 } route && n.Surface.Face == PlanetFace.PositiveY)
+            {
+                var next = route.Peek();
+                if (Planet.KenshiNavigation.Covers(next) && next.Zone != n.Surface.Zone)
+                    AddRoute(ranking, n.Position, [new((float)next.X, (float)next.Height, (float)next.Z)], 0, soon, waits: true);
+
+                continue;
+            }
+
             AddRoute(ranking, n.Position, cold.Path, n.PathCursor, soon, waits: n.PathCursor >= cold.PathExact);
         }
 

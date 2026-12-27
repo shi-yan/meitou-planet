@@ -409,6 +409,15 @@ public sealed class PlanetSpace
         actor.Velocity = Vector3.Zero;
         while (budget > 0)
         {
+            if (cold.SurfaceRoute is not { Count: > 0 } && LongMove(actor, cold, target))
+            {
+                if (searched) return WalkEnd.None;
+
+                var result = TravelLeg(actor, cold, target, radius);
+                if (cold.SurfaceRoute is null) return result;
+                searched = true;
+            }
+
             var goal = cold.SurfaceRoute is { Count: > 0 } route ? route.Peek() : target;
             var motion = SurfaceMotion.Towards(actor.Surface, goal, actor.Yaw);
             double remaining = PlanetSurface.Distance(actor.Surface, goal);
@@ -460,6 +469,30 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
+    /// Only explicit travel orders may substitute an outdoor waypoint for the next leg. Interactions need their exact arrival rules.
+    /// </summary>
+    static bool LongMove(in CharacterHot actor, CharacterCold cold, SurfacePosition target) =>
+        cold.OrderMove && actor.Task == (byte)CharacterTask.GoTo && PlanetSurface.Distance(actor.Surface, target) > PlanetDetour.MaxLeg;
+
+    /// <summary>
+    /// Preserve the ordered chart and destination while the local route turns or waits on streaming.
+    /// </summary>
+    WalkEnd TravelLeg(in CharacterHot actor, CharacterCold cold, SurfacePosition target, double radius)
+    {
+        var search = new PlanetDetour(Navigation, actor.Surface, radius);
+        var order = cold.OrderQueue.Front;
+        var trail = order is null ? null : order.TravelTrail ??= new();
+        cold.SurfaceRoute = search.Travel(target, actor.Yaw, trail);
+        if (cold.SurfaceRoute is not null && trail is not null)
+        {
+            if (trail.Count == 32) trail.Dequeue();
+            trail.Enqueue(actor.Surface);
+        }
+
+        return search.Pending || cold.SurfaceRoute is not null ? WalkEnd.None : WalkEnd.Failed;
+    }
+
+    /// <summary>
     /// A successful step invalidates any pending search from the old position.
     /// </summary>
     static void TakeStep(ref CharacterHot actor, CharacterCold cold, SurfacePosition point, double yaw)
@@ -476,7 +509,7 @@ public sealed class PlanetSpace
     /// </summary>
     bool TurnAtCorner(ref CharacterHot actor, CharacterCold cold, SurfaceMotion motion, SurfacePosition goal, double travel, double radius)
     {
-        if (cold.SurfaceRoute is not { Count: > 0 } || !TownWalk(actor, cold)) return false;
+        if (cold.SurfaceRoute is not { Count: > 0 } || !cold.OrderMove && !TownWalk(actor, cold)) return false;
 
         double remaining = PlanetSurface.Distance(actor.Surface, goal);
         for (int sign = -1; sign <= 1; sign += 2)
@@ -521,6 +554,8 @@ public sealed class PlanetSpace
     {
         searched = true;
         cold.SurfaceRoute = null;
+        if (LongMove(actor, cold, target)) return TravelLeg(actor, cold, target, radius);
+
         bool pursuing = actor.Task is (byte)CharacterTask.Follow or (byte)CharacterTask.Attack;
         if (pursuing && Waiting(world, actor, cold, target)) return WalkEnd.None;
 

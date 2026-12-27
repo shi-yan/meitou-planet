@@ -57,7 +57,8 @@ The farmer ate repeatedly over three game days while continuing field work. Back
 surface distance and height. Only the home chart includes level containers and NPC food looting.
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
-In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
+In planetary mode M opens a globe. Left-drag to rotate, right-drag horizontally to roll around the centre,
+scroll to zoom about the pointer and right-click to order movement.
 [Centering](../src/Meitou.Game/Ui/GlobeMap.cs) puts Kenshi’s north (−Z) up. At the centre of +Y,
 +X points right as on the installed GUI_Map.dds. Pixels, markers and clicks share this orientation.
 The exported heights define the other coastlines and shade the
@@ -383,6 +384,13 @@ On +Y, blocked NPC walks and gate approaches can use a loaded polygon corridor t
 search around a ridge. The corridor probe stops at 2,048 expansions. A step checks the polygons
 underfoot before falling back to nearby edges on a slope. [Siege coverage](planet-gameplay.md#current-gameplay-scope).
 Terrain edits affect slope checks only on their own face.
+
+**Observed** in [PlanetDetour](../src/Meitou.Simulation/Planet/PlanetDetour.cs) and a no-GPU Wanderer run from the Hub toward +X.
+Long surface moves look ahead 576 units. A blocked leg uses a local polygon corridor or a wider grid with finer steps
+for narrow exits. Temporary stops favour outdoor ground away from the last 32 leg origins. The home mesh loader prioritises
+the next zone on the route. Unloaded ground delays the stride at the boundary. The original destination stays on the order.
+**Observed** via the control channel. A single move from +Y (146000, 0) to +X (−139500, 0) crossed the seam
+and ended within 11 units of the target.
 
 **Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and MovementSystem.
 An AI walk to the same failed goal on the same face waits five seconds before retrying.

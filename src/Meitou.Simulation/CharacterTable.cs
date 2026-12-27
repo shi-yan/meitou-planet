@@ -3808,6 +3808,12 @@ public sealed class CharacterTable
             {
                 foreach (var point in route) HashSurface(ref hasher, point);
             }
+
+            if (_cold[i]!.OrderQueue.Front?.TravelTrail is { Count: > 0 } trail)
+            {
+                hasher.Add(trail.Count);
+                foreach (var point in trail) HashSurface(ref hasher, point);
+            }
         }
         else hasher.Add(c.Position);
 

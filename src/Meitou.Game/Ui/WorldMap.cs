@@ -166,6 +166,16 @@ sealed class WorldMap(PlayerInterface player)
     internal bool MapRightPressed, MapShown;
 
     /// <summary>
+    /// Origin of the pending right-click, then the last sample of a roll.
+    /// </summary>
+    Vector2 _rollFrom;
+
+    /// <summary>
+    /// A drag stays consumed even if the pointer returns to its starting position.
+    /// </summary>
+    bool _rolling;
+
+    /// <summary>
     /// Whether <see cref="FocusWorldPosition"/> centred the map while it was closed, so <see cref="UpdateMap"/> keeps that centre on open instead of
     /// snapping to the camera.
     /// </summary>
@@ -353,6 +363,7 @@ sealed class WorldMap(PlayerInterface player)
     /// </summary>
     internal bool MapPointerMove(Vector2 p)
     {
+        if (MapRightPressed && DragRoll(p)) return true;
         if (MapDrag is not { } previous) return false;
 
         PanBy(p - previous, p);
@@ -361,13 +372,39 @@ sealed class WorldMap(PlayerInterface player)
     }
 
     /// <summary>
-    /// The right button does nothing until it comes up (<see cref="MapRightUp"/>).
+    /// Start a possible roll after mod handlers have declined the press.
+    /// </summary>
+    internal void BeginRoll(Vector2 p)
+    {
+        _rollFrom = p;
+        _rolling = false;
+    }
+
+    /// <summary>
+    /// Both layouts reserve short clicks for orders. A viewport width rolls the globe once at any zoom.
+    /// </summary>
+    internal bool DragRoll(Vector2 p)
+    {
+        if (Globe is not { } globe || _mapViewport.Width <= 0) return _rolling;
+
+        var delta = p - _rollFrom;
+        if (!_rolling && delta.Length() <= 4f * MathF.Max(1f, UiScale)) return false;
+
+        _rolling = true;
+        _rollFrom = p;
+        if (delta.X != 0) globe.Roll(MathF.Tau * delta.X / _mapViewport.Width);
+        return true;
+    }
+
+    /// <summary>
+    /// Reserve a right click for movement until a drag rolls the globe.
     /// </summary>
     internal bool MapRightDown(Vector2 p)
     {
         if (!OverMap(p) || OverMapControl(p)) return false;
         if (ModMapPress(p, MouseButton.Right)) return true;
 
+        BeginRoll(p);
         MapRightPressed = true;
         return true;
     }
@@ -428,7 +465,7 @@ sealed class WorldMap(PlayerInterface player)
         if (!MapRightPressed) return false;
 
         MapRightPressed = false;
-        if (!OverMap(p)) return true;
+        if (DragRoll(p) || !OverMap(p)) return true;
 
         IssueMoveOrderAt(p);
         return true;

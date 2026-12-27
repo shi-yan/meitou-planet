@@ -104,6 +104,16 @@ internal sealed class GlobeMap(Task<GlobeAtlas> atlas)
     }
 
     /// <summary>
+    /// Rotate the projected disc clockwise without moving the address at the centre or changing the zoom.
+    /// </summary>
+    internal void Roll(float radians)
+    {
+        var (sin, cos) = MathF.SinCos(radians);
+        _right = Vector3.Normalize(cos * _right - sin * _down);
+        _down = Vector3.Cross(_right, _front);
+    }
+
+    /// <summary>
     /// Keep the terrain under the cursor fixed while zooming whenever it remains inside the disc.
     /// </summary>
     internal void Magnify(UiRect viewport, Vector2 cursor, float steps)
