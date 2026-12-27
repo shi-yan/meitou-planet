@@ -1402,6 +1402,10 @@ public sealed class AiMind
     /// Walks in a row that ended away from the spot (no way there, or interrupted); at <see cref="AiSystem.MaxFailedWalks"/> it gives the spot up.
     /// </summary>
     public int FailedWalks { get; set; }
+    /// <summary>
+    /// Earliest tick for another discretionary town walk after a planetary route failed.
+    /// </summary>
+    internal long TownWalkRetry { get; set; }
 
     /// <summary>
     /// The home's spots kept failing: it uses <see cref="Post"/> instead until its home changes.
@@ -1959,6 +1963,12 @@ public sealed class AiMind
     public float LookAbout { get; set; } = Crime.CrimeSystem.FirstLookAboutSeconds;
 
     /// <summary>
+    /// Discretionary town errands that share a planetary retry interval. Combat, travel and work remain independent.
+    /// </summary>
+    internal static bool TownWalk(AiBehaviour behaviour) =>
+        behaviour is AiBehaviour.Shop or AiBehaviour.PatrolTown or AiBehaviour.Sleep or AiBehaviour.Relax;
+
+    /// <summary>
     /// Adds the mind's state to the world's state hash.
     /// </summary>
     internal void Hash(ref StateHasher hasher)
@@ -1990,6 +2000,7 @@ public sealed class AiMind
         hasher.Add(WanderRadius);
         hasher.Add(Walking);
         hasher.Add(FailedWalks);
+        if (TownWalkRetry != 0) hasher.Add(TownWalkRetry);
         if (ArrivedAt is { } arrived)
         {
             hasher.Add(0x41727276);

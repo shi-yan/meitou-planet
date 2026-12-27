@@ -52,7 +52,7 @@ public sealed partial class AiSystem
     {
         ulong roll = TargetRoll(world, self, AiBehaviour.Shop);
         var (places, _, random) = ShopTown(world, self.Slot, town);
-        if (ShopFor(places, mind, roll, random) is not { } shop) return null;
+        if (ShopFor(world, self, places, mind, roll, random) is not { } shop) return null;
 
         int counters = CountersIn(world, places, shop).Count;
         if (counters > 0 && CountersIn(world, places, shop, Rng.Int(Rng.Mix(roll), counters)).Picked is { } counter

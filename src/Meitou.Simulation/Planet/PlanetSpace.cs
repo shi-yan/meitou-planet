@@ -269,13 +269,59 @@ public sealed class PlanetSpace
         var result = Step(world, ref actor, cold, target, speed, world.StepSeconds(i));
         if (result == WalkEnd.None) return;
 
+        EndWalk(world, i, cold, ref actor, result);
+    }
+
+    /// <summary>
+    /// Report the result to the order that owns this movement. A gate bash has its own stopping rule.
+    /// </summary>
+    static void EndWalk(World world, int i, CharacterCold cold, ref CharacterHot actor, WalkEnd result)
+    {
         cold.SurfaceRoute = null;
         if (cold.Bashing is not null) MovementSystem.StopApproach(ref actor, cold);
         else if (result == WalkEnd.Finished) MovementSystem.FinishWalk(world, i);
-        else MovementSystem.FailWalk(world, i);
+        else
+        {
+            bool townWalk = TownWalk(actor, cold);
+
+            MovementSystem.FailWalk(world, i);
+            if (townWalk) ReselectTownGoal(world, cold);
+        }
 
         cold.SurfaceGoal = null;
         cold.WalkEnd = result;
+    }
+
+    /// <summary>
+    /// Only the AI's own walk may change the town goal. A player order or a mod's walk keeps its own failure handling.
+    /// </summary>
+    static bool TownWalk(in CharacterHot actor, CharacterCold cold) =>
+        actor.Task == (byte)CharacterTask.GoTo && !cold.IsPlayer && !cold.OrderMove && cold.Running is { Source: Ai.TaskSource.Goal }
+        && cold.Ai is { } mind && Ai.AiMind.TownWalk(mind.Behaviour);
+
+    /// <summary>
+    /// A patrol has many valid destinations. Redraw after the normal blocked-walk delay. A shopper also skips the failed
+    /// building for the same interval as an unreachable production site, so another shop can serve the errand.
+    /// </summary>
+    static void ReselectTownGoal(World world, CharacterCold cold)
+    {
+        var mind = cold.Ai!;
+        mind.TownWalkRetry = cold.GivenUpRetryTick;
+        if (!mind.Walking) return;
+
+        if (mind.Behaviour == Ai.AiBehaviour.Shop && mind.ShopAt is { } shop)
+        {
+            long delay = (long)MathF.Ceiling(Construction.ConstructionSystem.UnreachableSeconds / world.TickSeconds);
+            cold.NoteUnreachable(shop.Key, world.Tick + delay);
+            mind.ShopAt = null;
+            mind.ShopCounter = null;
+        }
+        else if (mind.Behaviour != Ai.AiBehaviour.PatrolTown) return;
+
+        mind.Target = null;
+        mind.Walking = false;
+        mind.FailedWalks = 0;
+        mind.CommitUntil = 0;
     }
 
     /// <summary>
@@ -373,7 +419,13 @@ public sealed class PlanetSpace
                 ? cold.SurfaceRoute : null;
             if (passage == PlanetNavigation.Passage.Blocked || continuation is not null)
             {
-                if (searched) return BlockedAgain(world, actor, cold, start);
+                if (searched)
+                {
+                    if (actor.Surface == start && passage == PlanetNavigation.Passage.Blocked
+                        && TurnAtCorner(ref actor, cold, motion, goal, travel, radius)) break;
+
+                    return BlockedAgain(world, actor, cold, start);
+                }
 
                 PlanetRoutes.Follower? follower = actor.Surface == start && actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer
                     ? new(cold.Id.Slot, speed, seconds)
@@ -388,10 +440,7 @@ public sealed class PlanetSpace
                 continue;
             }
 
-            actor.Surface = point with { Height = height };
-            actor.Yaw = (float)step.Yaw;
-            cold.SurfaceSearchTick = 0;
-            cold.SurfacePursuit = null;
+            TakeStep(ref actor, cold, point with { Height = height }, step.Yaw);
             actor.Goal = new((float)target.X, (float)target.Z);
             budget -= travel;
             if (travel < remaining) continue;
@@ -405,8 +454,44 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
+    /// A successful step invalidates any pending search from the old position.
+    /// </summary>
+    static void TakeStep(ref CharacterHot actor, CharacterCold cold, SurfacePosition point, double yaw)
+    {
+        actor.Surface = point;
+        actor.Yaw = (float)yaw;
+        cold.SurfaceSearchTick = 0;
+        cold.SurfacePursuit = null;
+    }
+
+    /// <summary>
+    /// A lattice edge can clear a corner while the first walking stride clips it. Try a diagonal step to either side
+    /// within the same movement budget. Both legs must be clear and the next waypoint must get closer.
+    /// </summary>
+    bool TurnAtCorner(ref CharacterHot actor, CharacterCold cold, SurfaceMotion motion, SurfacePosition goal, double travel, double radius)
+    {
+        if (cold.SurfaceRoute is not { Count: > 0 } || !TownWalk(actor, cold)) return false;
+
+        double remaining = PlanetSurface.Distance(actor.Surface, goal);
+        for (int sign = -1; sign <= 1; sign += 2)
+        {
+            var turn = new SurfaceMotion(actor.Surface, motion.Yaw + sign * Math.PI / 4).Advance(travel);
+            if (PlanetSurface.Distance(turn.Position, goal) >= remaining) continue;
+            if (Navigation.Sweep(actor.Surface, turn.Position, radius, out double height) != PlanetNavigation.Passage.Clear) continue;
+
+            var point = turn.Position with { Height = height };
+            if (Navigation.Sweep(point, goal, radius) != PlanetNavigation.Passage.Clear) continue;
+
+            TakeStep(ref actor, cold, point, turn.Yaw);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// A corridor sampled at terrain spacing can fail at the walker's shorter first stride. A failed approach lets
-    /// the job chooser try another destination. A distant follower still tests direct movement while waiting to retry.
+    /// the job chooser try another destination. A follower still tests direct movement while waiting to retry.
     /// </summary>
     static WalkEnd BlockedAgain(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition start)
     {

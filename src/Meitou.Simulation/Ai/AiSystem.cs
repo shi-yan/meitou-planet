@@ -1859,8 +1859,11 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// <paramref name="randomAllowed"/> (<see cref="RandomShopping"/>): in a town of the player's faction only a shop selling what the list wants is
     /// found (the list finder runs before that test, <c>FUN_1409997f0</c>, <b>Verified</b>). The goal's factor is <see cref="ShopFactor"/>.
     /// </summary>
-    static TownBuilding? ShopFor(TownPlaces places, AiMind mind, ulong roll, bool randomAllowed)
+    static TownBuilding? ShopFor(World world, CharacterId self, TownPlaces places, AiMind mind, ulong roll, bool randomAllowed)
     {
+        var shopper = world.Planet is null ? null : world.Characters.Cold(self.Slot);
+        bool Available(TownBuilding shop) => shopper?.IsUnreachable(shop.Key, world.Tick) != true;
+
         var shops = places.Shops;
         var selling = s_sellingScratch ??= [];
         for (int k = 0; shops.Count > 0 && k < mind.Shopping.Count; k++)
@@ -1869,11 +1872,22 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
             if (function < 0) continue;
             selling.Clear();
             foreach (var shop in shops)
-                if (places.Stock.TryGetValue(shop, out ulong mask) && ShoppingList.Stocks(mask, function)) selling.Add(shop);
+            {
+                if (places.Stock.TryGetValue(shop, out ulong mask) && ShoppingList.Stocks(mask, function) && Available(shop))
+                    selling.Add(shop);
+            }
+
             if (selling.Count > 0) return selling[Rng.Int(roll, selling.Count)];
         }
 
-        return randomAllowed && places.Public.Count > 0 ? places.Public[Rng.Int(roll, places.Public.Count)] : null;
+        if (!randomAllowed || places.Public.Count == 0) return null;
+        if (shopper?.Ignored is null) return places.Public[Rng.Int(roll, places.Public.Count)];
+
+        selling.Clear();
+        foreach (var shop in places.Public)
+            if (Available(shop)) selling.Add(shop);
+
+        return selling.Count == 0 ? null : selling[Rng.Int(roll, selling.Count)];
     }
 
     /// <summary>
@@ -1885,7 +1899,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         var (places, key, random) = ShopTown(world, self.Slot, town);
         if (!mind.Shopping.Pending(ShoppingList.DayOf(world.GameHours), world.Hour, key)) return 0;
 
-        return ShopFor(places, mind, TargetRoll(world, self, AiBehaviour.Shop), random) is { } picked ? ShopFactor(world, places, picked) : 0;
+        var shop = ShopFor(world, self, places, mind, TargetRoll(world, self, AiBehaviour.Shop), random);
+        return shop is null ? 0 : ShopFactor(world, places, shop);
     }
 
     /// <summary>
@@ -3034,6 +3049,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         // Only 215's formation and the travel steps cap the pace; a travel step's detour goes with the step.
         if (behaviour != AiBehaviour.Travel) table.Cold(slot)!.PaceCap = null;
         if (behaviour != AiBehaviour.Travel) TownTravel.Leave(mind);
+
+        // Alternating between town errands must not bypass the failed walk's delay.
+        if (world.Tick < mind.TownWalkRetry && AiMind.TownWalk(behaviour) && table.Cold(slot)!.InSomething != Locks.HeldState.Bed)
+            return;
 
         switch (behaviour)
         {
