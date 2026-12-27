@@ -30,8 +30,6 @@ for custom terrain, saves and local mod builds.
   <img src="assets/branding/header.png" alt="MeitouClient" width="100%">
 </p>
 
-[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/martinvlcek)
-
 C#/.NET 11 reimplementation of [Kenshi](https://lofigames.com/), aiming to run original content,
 mods and saves unchanged. **No game assets are shipped; an installed legal copy is required.**
 Architecture/research: [docs index](docs/README.md). Website: [meitou.martinvlcek.sk](https://meitou.martinvlcek.sk/).
