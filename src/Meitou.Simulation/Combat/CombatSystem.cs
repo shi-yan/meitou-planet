@@ -938,6 +938,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         // (PursuitSystem), and left in it the fighter stood there until it ran out.
         if (world.Planet is not null)
         {
+            if (!kept || table.Next[a].Task != (byte)CharacterTask.Attack) MovementSystem.StopApproach(ref table.Next[a], cold);
             cold.SurfaceGoal = null;
             cold.SurfaceRoute = null;
             cold.SurfacePursuit = null;
@@ -1256,20 +1257,19 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         var to = new Vector2(target.X, target.Z);
         var delta = to - from;
         float distance = delta.Length();
-        if (distance < 1e-3f)
-        {
-            world.Planet?.CheckMelee(table, i, t);
-            return;
-        }
+        if (distance < 1e-3f && world.Planet is null) return;
 
         // Facing the target would undo a turn toward a waypoint. A walker more than 90 degrees off the waypoint cannot step
         // (MovementSystem.Turn). Leading a runner also leaves the heading to movement, which faces the resolved step.
         if (world.Planet is null && !Settings.SelfApproach && ((n.Flags & (ushort)MoveFlags.HasPath) != 0 || cold.Steer is { Active: true, LeadSeconds: > 0 }))
             return;
 
-        var dir = delta / distance;
-        n.Yaw = StrictMathF.Atan2(dir.X, dir.Y);
-        if (world.Planet is null && !Settings.SelfApproach) return;
+        var dir = distance < 1e-3f ? Vector2.Zero : delta / distance;
+        if (world.Planet is null)
+        {
+            n.Yaw = StrictMathF.Atan2(dir.X, dir.Y);
+            if (!Settings.SelfApproach) return;
+        }
 
         // A crossbowman stands while it aims or reloads and walks up only while closing in.
         bool shooting = s.Ranged && s.RangedState != (byte)RangedStates.Closing;
@@ -1277,10 +1277,20 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         float gap = distance - CombatTuning.Footprint(cold) - CombatTuning.Footprint(table.Cold(t));
         float stand = CombatTuning.StandGap(s.Reach, cold.Fighter?.WeaponLength ?? 0, cold.CombatRunning);
         bool clear = world.Planet is null || distance <= RetaliationSystem.SelfDefenceReach && world.Planet.CheckMelee(table, i, t);
-        if (busy || gap <= stand && clear)
+        bool inReach = gap <= stand && clear;
+        if (world.Planet is not null)
+        {
+            // A clear melee ray can still be too narrow for the fighter's body in a doorway.
+            if (!busy && !inReach && world.SystemOf<MovementSystem>() is { } movement && movement.PursueOnFloor(world, i, t, cold)) return;
+
+            if (!busy && ((MoveFlags)n.Flags & MoveFlags.AnyPath) != 0) MovementSystem.StopApproach(ref n, cold);
+            if (dir != Vector2.Zero) n.Yaw = StrictMathF.Atan2(dir.X, dir.Y);
+        }
+
+        if (distance < 1e-3f || busy || inReach)
         {
             n.Velocity = default;
-            if (!busy && !s.Ranged && world.Planet is { } surface)
+            if (!busy && distance >= 1e-3f && !s.Ranged && world.Planet is { } surface)
                 MakeSwingRoom(world, surface, i, ref n, cold, dir);
 
             return;

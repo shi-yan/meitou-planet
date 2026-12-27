@@ -540,6 +540,8 @@ public sealed partial class LockSystem : IStateHashed, Player.IDutyRelease, IDut
 
         if (f.Kind == FixtureKind.Cage && world.Fixtures.FloorMarker(f.Id, position, world.Walkability) is { } floor)
             TaskStart.StepTo(world.Characters, worker, floor, SpeedMode.Walk);
+        else if (world.Planet is not null && f.Kind == FixtureKind.Door)
+            TaskStart.StepTo(world.Characters, worker, WorkPoint(world, f, at), SpeedMode.Walk);
         else TaskStart.StepTo(world.Characters, worker, at, SpeedMode.Walk);
 
         return false;
@@ -553,6 +555,7 @@ public sealed partial class LockSystem : IStateHashed, Player.IDutyRelease, IDut
     {
         if (r.Kind == RoundKind.Release && !StillCaged(world, r)) return true;
         if (r.Index >= r.Targets.Length || world.Fixtures.Find(r.Targets[r.Index]) is not { } f) return true;
+        if (!world.Buildings.OnWorkerFace(world, w, f.Building)) return true;
         if (world.Fixtures.OwnedByHuman(world, f.Building, except: r.Faction)) return true;
 
         return r.Phase == RoundPhase.Walk ? Arrive(world, r, w, f) : Work(world, r, w, f);

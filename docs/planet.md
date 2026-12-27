@@ -9,10 +9,18 @@ See the [Zeppelin demo and full gameplay roadmap](planet-gameplay.md) for priori
 29.4912 km map width spans a quarter great circle. Sea-level circumference is 117.9648 km,
 giving 4429.5 km² over six equal faces (738.25 km² each), including ocean.
 
-**Observed** in [planet.sh](../planet.sh). Run `./planet.sh` from the repository root after building Release.
+**Observed** in [planet.sh](../planet.sh). Follow the [developer quick start](../README.md#meitou-planet-experimental-developer-build).
+Each launch builds the Release client incrementally. The profile is `MEITOU_PLANET_PROFILE`, defaulting to
+`Meitou-Planet` under the XDG data directory. The script checks SHA-256 before extracting each downloaded pack
+and reuses it under `assets/<release tag>/` in the profile. Allow 3 GiB for terrain extraction plus build and game caches.
+
 Map priority is `MEITOU_PLANET_MARS` (folder or TIFF), then the profile’s [terrain folder](../tools/MarsTerrain/README.md#planet-folder),
-then a single root `Mars-*.tif`. The profile is `MEITOU_PLANET_PROFILE`, defaulting to `Meitou-Planet` under the XDG data directory.
-Node.js regenerates biome and moisture grids at launch.
+then a single root `Mars-*.tif`, then the published terrain. Only custom maps need Node.js to regenerate the climate grids.
+`--zeppelin` uses the prebuilt mod pack in an isolated install. Supply `KENSHI_PATH` or a root `meitou.local.json`
+with `kenshiPath` (the latter needs Python 3). Set `MEITOU_PLANET_BUILD_MODS=1` to rebuild mods from local art and code.
+
+Fresh Wanderer and `--outpost` starts run `maxstats` before other launch commands, setting the
+starting character’s base stats to 100. `--load` keeps saved stats.
 
 **Observed** with the installed game on Vulkan. This local playtest starts Wanderer with an initially empty mod list.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
@@ -50,7 +58,8 @@ surface distance and height. Only the home chart includes level containers and N
 
 **Observed** in [WorldMap](../src/Meitou.Game/Ui/WorldMap.cs) and [GlobeAtlas](../src/Meitou.Game/Ui/GlobeAtlas.cs).
 In planetary mode M opens a globe. Drag to rotate, scroll to zoom about the pointer and right-click to order movement.
-The globe opens with +Z north and depicts sea ice on the northern ocean. The home chart uses the installed GUI_Map.dds.
+[Centering](../src/Meitou.Game/Ui/GlobeMap.cs) puts Kenshi’s north (−Z) up. At the centre of +Y,
++X points right as on the installed GUI_Map.dds. Pixels, markers and clicks share this orientation.
 The exported heights define the other coastlines and shade the
 [Tharsis and Elysium paintings](../assets/globe). X/Z-only pins and pings belong to +Y.
 **Verified** on Vulkan by rotating from home and zooming with the buttons in both UIs, placing a move flag
@@ -98,6 +107,19 @@ For the return use `tp -147446 0` and `order move -147482 0`. The two coast cros
 On +X, use `tp -17656 -28500` and `camera set --pos -18324 -28682 --zoom 78 --pitch 17 --yaw 36`
 for the western rim. To inspect the dry branch, use `tp -22464 -33750` then
 `camera set --pos -22464 -35100 --zoom 1600 --pitch 28 --yaw 95`.
+
+## Planet asset releases
+
+**Observed** in [planet-release.py](../tools/planet-release.py). Run `tools/planet-release.py planet-assets-v2` with a new
+numeric version to build under `artifacts/<tag>/`. Use Python 3.11+, the Release client, Bash, .NET 11 SDK, Node.js,
+FFmpeg, unzip, the four-face terrain folder and the local art inputs for [Zeppelin](../mods/Zeppelin/build.sh)
+and [wildlife](../Worm/build.sh). A source checkout alone lacks the art. The script regenerates climate in temporary
+storage and checks each ZIP entry against its input. Both packs extract under one root containing `terrain/`,
+`planet-climate/` and `mods/`. The client and Kenshi data are separate.
+
+With GitHub CLI authenticated, add `--publish` to build and publish to `shi-yan/meitou-planet` at remote main.
+Use `--reuse --publish` for an existing local build or to resume a matching draft. GitHub SHA-256 digests for both
+ZIPs, `manifest.json` and `SHA256SUMS` must match before publication. Existing tags are never replaced.
 
 ## Biomes, weather and resources
 
@@ -168,6 +190,24 @@ measure both arrival and hostile search range from the queued destination chart.
 
 **Observed** with a standing patient at +Y (147380, 65430). A medic ordered from +X crossed the
 edge and bandaged the injured leg. Bleeding stopped and the patient no longer needed aid.
+
+**Observed** in [PlanetDoors](../src/Meitou.Simulation/Planet/PlanetDoors.cs). Eligible players and
+NPCs open unlocked doors along their paths. A moving leaf holds walkers on their side until
+[it opens far enough](game/locks.md#doors). **Verified** by control socket at the two-storey
+Border Zone bar in zone 21.31. Right-click opened the door. Two guards reopened it to chase
+the player outside, then followed the player back up the stairs to floor 1.
+
+**Observed** in [WardenGoals](../src/Meitou.Simulation/Locks/WardenGoals.cs). Home-chart shopkeepers
+use their [scheduled duties](game/locks.md#wardens-goals) to lock up and reopen doors.
+**Verified** via the control socket at Slave Markets. All three used clothing shops were locked at
+05:33 and open by 06:06.
+
+**Observed**. [Shackle work](../src/Meitou.Simulation/Locks/LockSystem.Shackles.cs) requires a worker on the wearer’s chart.
+[Residents](../src/Meitou.Simulation/Ai/AiSystem.cs) follow indoor routes to seats and training equipment.
+A completed walk below a dummy does not satisfy its use range.
+**Verified** through the control socket. At Rebirth one player slave picked another’s shackles
+and removed them to the inventory grid. In the Hub watchtower a guard ran the knockout
+training clip at height 1906, above the chairs at 1778.
 
 **Observed** in populated Blister Hill on +Y. Closing and locking a door blocked navigation and
 opening it after unlocking restored passage. Civilians noticed a sneaking player. A witnessed
@@ -469,9 +509,14 @@ Planetary walkers share the ordered blocked edges of nearby polygon cells by zon
 version. Each checks its own floor, direction and radius. The cache holds no meshes or saved state.
 
 **Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs). Inland +Y player
-conversations and solo move orders within one zone width can follow the native floor path.
-Incomplete corridors fall back to surface routing. [OrderSave](../src/Meitou.Simulation/Saving/OrderSave.cs)
-restores a list of chart-qualified moves in queue order when no active surface goal was saved.
+conversations, door orders and indoor pursuit use native floor paths when available. Melee
+requires the swept floor to reach the opponent’s height. Solo moves between inland +Y points
+can follow provisional roads beyond loaded tiles. Cross-chart moves use surface routing.
+**Verified** by control socket on +Y. A single globe order from (-50221, -793) to (-18746, 2105)
+finished within 11 units of the destination.
+
+**Observed** in [OrderSave](../src/Meitou.Simulation/Saving/OrderSave.cs). Chart-qualified moves
+resume in queue order when no active surface goal was saved.
 
 **Observed** in [KenshiNavigation](../src/Meitou.Simulation/Planet/KenshiNavigation.cs).
 A player move order off the loaded home mesh uses the native goal polygon search and aims one

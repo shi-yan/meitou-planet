@@ -129,7 +129,7 @@ public sealed partial class LockSystem
         foreach (var id in world.Ordered(order, order.Characters))
         {
             if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false } c
-                    || !c.CarriedBy.IsNone)
+                    || !c.CarriedBy.IsNone || !table.SameFace(s, w))
                 continue;
 
             bool other = id != order.Wearer;
@@ -277,7 +277,7 @@ public sealed partial class LockSystem
             if (!next[s].Alive || table.Cold(s) is not { Shackles: { } job } c) continue;
             bool putOn = job.Work == ShackleWork.PutOn;
             Items.ItemInstance? item = null;
-            if (c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || !table.TryResolveNext(job.Wearer, out int w)
+            if (c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone || !table.TryResolveNext(job.Wearer, out int w) || !table.SameFace(s, w)
                 || (putOn ? !CanBeShackled(table.Cold(w), next[w].Alive) || (item = CarriedShackles(c)) is null
                         : (item = WornShackles(table.Cold(w))) is null))
             {
@@ -294,7 +294,7 @@ public sealed partial class LockSystem
             if (w != s && !c.IsImprisoned)
             {
                 float d = Vector2.Distance(Flat(next[s].Position), Flat(next[w].Position));
-                if (d > ShackleReach)
+                if (d > ShackleReach || MathF.Abs(next[s].Position.Y - next[w].Position.Y) >= WearerHeight)
                 {
                     // Walking: a new order (another goal far from the wearer) ends it; a wearer that moved is followed.
                     if (next[s].Task != (byte)CharacterTask.GoTo)
@@ -303,7 +303,8 @@ public sealed partial class LockSystem
                         continue;
                     }
 
-                    if (Vector2.Distance(next[s].Goal, Flat(next[w].Position)) > ShackleReach)
+                    if (Vector2.Distance(next[s].Goal, Flat(next[w].Position)) > ShackleReach
+                        || MathF.Abs(c.GoalHeight - next[w].Position.Y) >= WearerHeight)
                         TaskStart.StepTo(table, s, next[w].Position, MoveStart.Start(c));
 
                     continue;

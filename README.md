@@ -1,3 +1,24 @@
+# Meitou Planet (experimental developer build)
+
+**Start Planet mode with the shell script below.** The Meitou Launcher in the original README installs the standard client.
+
+On Linux, install the .NET 11 SDK, Git, Bash, curl, sha256sum and unzip. Replace the example path with your Kenshi installation.
+
+```bash
+git clone https://github.com/shi-yan/meitou-planet.git
+cd meitou-planet
+export KENSHI_PATH="/path/to/Kenshi"
+./planet.sh --zeppelin --wildlife
+```
+
+The first run downloads and verifies about 874 MiB of [Planet assets](https://github.com/shi-yan/meitou-planet/releases/tag/planet-assets-v1),
+builds the Release client and starts the game. Later launches reuse the downloaded assets.
+
+Run `./planet.sh` for a Wanderer without the optional mods. See [Planet setup](docs/planet.md#local-planetary-client)
+for custom terrain, saves and local mod builds.
+
+---
+
 <p align="center">
   <img src="assets/branding/header.png" alt="MeitouClient" width="100%">
 </p>

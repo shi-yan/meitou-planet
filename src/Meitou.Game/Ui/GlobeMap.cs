@@ -34,13 +34,13 @@ internal sealed class GlobeMap(Task<GlobeAtlas> atlas)
     float Radius(UiRect r) => .455f * Math.Min(r.Width, r.Height) * Zoom;
 
     /// <summary>
-    /// Point geographic north (+Z) up, falling back to the chart axes at the poles.
+    /// Keep Kenshi map north (−Z) up, falling back to the chart axes at the poles.
     /// </summary>
     internal void Focus(PlanetFace face, Vector3 position)
     {
         var axes = PlanetSurface.Frame(Address(face, position));
         _front = axes.Up.ToVector3();
-        var east = Vector3.Cross(Vector3.UnitZ, _front);
+        var east = Vector3.Cross(_front, Vector3.UnitZ);
         _right = east.LengthSquared() < 1e-8f ? axes.X.ToVector3() : Vector3.Normalize(east);
         _down = Vector3.Cross(_right, _front);
     }

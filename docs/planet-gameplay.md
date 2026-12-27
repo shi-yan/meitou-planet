@@ -117,9 +117,8 @@ at normal speed so terrain swaps, camera jumps and crew movement are visible for
 
 ## Fly the route
 
-**Observed** in a Vulkan Wanderer session. [`./planet.sh --zeppelin`](../planet.sh) builds the
-scout in an isolated installation and starts it at the Hub. Requires Node.js, the .NET SDK and
-the [Mars crop](planet.md#local-planetary-client). Rebuild the Release client after engine edits.
+**Observed** in a Vulkan Wanderer session. [`./planet.sh --zeppelin`](../planet.sh) starts the
+scout at the Hub in an isolated installation. See [Planet setup](planet.md#local-planetary-client).
 The mod supports [saving a flight](../mods/Zeppelin/README.md#saving-a-flight) in local play.
 
 For Gallowmaws and Stegodigrades near the landing pad, use [`./planet.sh --zeppelin --wildlife`](../Worm/README.md#mars-landing-demo).

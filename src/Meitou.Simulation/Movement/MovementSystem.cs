@@ -2747,7 +2747,38 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     }
 
     /// <summary>
-    /// Keep stairs and floor changes along a home interaction's native corridor. A blocked talk target can still be approached on the surface.
+    /// Follow indoor opponents through the home mesh, including stairs when the two actors overlap in X/Z.
+    /// </summary>
+    internal bool PursueOnFloor(World world, int slot, int target, CharacterCold cold)
+    {
+        var table = world.Characters;
+        ref var actor = ref table.Next[slot];
+        ref readonly var opponent = ref table.Previous[target];
+        if (!Planet.KenshiNavigation.Covers(actor.Surface) || !Planet.KenshiNavigation.Covers(opponent.Surface)) return false;
+
+        actor.TaskTime -= world.StepSeconds(slot);
+        bool following = ((MoveFlags)actor.Flags & MoveFlags.HasPath) != 0;
+        if (actor.TaskTime <= 0)
+        {
+            actor.TaskTime = PursuitSystem.RepathSeconds;
+            var at = opponent.Position;
+            if (!following && world.Walkability.InteriorNear(at, OrderBuildingReach) is null
+                && world.Walkability.InteriorNear(actor.Position, OrderBuildingReach) is null) return false;
+
+            var goal = new Vector3(actor.Goal.X, cold.GoalHeight, actor.Goal.Y);
+            if (!following || Vector3.DistanceSquared(goal, at) > PursuitSystem.RepathDistance * PursuitSystem.RepathDistance)
+                AimAt(table, slot, at, actor.Mode);
+        }
+        else if (!following) return false;
+
+        if (WalkOnFloor(world, slot, cold, true)) return true;
+
+        StopApproach(ref actor, cold);
+        return false;
+    }
+
+    /// <summary>
+    /// Follow the home mesh through stairs and doors. Only a solo move can take a provisional road beyond the loaded tiles.
     /// </summary>
     internal bool WalkOnFloor(World world, int slot, CharacterCold cold, bool allowSurface)
     {
@@ -2758,11 +2789,13 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
         {
             var goal = new Vector3(actor.Goal.X, GoalHeight(mesh, actor.Goal, cold.GoalHeight, true), actor.Goal.Y);
-            if (mesh.AwaitsMesh(goal.X, goal.Z) || mesh.AwaitsMesh(actor.Position.X, actor.Position.Z)) return !allowSurface;
+            bool travel = cold.OrderMove && actor.Task == (byte)CharacterTask.GoTo;
+            if (mesh.AwaitsMesh(actor.Position.X, actor.Position.Z)) return travel || !allowSurface;
+            if (!travel && mesh.AwaitsMesh(goal.X, goal.Z)) return !allowSurface;
 
             var path = mesh.FindPath(actor.Position, goal);
 
-            if (!path.Found || path.IsProvisional)
+            if (!path.Found || !travel && path.IsProvisional)
             {
                 if (allowSurface) return false;
 

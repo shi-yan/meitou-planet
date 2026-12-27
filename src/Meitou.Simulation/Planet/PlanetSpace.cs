@@ -57,7 +57,9 @@ public sealed class PlanetSpace
     internal bool CheckMelee(CharacterTable table, int attacker, int target)
     {
         var actors = table.Previous;
-        if (Navigation.Sweep(actors[attacker].Surface, actors[target].Surface, 0) != PlanetNavigation.Passage.Clear) return false;
+        if (Navigation.Sweep(actors[attacker].Surface, actors[target].Surface, 0, out double floor) != PlanetNavigation.Passage.Clear) return false;
+        if (Navigation.Mesh(actors[target].Surface) is not null && Math.Abs(floor - actors[target].Surface.Height) >= MovementSystem.FinalRise)
+            return false;
 
         _clear.Add((attacker, target));
         return true;
@@ -642,7 +644,7 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// Keep stairs and floor changes for home interactions and nearby solo orders. An existing surface detour stays on its own path.
+    /// Keep stairs and floor changes for home interactions and solo orders. An existing surface detour stays on its own path.
     /// </summary>
     static bool WalkOnHomeFloor(World world, int slot, CharacterCold cold, in CharacterHot actor)
     {
@@ -650,19 +652,30 @@ public sealed class PlanetSpace
             || cold.GoalHeightAt != actor.Goal || !float.IsFinite(cold.GoalHeight) || !KenshiNavigation.Covers(actor.Surface))
             return false;
 
-        bool interaction = actor.Task == (byte)CharacterTask.Talk || cold.OrderMove;
+        bool interaction = actor.Task == (byte)CharacterTask.Talk || cold.OrderMove || cold.DoorWalk is not null;
         if (interaction)
         {
             if (!LocalOrder(world, cold, actor)) return false;
         }
-        else if (CageDestination(world, cold) is not { Kind: Locks.FixtureKind.Cage } cage
-            || !world.Buildings.OnWorkerFace(world, slot, cage.Building)) return false;
+        else if (!FloorDuty(world, slot, cold)) return false;
 
         return world.SystemOf<MovementSystem>() is { } movement && movement.WalkOnFloor(world, slot, cold, interaction);
     }
 
     /// <summary>
-    /// A destination on a different chart may have identical X/Z. Keep long trips and server move batches on the surface planner.
+    /// Indoor duties need a route to their own storey. A surface detour may end directly below the use node.
+    /// </summary>
+    static bool FloorDuty(World world, int slot, CharacterCold cold)
+    {
+        if (cold.Shackles is not null || cold.Running?.Row is TaskType.UnlockDoor or TaskType.LockDoor) return true;
+        if (cold.ArriveWithin > 0 && cold.Ai?.Behaviour is Ai.AiBehaviour.Sit or Ai.AiBehaviour.Relax) return true;
+
+        return CageDestination(world, cold) is { Kind: Locks.FixtureKind.Cage } cage
+            && world.Buildings.OnWorkerFace(world, slot, cage.Building);
+    }
+
+    /// <summary>
+    /// A destination on a different chart may have identical X/Z. Keep server move batches on the surface planner.
     /// </summary>
     static bool LocalOrder(World world, CharacterCold cold, in CharacterHot actor)
     {
@@ -672,10 +685,11 @@ public sealed class PlanetSpace
         if (actor.Task == (byte)CharacterTask.Talk)
             return world.Characters.TryResolveNext(order.Target, out int target) && KenshiNavigation.Covers(world.Characters.Next[target].Surface);
 
+        if (cold.DoorWalk is not null) return true;
         if (world.IsMultiplayer || !order.IsMove || order.Face is not { } face) return false;
 
         var goal = new SurfacePosition(face, actor.Goal.X, actor.Goal.Y);
-        return KenshiNavigation.Covers(goal) && PlanetSurface.Distance(actor.Surface, goal) <= WorldLayout.ZoneSize;
+        return KenshiNavigation.Covers(goal);
     }
 
     /// <summary>

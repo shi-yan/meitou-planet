@@ -129,12 +129,12 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
         bool locking = AiSystem.WeighsGoal(world, s, TaskType.LockAllMyDoors) || AiSystem.WeighsGoal(world, s, TaskType.LockAllMyDoorsFromOutside)
             || AiSystem.WeighsGoal(world, s, TaskType.GoHomeAndGoToBedSecure);
         var prisoner = AiSystem.WeighsGoal(world, s, TaskType.PoliceFreePrisonersWhenDone) ? PrisonerToFree(world, s, cold) : default;
-        if (world.Planet is not null) return new WardenLook(prisoner, default, default, default, null);
+        if (!world.Characters.OnHome(s)) return new WardenLook(prisoner, default, default, default, null);
 
         var toLock = locking ? DoorToLock(world, s, cold, board) : default;
         string? unlock = null;
         var toOpen = AiSystem.WeighsGoal(world, s, TaskType.OpenUpShopDoors) ? DoorToOpen(world, s, cold, board, out unlock) : default;
-        var cage = AiSystem.WeighsGoal(world, s, TaskType.LockAllTheCages) ? CageToLock(world, s) : default;
+        var cage = world.Planet is null && AiSystem.WeighsGoal(world, s, TaskType.LockAllTheCages) ? CageToLock(world, s) : default;
 
         return new WardenLook(prisoner, toLock, toOpen, cage, unlock);
     }
@@ -208,7 +208,9 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
     /// first door in index order whose lock is not effectively locked, or that stands open or broken; the door.
     /// </summary>
     static PlanTarget DoorToLock(World world, int s, CharacterCold c, Blackboard board) =>
-        DoorsOf(world, s, c, board) is { } building && FirstDoor(world, building, NeedsLock) is { } door ? PlanTarget.OfFixture(door.Id, door.Position) : default;
+        DoorsOf(world, s, c, board) is { } building && FirstDoor(world, building, NeedsLock) is { } door
+            ? PlanTarget.OfFixture(door.Id, door.Position)
+            : default;
 
     /// <summary>
     /// 86's finder <c>FUN_1408cb360</c> (<b>Verified</b>): as for 155, the first door in index order neither broken, open nor opening; with none
@@ -244,8 +246,11 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
     /// The building the door finders look in: the one the character stands in when its owner is the character's faction (building vfunc <c>0x58</c>
     /// against the character's, <c>FUN_140506cd0</c>), else its squad's home (<c>FUN_1407956a0</c>); null without either.
     /// </summary>
-    static string? DoorsOf(World world, int s, CharacterCold c, Blackboard board) =>
-        world.Sight.BuildingOf(s) is { } here && world.Fixtures.DoorOwner(here) == c.Faction ? here : board.OwnHome?.Key;
+    static string? DoorsOf(World world, int s, CharacterCold c, Blackboard board)
+    {
+        var building = world.Sight.BuildingOf(s) is { } here && world.Fixtures.DoorOwner(here) == c.Faction ? here : board.OwnHome?.Key;
+        return building is not null && world.Buildings.OnWorkerFace(world, s, building) ? building : null;
+    }
 
     /// <summary>
     /// The building's door of lowest index that <paramref name="wanted"/> takes (null: none).

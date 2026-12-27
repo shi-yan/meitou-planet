@@ -3821,7 +3821,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         bool level = MathF.Abs(n.Position.Y - marker.Y) < Construction.SiteReach.HeightLimit(false, piece.Piece is not null);
 
         bool there = level && AtWork(in n, marker, reach)
-            || GoToSpot(world, slot, mind, Flat(marker), GiveUp.Seat, SpeedMode.Walk, reach, marker.Y, reach);
+            || GoToSpot(world, slot, mind, Flat(marker), GiveUp.Seat, SpeedMode.Walk, reach, marker.Y, arrive: reach, reach: reach);
         if (!there) return false;
 
         mind.Walking = false;

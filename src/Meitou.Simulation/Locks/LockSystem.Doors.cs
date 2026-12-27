@@ -426,6 +426,7 @@ public sealed partial class LockSystem
     {
         var table = world.Characters;
         if (!table.Next[s].Alive || world.Fixtures.Find(wanted) is not { DoorBroken: false } door
+            || !world.Buildings.OnWorkerFace(world, s, door.Building)
             || world.Offline.Frozen(door.Owner) && !world.Players.InnRentals.MayPassDoor(world, door, c.Faction)
             || c.Medical is { Incapacitated: true }
             || !c.CarriedBy.IsNone)
@@ -812,7 +813,7 @@ public sealed partial class LockSystem
     /// <see cref="NoteDoorOpened"/> by hand. Two callers note apart from opening: the walkers' scan (<see cref="OpenForWalkers"/>) notes its first
     /// opener after the scan, and the door walk (<see cref="DoorWalkStep"/>) notes at its start, when the door may be open already or locked.
     /// </summary>
-    void OpenBy(World world, Fixture door, int openerFaction)
+    internal void OpenBy(World world, Fixture door, int openerFaction)
     {
         FixtureRegistry.OpenDoor(door);
         NoteDoorOpened(world, door, openerFaction);
@@ -843,7 +844,7 @@ public sealed partial class LockSystem
     /// seconds) instead of passing through the closed leaf. Engine stand-in for the original's door faces, which no path crosses before 0.6. Serial
     /// phases only.
     /// </summary>
-    void HoldAtLeaves(World world)
+    internal static void HoldAtLeaves(World world)
     {
         var fixtures = world.Fixtures;
         var grid = world.Grid;
@@ -860,7 +861,7 @@ public sealed partial class LockSystem
         {
             int from = job * block;
             int to = Math.Min(from + block, limit);
-            HoldAtLeavesBlock(table, fixtures, grid, doorsByCell, from, to);
+            HoldAtLeavesBlock(world, fixtures, grid, doorsByCell, from, to);
         });
     }
 
@@ -868,9 +869,10 @@ public sealed partial class LockSystem
     /// Applies <see cref="HoldAtLeaves"/> directly per character slot in [<paramref name="from"/>, <paramref name="to"/>), iterating each character's
     /// 64-unit door cell list in ascending registration order and matching <see cref="SpatialGrid.Range"/> membership without grid queries.
     /// </summary>
-    static void HoldAtLeavesBlock(CharacterTable table, FixtureRegistry fixtures, SpatialGrid grid,
+    static void HoldAtLeavesBlock(World world, FixtureRegistry fixtures, SpatialGrid grid,
         Dictionary<long, List<(Fixture Door, int Order)>> doorsByCell, int from, int to)
     {
+        var table = world.Characters;
         var prev = table.Previous;
         var next = table.Next;
         for (int slot = from; slot < to; slot++)
@@ -890,6 +892,7 @@ public sealed partial class LockSystem
                 var f = nearby[k].Door;
                 if (f.DoorBroken || f.OpenAmount >= PassableOpen || fixtures.DoorSpotOf(f) is not { } spot) continue;
                 if (MathF.Abs(n.Position.Y - spot.Foot) > DoorHeight) continue;
+                if (!world.Buildings.OnWorkerFace(world, slot, f.Building) || n.Surface.Face != prev[slot].Surface.Face) continue;
 
                 if (!cellKnown)
                 {

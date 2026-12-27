@@ -11,10 +11,11 @@ A debug session can place one with `spawn-at <x> <z> Gallowmaw --faction Gallowm
 
 Run `./planet.sh --zeppelin --wildlife` from the repo root with the [surveyed crop](../docs/planet-gameplay.md#fly-the-route).
 For Gallowmaws alone use `./planet.sh --zeppelin --gallowmaw`.
-The temporary install uses the SoftRim export in this folder when available (requires `unzip`), otherwise the exported
-mesh, skeleton and textures in `mods/Gallowmaw`. It omits the Great Desert spawn entry. Use a fresh session.
+The temporary install uses the published mods and omits the Great Desert spawn entry. Use a fresh session.
 
-The mixed demo also needs FFmpeg and the local `Stegodigrade/Stegodigrade.{mesh,skeleton,fbx}` exports.
+For local builds only, set `MEITOU_PLANET_BUILD_MODS=1`. The build uses the SoftRim export in this folder when available
+(requires `unzip`), otherwise the exported mesh, skeleton and textures in `mods/Gallowmaw`.
+Building the mixed demo also needs Node.js, FFmpeg and the local `Stegodigrade/Stegodigrade.{mesh,skeleton,fbx}` exports.
 The build extracts the embedded colour, normal and roughness maps from the Blender FBX and packs them for Meitou.
 It generates a separate Stegodigrade data mod with its own faction, hull and gaits. Combat and loot use the worm's tuning.
 
