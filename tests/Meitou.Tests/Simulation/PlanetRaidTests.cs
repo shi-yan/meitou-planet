@@ -24,6 +24,11 @@ namespace Meitou.Tests.Simulation;
 public class PlanetRaidTests
 {
     /// <summary>
+    /// Installed town whose faction rolls the territorial assault.
+    /// </summary>
+    const string SandNinjas = "96159-Dialogue.mod";
+
+    /// <summary>
     /// Record the outcome to distinguish a combat victory from the four-hour timeout.
     /// </summary>
     sealed class Observer : IRaidObserver
@@ -51,17 +56,17 @@ public class PlanetRaidTests
         var db = InstallData.BaseGame!;
         var origin = db.OfType(FcsRecordType.Town).First(t => t.Name == townName);
         var source = new TownPlacement("source", origin.StringId, new(sourceX, 300, 2000), null);
-        return CreateSession(map, observer, source, server, new OpenGroundWalkability(SyntheticTown.Ground), 5);
+        return CreateSession(map, observer, [source], server, new OpenGroundWalkability(SyntheticTown.Ground), 5);
     }
 
     /// <summary>
     /// Build a fresh population for each side of a save round trip.
     /// </summary>
-    static SimWorld CreateSession(TerrainHeightmap map, Observer observer, TownPlacement source, bool server, IWalkability walk, ulong seed,
-        SaveGame? save = null)
+    static SimWorld CreateSession(TerrainHeightmap map, Observer observer, IReadOnlyList<TownPlacement> towns, bool server, IWalkability walk,
+        ulong seed, SaveGame? save = null)
     {
         var db = InstallData.BaseGame!;
-        var data = PopulationData.Create(db, [source], new GeneratedAppearances(db, InstallData.Install!.Root));
+        var data = SiegePopulation(map, towns);
         var built = StandardSystems.Build(data, walk, new StandardSystemOptions
         {
             Planetary = true,
@@ -72,7 +77,7 @@ public class PlanetRaidTests
 
         if (save is not null)
         {
-            SaveLoader.Load(world, save, data, new SaveLoadOptions { Placements = [source], Levels = InstallData.Levels! });
+            SaveLoader.Load(world, save, data, new SaveLoadOptions { Placements = towns, Levels = InstallData.Levels! });
             return world;
         }
 
@@ -82,6 +87,23 @@ public class PlanetRaidTests
         world.Player.InCreation = false;
 
         return world;
+    }
+
+    /// <summary>
+    /// The isolated tests need one campaign source. The populated ridge also streams town residents and biome squads.
+    /// </summary>
+    static PopulationData SiegePopulation(TerrainHeightmap map, IReadOnlyList<TownPlacement> towns)
+    {
+        var db = InstallData.BaseGame!;
+        var install = InstallData.Install!;
+        var appearances = new GeneratedAppearances(db, install.Root);
+        if (towns.Count == 1) return PopulationData.Create(db, towns, appearances);
+
+        var levels = InstallData.Levels!;
+        var buildings = TownBuildings.Build(db, levels, WorldBoot.LevelLayouts(db, levels), (x, z) => map.HeightAt((float)x, (float)z));
+        var biomes = BiomeMap.Create(db, WeatherAreas.Load(install));
+        return PopulationData.Create(db, towns, appearances, biomes: biomes, buildings: buildings, roads: levels.Roads(),
+            townZones: levels.TownZones(), level: levels.Level);
     }
 
     /// <summary>
@@ -419,25 +441,34 @@ public class PlanetRaidTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Natural_siege_resumes_after_reload(bool levelPlot)
+    public Task Natural_siege_resumes_after_reload(bool levelPlot) => NaturalSiege(levelPlot, populated: false);
+
+    /// <summary>
+    /// Seed 42 puts several melee fighters outside the wall and two on the same approach to a defender.
+    /// The assault must win through combat after the breach, without expiring at the four-hour limit.
+    /// </summary>
+    [Fact]
+    public Task Populated_ridge_siege_finishes_after_the_breach() => NaturalSiege(levelPlot: false, populated: true);
+
+    /// <summary>
+    /// Run the same siege before and after a fresh navigation mesh and disk reload.
+    /// </summary>
+    static async Task NaturalSiege(bool levelPlot, bool populated)
     {
         Assert.SkipWhen(InstallData.Install is null, "Kenshi install not found.");
         int x = levelPlot ? 16300 : 19720;
         const int z = -58462;
         var edits = new TerrainEditLayer();
         using var map = TerrainHeightmap.Open(TerrainHeightmap.PathOf(InstallData.Install!), edits);
-        if (levelPlot)
-        {
-            var (column, row) = WorldLayout.ToSample(x - 160, z - 438);
-            var raw = WorldLayout.HeightToRaw(map.HeightAt(x - 160, z));
-            var plot = new TerrainPatch("outpost", (int)column, (int)row, 50, 50, Enumerable.Repeat(raw, 2500).ToArray());
-            edits.Publish(TerrainPatches.Empty.With(plot));
-        }
+        if (levelPlot) LevelPlot(map, edits, x, z);
 
         float Ground(float x, float z) => map.HeightAt(x, z);
-        var source = InstallData.Levels!.Towns().Single(t => t.TownId == "96159-Dialogue.mod");
+        var levels = InstallData.Levels!;
+        var source = levels.Towns().Single(t => t.TownId == SandNinjas);
         using var nav = new NavSystem(InstallData.Install!, InstallData.BaseGame!, InstallData.Levels!, Ground);
-        using var world = CreateSession(map, new Observer(), source, false, new NavAdapter(nav.Walkability), 55);
+        IReadOnlyList<TownPlacement> towns = populated ? levels.Towns().ToList() : [source];
+        ulong seed = populated ? 42UL : 55UL;
+        using var world = CreateSession(map, new Observer(), towns, false, new NavAdapter(nav.Walkability), seed);
         world.Planet!.Terrain.SetPatches(PlanetFace.PositiveY, edits.Current);
         var population = world.SystemOf<PopulationSystem>()!;
         var party = world.Squads.Find(world.Player.Squad)!;
@@ -446,10 +477,13 @@ public class PlanetRaidTests
         var town = Outpost(world, party.Faction, party.Members[0], PlanetFace.PositiveY, At(315), defender);
         Reinforce(world, party.Members[0], new(x + 120, z));
         Enclose(world, town, party.Faction, At(0), 90, 400, faceWest: true, levelPlot ? null : map);
-        var door = await StreamSiege(world, nav, source.Position, defender);
+        Vector3[] visitors = populated ? VisitorTowns(population.Data) : [];
+        var door = await StreamSiege(world, nav, source.Position, defender, visitors);
         LockGate(world, door);
 
         var raid = WaitForRaid(world, population, town);
+        foreach (var at in visitors) Reinforce(world, party.Members[0], new(at.X, at.Z));
+
         for (int i = 0; i < 1800 && door.DoorProgress >= 1; i++) world.RunTicks(10);
         Assert.InRange(door.DoorProgress, float.Epsilon, MathF.BitDecrement(1));
         Assert.Equal(1, raid.Phase);
@@ -458,13 +492,15 @@ public class PlanetRaidTests
 
         // FoughtPlayer includes a lead squad in combat within 300 units. On the ridge they can be that close while bashing the gate.
         if (levelPlot) Assert.False(raid.FoughtPlayer);
-        Assert.DoesNotContain(party.Members, id => world.Characters.Cold(id.Slot)?.Medical?.Incapacitated == true);
+        Assert.Equal(2 + visitors.Length, party.Members.Count);
+        Assert.DoesNotContain(party.Members.Take(2), id => world.Characters.Cold(id.Slot)?.Medical?.Incapacitated == true);
 
-        var save = Checkpoint(world, population.Data, source);
+        var save = Checkpoint(world, population.Data, towns);
         using var next = new NavSystem(InstallData.Install!, InstallData.BaseGame!, InstallData.Levels!, Ground);
         var observer = new Observer();
-        using var loaded = CreateSession(map, observer, source, false, new NavAdapter(next.Walkability), 55, save);
-        var restored = await StreamSiege(loaded, next, source.Position, defender);
+        using var loaded = CreateSession(map, observer, towns, false, new NavAdapter(next.Walkability), seed, save);
+        var restored = await StreamSiege(loaded, next, source.Position, defender, visitors);
+        Assert.Equal(2 + visitors.Length, loaded.Squads.Find(loaded.Player.Squad)!.Members.Count);
         Assert.True(next.Doors.IsClosed(restored.Building));
         Assert.True(restored.Lock!.Locked);
         Assert.Equal(door.DoorProgress, restored.DoorProgress, 4);
@@ -472,14 +508,47 @@ public class PlanetRaidTests
     }
 
     /// <summary>
+    /// Keep three distant towns active throughout the populated assault.
+    /// </summary>
+    static Vector3[] VisitorTowns(PopulationData data)
+    {
+        var towns = data.Sites
+            .Where(site => site.Record.Name is "Heng" or "Heft" or "Stoat")
+            .Select(site => site.Position)
+            .ToArray();
+        Assert.Equal(3, towns.Length);
+        return towns;
+    }
+
+    /// <summary>
+    /// Level the short approach to isolate the gate from the slope.
+    /// </summary>
+    static void LevelPlot(TerrainHeightmap map, TerrainEditLayer edits, int x, int z)
+    {
+        var (column, row) = WorldLayout.ToSample(x - 160, z - 438);
+        var raw = WorldLayout.HeightToRaw(map.HeightAt(x - 160, z));
+        var plot = new TerrainPatch("outpost", (int)column, (int)row, 50, 50, Enumerable.Repeat(raw, 2500).ToArray());
+        edits.Publish(TerrainPatches.Empty.With(plot));
+    }
+
+    /// <summary>
     /// Use the installed terrain and level geometry for the approach and the outpost. Publish the regions before the campaign runs.
     /// </summary>
-    static async Task<Fixture> StreamSiege(SimWorld world, NavSystem nav, Vector3 source, Vector3 defender)
+    static async Task<Fixture> StreamSiege(SimWorld world, NavSystem nav, Vector3 source, Vector3 defender, params Vector3[] visitors)
     {
         world.Fixtures.Doors = new NavAdapter(nav.Walkability);
         nav.Runtime.Terrain.Publish(world.Planet!.Terrain.Patches(PlanetFace.PositiveY));
         await BuildMesh(world, nav);
-        var zones = new[] { WorldLayout.ZoneOf(source.X, source.Z), WorldLayout.ZoneOf(defender.X, defender.Z) };
+        var centre = WorldLayout.ZoneOf(defender.X, defender.Z);
+        var zones = new List<ZoneCoordinate> { WorldLayout.ZoneOf(source.X, source.Z), centre };
+        if (visitors.Length > 0)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++) zones.Add(new(centre.X + dx, centre.Y + dz));
+
+            foreach (var at in visitors) zones.Add(WorldLayout.ZoneOf(at.X, at.Z));
+        }
+
         await Task.WhenAll(zones.Distinct().Select(nav.LoadZone))
             .WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
         var regions = nav.LabelGates();
@@ -488,8 +557,9 @@ public class PlanetRaidTests
         world.Commands.Enqueue(new GateRegionsCommand(regions) { Tick = world.Tick });
         world.RunTick();
 
-        Assert.Equal(2, world.Squads.Find(world.Player.Squad)!.Members.Count);
-        var door = LockSystem.FirstDoor(world, Assert.Single(regions.Gates).Building);
+        if (visitors.Length == 0) Assert.Equal(2, world.Squads.Find(world.Player.Squad)!.Members.Count);
+        var gate = Assert.Single(regions.Gates, g => world.Buildings.Find(g.Building)?.Owner == world.Player.Faction);
+        var door = LockSystem.FirstDoor(world, gate.Building);
         Assert.NotNull(door);
         return door;
     }
@@ -500,7 +570,8 @@ public class PlanetRaidTests
     static CampaignInstance WaitForRaid(SimWorld world, PopulationSystem population, CampaignTown town)
     {
         var data = population.Data;
-        int faction = data.FactionOfSite(0);
+        var source = Assert.Single(data.Sites, site => site.Record.Id == SandNinjas);
+        int faction = data.FactionOfSite(source.Index);
         var manager = population.WarOf(faction)!;
         for (int i = 0; i < 120 && manager.Actives.Count == 0; i++)
         {
@@ -517,7 +588,7 @@ public class PlanetRaidTests
     /// <summary>
     /// Write the same town handles as the host and retain the simulation time to the save clock's minute.
     /// </summary>
-    static SaveGame Checkpoint(SimWorld world, PopulationData data, TownPlacement source)
+    static SaveGame Checkpoint(SimWorld world, PopulationData data, IReadOnlyList<TownPlacement> towns)
     {
         var root = Directory.CreateTempSubdirectory();
         try
@@ -525,7 +596,7 @@ public class PlanetRaidTests
             var folder = Path.Combine(root.FullName, QuickSave.Name);
             int minute = (int)(world.GameHours * 60);
             var clock = new SaveClock(minute / 1440, minute / 60 % 24, minute % 60);
-            var options = new SaveCaptureOptions { Placements = [source], Levels = InstallData.Levels! };
+            var options = new SaveCaptureOptions { Placements = towns, Levels = InstallData.Levels! };
             SaveCapture.Capture(world, data, clock, options: options).Write(folder);
             return SaveGame.Load(folder);
         }
@@ -550,7 +621,7 @@ public class PlanetRaidTests
         Assert.Equal(raid.Platoons.Count, active.Platoons.Count);
         Assert.NotEmpty(active.Platoons);
         var defenders = loaded.Squads.Find(loaded.Player.Squad)!;
-        Assert.DoesNotContain(defenders.Members, Down);
+        Assert.DoesNotContain(defenders.Members.Take(2), Down);
 
         for (int i = 0; i < 240 && !restored.DoorBroken; i++) loaded.RunTicks(30);
         Assert.True(restored.DoorBroken);
@@ -560,7 +631,7 @@ public class PlanetRaidTests
         var end = Assert.Single(observer.Ends);
         Assert.Equal(active.Id, end.Instance);
         Assert.Equal(RaidOutcome.WonWithOpenDefences, end.Outcome);
-        Assert.Contains(defenders.Members, Down);
+        Assert.Contains(defenders.Members.Take(2), Down);
 
         bool Down(CharacterId id) => loaded.Characters.Cold(id.Slot)?.Medical?.Incapacitated == true;
     }
