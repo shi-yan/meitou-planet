@@ -1,3 +1,4 @@
+<img width="1280" height="720" alt="Screenshot From 2026-12-27 16-05-47" src="https://github.com/user-attachments/assets/24b42f11-7558-49c2-93f1-c4fb6e5a0b2e" />
 # Meitou Planet (experimental developer build)
 
 **Start Planet mode with the shell script below.** The Meitou Launcher in the original README installs the standard client.
