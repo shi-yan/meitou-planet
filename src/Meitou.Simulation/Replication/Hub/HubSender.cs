@@ -137,11 +137,17 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     }
 
     /// <summary>
+    /// Tick-thread publication and capture time for this frame's outgoing update, zero without a successful capture.
+    /// </summary>
+    internal double CaptureSeconds { get; private set; }
+
+    /// <summary>
     /// Sends the world's state to <paramref name="clients"/> when a send is due: an encode and a fan-out of its deltas; or, while the world's tick has
     /// not moved, a fan-out of the last send's keyframes to the clients that need one.
     /// </summary>
     public void Publish(World world, IReadOnlyList<HubClient> clients, int sendRate)
     {
+        CaptureSeconds = 0;
         Collect();
         _active.Clear();
         for (int i = 0; i < clients.Count; i++)
@@ -287,10 +293,12 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
         if (_previous is null)
             for (int i = 0; i < targets.Length; i++) targets[i].NeedsResync = true;
 
+        long publish = Stopwatch.GetTimestamp();
         world.EnsurePublished();
         long start = Stopwatch.GetTimestamp();
         if (Capture(world, targets) is not { } capture) return;
 
+        CaptureSeconds = Stopwatch.GetElapsedTime(publish).TotalSeconds;
         stats.Capture.Add(HubStats.MsSince(start));
 
         // The events since the last send are sealed on the tick thread, after the publish they go with.

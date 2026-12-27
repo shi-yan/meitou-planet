@@ -137,6 +137,11 @@ public sealed class ReplicationHub : IDisposable
     public HubStats Stats { get; }
 
     /// <summary>
+    /// Time spent preparing a rate-limited update on this frame.
+    /// </summary>
+    internal double CaptureSeconds => _sender.CaptureSeconds;
+
+    /// <summary>
     /// What the host's save and load requests go through (set by the game before the first client; null: they are refused as busy).
     /// </summary>
     public IHubHostActions? HostActions

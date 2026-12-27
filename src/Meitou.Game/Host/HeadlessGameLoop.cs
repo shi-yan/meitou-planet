@@ -352,7 +352,7 @@ sealed class HeadlessGameLoop(GameHost host)
 
         var elapsed = Stopwatch.GetElapsedTime(work);
         if (!host.Transitions.Covered && host.LocalWorld is { } world)
-            _workload?.Observe(world, host.Session.Simulation, dt, elapsed.TotalSeconds);
+            _workload?.Observe(world, host.Session.Simulation, dt, elapsed.TotalSeconds, _hub?.Hub.CaptureSeconds ?? 0);
 
         _gcMonitor?.Observe();
         host.PlayBench.PlayBenchRendered(elapsed.TotalMilliseconds, 0);

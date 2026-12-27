@@ -151,7 +151,10 @@ With Slowshift off, the world keeps 30 Hz and only routine NPC decisions, town, 
 (`ThinkTurn`, `RoutineTurn`). In both modes a pending NPC replan gets a step at the next classification, regardless of distance.
 The captive search consumes the commitment-end signal once, even when the next decision is several ticks away.
 
-**Observed** in `ServerWorkload.Track`. Three seconds below 80% of the original budget triggers a return to full cadence.
+**Observed** in `ServerWorkload`. During Slowshift the controller estimates full-cadence work per step. It charges
+publication and capture at the configured send rate relative to full tick rate, clamped to 50–100% of measured cost.
+At 1x and 15 sends/s this counts half of each capture. All other loop work counts in full.
+Three seconds below 80% of the original budget triggers a return to full cadence.
 If overload returns before three consecutive seconds within budget, the next attempt needs three seconds below 80% of the reduced cost
 at the last attempt. A stable return or a new world resets the threshold.
 

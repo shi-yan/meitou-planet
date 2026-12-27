@@ -31,7 +31,7 @@ sealed class ServerWorkload(bool slowshift = true)
     (long Epoch, long Tick) _last;
 
     /// <summary>
-    /// Smoothed seconds of work per completed tick, times the clock's speed (1x and under count as 1x).
+    /// Smoothed cost at full cadence, times the clock's speed (1x and under count as 1x).
     /// </summary>
     double _seconds;
 
@@ -77,7 +77,7 @@ sealed class ServerWorkload(bool slowshift = true)
     /// <summary>
     /// Samples a completed frame, changing cadence only after the load has settled. A new world starts at full cadence.
     /// </summary>
-    public void Observe(World world, SimulationClock clock, double dt, double work)
+    public void Observe(World world, SimulationClock clock, double dt, double work, double captureSeconds)
     {
         var previous = _last;
         _last = (world.Epoch, world.Tick);
@@ -97,13 +97,27 @@ sealed class ServerWorkload(bool slowshift = true)
         }
 
         _between.Time += Math.Min(dt, ServerClockPolicy.MaxTrackedFrameSeconds);
-        _between.Work += work;
+        _between.Work += FullCadenceWork(world, clock, work, captureSeconds);
         if (world.Tick == previous.Tick) return;
 
         double cost = _between.Work / (world.Tick - previous.Tick);
         double elapsed = _between.Time;
         _between = default;
         Track(world, clock, cost, elapsed);
+    }
+
+    /// <summary>
+    /// At 1x a 15 Hz send happens on every shifted tick but only every second normal tick. At higher send rates keep the larger
+    /// share due at normal cadence. Only publication and capture follow the send clock. Charge all other work in full.
+    /// </summary>
+    static double FullCadenceWork(World world, SimulationClock clock, double work, double captureSeconds)
+    {
+        if (!clock.Slowshift || captureSeconds <= 0 || world.Settings.Server is not { } server) return work;
+
+        double fullRate = SimulationClock.TickRate * clock.Speed;
+        double tickShare = 1 / (clock.TickSeconds * SimulationClock.TickRate);
+        double share = Math.Clamp(Math.Max(1, server.SendRate) / fullRate, tickShare, 1);
+        return work - Math.Min(captureSeconds, work) * (1 - share);
     }
 
     /// <summary>

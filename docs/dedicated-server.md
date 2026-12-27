@@ -169,7 +169,7 @@ Both use the same HTTP login. Commands share the RCON dispatcher without opening
 
 Server load keeps up to 24 hours of completed hub log windows (about 10 seconds each) in memory.
 **Loop work / tick** shows the [cadence controller](simulation.md#server-scaling)'s smoothed main-thread time per step, including replication
-capture and excluding frame limiting. The dashed line is its current threshold at the clock speed. Both are sampled at the window's end.
+capture and excluding frame limiting. During Slowshift it estimates cost at full cadence. The dashed line is its current threshold at the clock speed. Both are sampled at the window's end.
 The live heading shows the switch condition and any time left to sustain it. With Slowshift off the same comparison controls background work.
 The other charts show mean simulation time per tick against the 1x budget, effective game speed against 1x and updates sent per second
 against the configured send rate.
