@@ -40,6 +40,24 @@ damage, a disk reload restores the assault, locked gate and damage. The attacker
 incapacitate a defender and win with open defences. The assault package can target defenders
 while the factions are neutral.
 
+**Observed** in the ridge scenario above with all 304 sites, town buildings, roads and biomes.
+The headless Release simulation used two threads on an i7-7700K and a 3×3 navigation area around
+the defenders. At campaign start, three additional player characters kept Heng, Heft and Stoat
+active with their town-centre navigation zones loaded. Figures cover the march through first
+gate damage, excluding setup and disk I/O. Characters are counted at first damage.
+
+| Seed | Characters | Mean / p99 tick (ms) | Corridor searches | Failed / finished walks | After reload |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 55 | 255 | 5.45 / 31.71 | 51,836 | 800 / 535 | Breach, victory |
+| 5 | 257 | 2.96 / 7.42 | 54,808 | 1,064 / 626 | Breach, victory |
+| 42 | 262 | 4.26 / 33.09 | 47,827 | 1,007 / 424 | Breach, assault timeout |
+
+Walk counts cover all characters reaching `FailWalk` or `FinishWalk` in planetary movement.
+No corridor search exceeded `NavQuery.MaxIterations`. Without the three distant characters,
+seed 55 had 42 characters, 2,175 searches and 83 failed walks. Across the three loaded marches,
+179 of 34,890 ticks exceeded 33.33 ms. In an extended seed 42 replay, one defender was down
+and the campaign reported `FoughtPlayer` and `AssaultTimedOut` at tick 11,858 after reload.
+
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
 leaves the balance unchanged and the leader walks back towards headquarters.
 
