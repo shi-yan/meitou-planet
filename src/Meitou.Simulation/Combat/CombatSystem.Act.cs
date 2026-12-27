@@ -1892,6 +1892,10 @@ public sealed partial class CombatSystem
         /// The centre distance to the nearest body that is not an enemy so far (99: none).
         /// </summary>
         public float Nearest;
+        /// <summary>
+        /// Slot of the body setting the clearance, or -1 when there is none.
+        /// </summary>
+        public int Friend;
     }
 
     /// <summary>
@@ -1903,7 +1907,13 @@ public sealed partial class CombatSystem
     /// its target, or one fighting it (engine reading); 99 when none is near. A carried body is not counted (engine choice). Any thread after
     /// Schedule.
     /// </summary>
-    float NearestFriend(World world, int i, in CombatSlot s, CharacterCold cold)
+    float NearestFriend(World world, int i, in CombatSlot s, CharacterCold cold) =>
+        ScanFriends(world, i, in s, cold).Nearest;
+
+    /// <summary>
+    /// Use the same neighbours for attack permission and for making space to swing.
+    /// </summary>
+    FriendScan ScanFriends(World world, int i, in CombatSlot s, CharacterCold cold)
     {
         var prev = world.Characters.Previous;
         var scan = new FriendScan
@@ -1915,6 +1925,7 @@ public sealed partial class CombatSystem
             Target = s.TargetSlot,
             At = prev[i].Position,
             Nearest = 99,
+            Friend = -1,
         };
         float radius = BodyRoom(cold) * CircleRoomFactor;
         world.Grid.QueryAround(prev[i], scan.At.X, scan.At.Z, radius, ref scan, static (int c, ref FriendScan q) =>
@@ -1931,8 +1942,10 @@ public sealed partial class CombatSystem
             if (o.TargetSlot == q.Me && o.TargetGeneration == table.Previous[q.Me].Generation) return;
             if (CharacterFacts.RegardsEnemy(q.World, q.Self.Memory, q.Self.Relations, q.Me, q.Cold, c, oc, disguise: true)) return;
             q.Nearest = d;
+            q.Friend = c;
         });
-        return scan.Nearest;
+
+        return scan;
     }
 
     /// <summary>

@@ -1280,15 +1280,28 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         if (busy || gap <= stand && clear)
         {
             n.Velocity = default;
+            if (!busy && !s.Ranged && world.Planet is { } surface)
+                MakeSwingRoom(world, surface, i, ref n, cold, dir);
+
             return;
         }
 
+        CloseGap(world, i, t, ref n, cold, dir, clear, clear ? gap - stand : distance);
+    }
+
+    /// <summary>
+    /// Move toward the target until the fighter has room for its stance, pursuing around obstacles while melee is blocked.
+    /// </summary>
+    void CloseGap(World world, int i, int t, ref CharacterHot n, CharacterCold cold, Vector2 dir, bool clear, float remaining)
+    {
+        var table = world.Characters;
+        var prev = table.Previous;
         float speed = n.MaxSpeed > 0 ? n.MaxSpeed : Settings.ApproachSpeed;
         if (!cold.CombatRunning) speed = MathF.Min(speed, CombatTuning.FootworkSpeed);
 
         // A far character covers the ticks since its last step.
         float dts = world.StepSeconds(i);
-        float step = MathF.Min(speed * dts, clear ? gap - stand : distance);
+        float step = MathF.Min(speed * dts, remaining);
 
         if (world.Planet is { } planet)
         {
@@ -1312,6 +1325,32 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         {
             n.Velocity = default;
         }
+    }
+
+    /// <summary>
+    /// Two fighters closing on the same line can stop inside each other's attack clearance. Step sideways away from the nearest
+    /// ally at footwork speed. Coincident centres choose opposite sides by slot. The ordinary terrain sweep still applies.
+    /// </summary>
+    void MakeSwingRoom(World world, Planet.PlanetSpace planet, int i, ref CharacterHot actor, CharacterCold cold, Vector2 facing)
+    {
+        var scan = ScanFriends(world, i, in _read[i], cold);
+        float room = BodyRoom(cold) * CircleRoomFactor;
+        if (scan.Friend < 0 || scan.Nearest >= room) return;
+
+        var neighbour = world.Characters.SeenFrom(i, scan.Friend);
+        var away = new Vector2(actor.Position.X - neighbour.X, actor.Position.Z - neighbour.Z);
+        var side = new Vector2(facing.Y, -facing.X);
+        float offset = Vector2.Dot(side, away);
+        if (offset < 0 || offset == 0 && i < scan.Friend) side = -side;
+
+        float dt = world.StepSeconds(i);
+        float speed = MathF.Min(actor.MaxSpeed, CombatTuning.FootworkSpeed);
+        if (speed <= 0 || dt <= 0) return;
+
+        float step = MathF.Min(speed * dt, room);
+        var start = actor.Surface;
+        planet.Advance(ref actor, StrictMathF.Atan2(side.X, side.Y), step, MovementSystem.Footprint(cold));
+        if (actor.Surface != start) actor.Velocity = new Vector3(side.X, 0, side.Y) * (step / dt);
     }
 
     /// <summary>
