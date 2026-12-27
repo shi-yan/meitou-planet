@@ -5,6 +5,8 @@ using Concentus.Enums;
 using Meitou.Game.Audio;
 using Meitou.Game.Host;
 using Meitou.Game.Host.Replica;
+using Meitou.Game.Host.WorldSync;
+using Meitou.Game.Rendering.Objects;
 using Meitou.Simulation;
 using Meitou.Simulation.Replication.Protocol;
 
@@ -103,6 +105,11 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     /// Audio system currently attached for voice playback; null when stopped or without audio.
     /// </summary>
     AudioSystem? _audio;
+
+    /// <summary>
+    /// Active world building space for indoor/outdoor voice muffling queries; updated each frame.
+    /// </summary>
+    IObjectSpace? _objects;
 
     /// <summary>
     /// Background capture and Opus encoding thread; null while not running.
@@ -368,7 +375,7 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     /// Runs once per frame from <see cref="GameSound.UpdateAudio"/>: syncs server/config enablement, capture state and 3D proximity spatialisation.
     /// </summary>
     public void Update(AudioSystem audio, Vector3 ears, Vector3 front, Vector3 up, Vector3 cameraTarget, Vector3 eye, UserConfig config,
-        bool pttHeld)
+        bool pttHeld, Vector3? selectedFeet = null, IObjectSpace? objects = null)
     {
         var connection = player.HostMenu.Connection;
         var snapshot = player.Session.CurrentSnapshot;
@@ -395,8 +402,15 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
             ? 1f
             : Math.Clamp(1f - MathF.Max(0f, Vector3.Distance(eye, cameraTarget) - ZoomAttenuationStart) / ZoomAttenuationSpan, MinZoomGain, 1f);
 
+        _objects = objects;
+        string? listenerInterior = objects is null
+            ? null
+            : (selectedFeet is { } feet
+                ? objects.InteriorAt(feet, InteriorView.InsideMargin)
+                : objects.InteriorUnder(cameraTarget.X, cameraTarget.Z))?.PlacementId;
+
         audio.Voice.Update(in listener, attenuationOrigin, zoomGain, rules.VoiceRadius, config.VoiceVolume, config.VoiceChatEnabled,
-            ResolveCharacterFeet, IsMuted, _rawSpeakers);
+            ResolveCharacterFeet, IsMuted, _rawSpeakers, config.VoiceInteriorMuffle, listenerInterior, objects is null ? null : ResolveInterior);
 
         RebuildSpeakerViews(snapshot);
     }
@@ -563,9 +577,16 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     }
 
     /// <summary>
-    /// Whether a remote speaker is locally muted (either by seat mute in the Players window or by <c>/ignore</c> in chat).
+    /// Resolves the building placement id containing <paramref name="feet"/>, or null when outdoors.
     /// </summary>
-    bool IsMuted(int seat, string senderTag) => _mutedSeats.Contains(seat) || player.Chat.Log.IsIgnored(senderTag);
+    string? ResolveInterior(Vector3 feet) => _objects?.InteriorAt(feet, InteriorView.InsideMargin)?.PlacementId;
+
+    /// <summary>
+    /// Whether a remote speaker is locally muted (either by seat mute in the Players window or by <c>/ignore</c> in chat or the Players window).
+    /// </summary>
+    bool IsMuted(int seat, string senderTag) =>
+        _mutedSeats.Contains(seat) || player.Chat.Log.IsIgnored(senderTag)
+        || player.Chat.Log.IsIgnoredName(SeatName(player.Session.CurrentSnapshot, seat));
 
     /// <summary>
     /// Maps <see cref="_rawSpeakers"/> into <see cref="_speakers"/> with player names from <paramref name="snapshot"/>.

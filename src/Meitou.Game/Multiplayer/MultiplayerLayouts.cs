@@ -67,7 +67,7 @@ static class MultiplayerLayouts
     /// </summary>
     public static readonly string[] ModerationWidgets =
     [
-        PlayersWindow.Backdrop, "lbPlayers", "PlayersList", "KickButton", "MuteButton", "AllowButton", "lbReason", PlayersWindow.ReasonBox,
+        PlayersWindow.Backdrop, "lbPlayers", "PlayersList", "KickButton", "MuteButton", "lbReason", PlayersWindow.ReasonBox,
         "WarnButton", "lbDuration", "DurationPrev", "DurationName", "DurationNext", "BanButton", "lbGive", "GivePrev", "GiveName", "GiveNext",
         "GiveButton", "OwnerButton", "lbBans", "lbSearch", PlayersWindow.SearchBox, "BansList", "UnbanButton", "lbWarnings", "WarningsList",
         "StatusText",
@@ -84,9 +84,19 @@ static class MultiplayerLayouts
     public const string MenuButton = "HostMenuButton";
 
     /// <summary>
+    /// The game menu's panel in its layout file (Kenshi_MainMenuPopupPanel.layout).
+    /// </summary>
+    const string MenuPanel = "MainMenuPopupPanel";
+
+    /// <summary>
     /// The game menu's button that triggers multiplayer character unstuck for the selected characters.
     /// </summary>
     public const string UnstuckButton = "UnstuckButton";
+
+    /// <summary>
+    /// The game menu's button that restarts a multiplayer game (<see cref="WithMenuButton"/>).
+    /// </summary>
+    public const string RestartButton = "RestartButton";
 
     /// <summary>
     /// A number as layout text.
@@ -179,6 +189,7 @@ static class MultiplayerLayouts
         Label("lbServerName", 0.68, 0.482, 0.10, 0.05, "Right VCenter"),
         Edit(MultiplayerDialog.ServerNameBox, 0.79, 0.48, 0.18, 0.052, Online.ServerText.MaxNameLength),
         Label("lbAdminPassword", 0.50, 0.548, 0.18, 0.05), Edit(MultiplayerDialog.AdminPasswordBox, 0.69, 0.546, 0.28, 0.052, 128, "Password", "true"),
+        Label("lbServerPassword", 0.50, 0.614, 0.18, 0.05), Edit(MultiplayerDialog.ServerPasswordBox, 0.69, 0.612, 0.28, 0.052, 128, "Password", "true"),
         Label("lbName", 0.03, 0.795, 0.12, 0.05), Edit(MultiplayerDialog.NameBox, 0.16, 0.793, 0.32, 0.052, 64),
         Button(MultiplayerDialog.AdvancedOptionsButton, 0.50, 0.793, 0.24, 0.055),
         Label("StatusText", 0.03, 0.855, 0.94, 0.05),
@@ -208,7 +219,7 @@ static class MultiplayerLayouts
         Label("StatusText", 0.04, 0.775, 0.92, 0.14))));
 
     /// <summary>
-    /// The players window: for an admin (<see cref="ModerationWidgets"/>) the players with Kick, Mute and Allow, a reason with Warn, a ban's length
+    /// The players window: for an admin (<see cref="ModerationWidgets"/>) the players with Kick and Mute, a reason with Warn, a ban's length
     /// with Ban and the faction recovery on the left, and on the right the bans searched, with Unban, over the warnings; for any other player the
     /// public list alone. A click on the backdrop behind them (<see cref="PlayersWindow.Backdrop"/>) leaves the player selected.
     /// </summary>
@@ -218,7 +229,6 @@ static class MultiplayerLayouts
         Label("lbPlayerSearch", 0.02, 0.135, 0.1, 0.05), Edit(PlayersWindow.PlayerSearchBox, 0.13, 0.135, 0.36, 0.05, 64),
         List("PlayersList", 0.02, 0.195, 0.47, 0.19), List("PublicPlayers", 0.02, 0.195, 0.96, 0.655),
         Button("KickButton", 0.02, 0.395, 0.153, 0.055), Button("MuteButton", 0.183, 0.395, 0.112, 0.055),
-        Button("AllowButton", 0.303, 0.395, 0.102, 0.055),
         Label("lbReason", 0.02, 0.465, 0.105, 0.055), Edit(PlayersWindow.ReasonBox, 0.132, 0.465, 0.25, 0.055, 200),
         Button("WarnButton", 0.388, 0.465, 0.102, 0.055),
         Label("lbDuration", 0.02, 0.535, 0.105, 0.055), Button("DurationPrev", 0.132, 0.535, 0.031, 0.055),
@@ -233,7 +243,7 @@ static class MultiplayerLayouts
         List("BansList", 0.52, 0.195, 0.46, 0.19), Button("UnbanButton", 0.52, 0.395, 0.12, 0.05),
         Label("lbWarnings", 0.52, 0.465, 0.46, 0.035), List("WarningsList", 0.52, 0.5, 0.46, 0.235),
         Label("StatusText", 0.02, 0.75, 0.96, 0.1), Button("MuteVoiceButton", 0.02, 0.875, 0.15, 0.08),
-        Button("CancelButton", 0.86, 0.875, 0.12, 0.08))));
+        Button("IgnoreButton", 0.18, 0.875, 0.15, 0.08), Button("CancelButton", 0.86, 0.875, 0.12, 0.08))));
 
     /// <summary>
     /// The moderator's warning (<see cref="WarningPrompt"/>): the title large in the stamp face, the reason, who warned and when, the box the phrase is
@@ -288,7 +298,8 @@ static class MultiplayerLayouts
         string tabs = string.Concat(
             Button(FaithfulChatPanel.TabAll, 0.02, 0.03, 0.09, 0.14),
             Button(FaithfulChatPanel.TabGlobal, 0.12, 0.03, 0.12, 0.14),
-            Button(FaithfulChatPanel.TabLocal, 0.25, 0.03, 0.11, 0.14),
+            Button(FaithfulChatPanel.TabTrade, 0.25, 0.03, 0.11, 0.14),
+            Button(FaithfulChatPanel.TabLocal, 0.37, 0.03, 0.11, 0.14),
             Button(FaithfulChatPanel.TabFaction, 0.37, 0.03, 0.12, 0.14),
             Button(FaithfulChatPanel.TabCoalition, 0.50, 0.03, 0.14, 0.14),
             Button(FaithfulChatPanel.CustomTabPrefix + "0", 0.02, 0.03, 0.12, 0.14),
@@ -378,6 +389,44 @@ static class MultiplayerLayouts
             </Widget>
             <Widget type="Widget" skin="Kenshi_GenericTextBoxSkin" position_real="0.51 0.095 0.47 0.88" align="Stretch" name="RightFrame">
               <Widget type="Widget" skin="PanelEmpty" position_real="0.02 0.015 0.96 0.97" align="Stretch" name="ExchangeRightPanel"/>
+            </Widget>
+          </Widget>
+        </MyGUI>
+        """);
+
+    /// <summary>
+    /// The Faithful HUD banner shown when admin-dismantled buildings or unclaimed ingredients are waiting (<see cref="Ui.DismantleStashWindow"/>).
+    /// </summary>
+    public static MyGuiLayout DismantleStashBanner() => MyGuiReader.ParseLayout($"""
+        <MyGUI type="Layout">
+          <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.33 0.012 0.34 0.068" layer="Middle" name="DismantleStashBanner">
+            <Widget type="TextBox" skin="Kenshi_TextboxStandardText" position_real="0.03 0.08 0.68 0.42" name="DismantleStashTitle">
+              <Property key="TextAlign" value="Left VCenter"/>
+              <Property key="TextColour" value="{MyGuiColours.PanelInk}"/>
+            </Widget>
+            <Widget type="TextBox" skin="Kenshi_TextboxStandardText" position_real="0.03 0.50 0.68 0.42" name="DismantleStashDetail">
+              <Property key="TextAlign" value="Left VCenter"/>
+              <Property key="TextColour" value="{MyGuiColours.PanelInk}"/>
+            </Widget>
+            <Widget type="Button" skin="Kenshi_Button1" position_real="0.74 0.16 0.23 0.68" name="DismantleStashOpenButton"/>
+          </Widget>
+        </MyGUI>
+        """);
+
+    /// <summary>
+    /// The standalone Faithful window for claiming ingredients from admin-dismantled buildings (<see cref="Ui.DismantleStashWindow"/>).
+    /// </summary>
+    public static MyGuiLayout DismantleStash() => MyGuiReader.ParseLayout("""
+        <MyGUI type="Layout">
+          <Widget type="Widget" skin="Kenshi_FloatingPanelSkin" position_real="0.30 0.18 0.40 0.60" layer="Window" name="Root">
+            <Property key="Depth" value="1"/>
+            <Widget type="TextBox" skin="Kenshi_TextboxPaintedText" position_real="0.03 0.018 0.78 0.07" align="HStretch Top" name="lbTitle">
+              <Property key="TextAlign" value="Left VCenter"/>
+              <Property key="FontName" value="Kenshi_PaintedTextFont_Large"/>
+            </Widget>
+            <Widget type="Button" skin="Kenshi_Button1" position_real="0.83 0.022 0.14 0.06" align="Right Top" name="CloseButton"/>
+            <Widget type="Widget" skin="Kenshi_GenericTextBoxSkin" position_real="0.03 0.11 0.94 0.86" align="Stretch" name="DismantleStashFrame">
+              <Widget type="Widget" skin="PanelEmpty" position_real="0.02 0.02 0.96 0.96" align="Stretch" name="DismantleStashPanel"/>
             </Widget>
           </Widget>
         </MyGUI>
@@ -478,6 +527,12 @@ static class MultiplayerLayouts
     #region Added buttons
 
     /// <summary>
+    /// The distance from one ESC menu button to the next, in button heights, when the layout file does not have its buttons one under the other (the
+    /// game's own file: 0.145 of the panel for a height of 0.131).
+    /// </summary>
+    const float DefaultMenuPitch = 1.11f;
+
+    /// <summary>
     /// The title layout with <see cref="TitleButton"/> after Import game (a copy of it), the column of buttons spaced again for one more. The Meitou
     /// title places its own buttons and does not show Import game.
     /// </summary>
@@ -504,11 +559,11 @@ static class MultiplayerLayouts
     public static MyGuiLayout WithMenuButton(MyGuiLayout menu)
     {
         var root = menu.Roots[0];
-        var panel = root.Children.First(w => w.Name == "MainMenuPopupPanel");
+        var panel = root.Children.First(w => w.Name == MenuPanel);
         var load = panel.Children.First(w => w.Name == "LoadGameButton");
         var host = load with { Name = MenuButton, Properties = new Dictionary<string, string>(load.Properties) { ["Caption"] = "HOST MENU" } };
         var unstuck = load with { Name = UnstuckButton, Properties = new Dictionary<string, string>(load.Properties) { ["Caption"] = "UNSTUCK" } };
-        var restart = load with { Name = "RestartButton", Properties = new Dictionary<string, string>(load.Properties) { ["Caption"] = "RESTART" } };
+        var restart = load with { Name = RestartButton, Properties = new Dictionary<string, string>(load.Properties) { ["Caption"] = "RESTART" } };
         var ordered = panel.Children
             .TakeWhile(w => w.Name != "OptionsButton")
             .Append(host)
@@ -516,25 +571,39 @@ static class MultiplayerLayouts
             .Append(restart)
             .Concat(panel.Children.SkipWhile(w => w.Name != "OptionsButton"))
             .ToList();
+        var filled = panel with { Children = ordered };
 
-        // Keep Resume set apart below the other buttons.
-        double growth = ordered.Count / 6.0;
-        const double gap = 0.02, apart = 0.05, margin = 0.04;
-        double unit = (1 - 2 * margin - apart - (ordered.Count - 1) * gap) / ordered.Count;
-        double y = margin;
-        var spaced = new List<MyGuiWidget>();
-        for (int i = 0; i < ordered.Count; i++)
+        return menu with { Roots = [root with { Children = [.. root.Children.Select(w => w.Name == panel.Name ? filled : w)] }, .. menu.Roots.Skip(1)] };
+    }
+
+    /// <summary>
+    /// Lays the ESC menu's shown buttons (those not in <paramref name="b"/>'s hidden ones) one under the other at the layout file's own button size,
+    /// distance, margins and gap above the last (RESUME), and grows or shrinks the panel around its middle to hold them, <paramref name="scale"/>
+    /// times its size (clamped to the viewport).
+    /// </summary>
+    public static void PlaceMenuButtons(MyGuiLayout menu, UiBindings b, float scale)
+    {
+        var panel = menu.Roots[0].Children.First(w => w.Name == MenuPanel);
+        var buttons = panel.Children.Where(w => w.Type == "Button").OrderBy(w => w.Position.Y).ToList();
+        var file = buttons.Where(w => w.Name is not (MenuButton or UnstuckButton or RestartButton)).Select(w => w.Position).ToList();
+        var shown = buttons.Where(w => !b.Hidden.Contains(w.Name)).ToList();
+        if (file.Count == 0 || shown.Count == 0) return;
+
+        float margin = Math.Max(0, file[0].Y), unit = file[0].Height, pitch = file.Count > 1 ? file[1].Y - file[0].Y : 0;
+        if (pitch < unit) pitch = unit * DefaultMenuPitch;
+        float apart = file.Count > 2 ? Math.Max(0, file[^1].Y - file[^2].Y - pitch) : 0, below = Math.Max(0, 1 - file[^1].Y - file[^1].Height);
+        float height = margin + (shown.Count - 1) * pitch + apart + unit + below;
+        for (int i = 0; i < shown.Count; i++)
         {
-            y += i == ordered.Count - 1 ? apart : 0;
-            var at = ordered[i].Position;
-            spaced.Add(ordered[i] with { Position = new(at.X, (float)y, at.Width, (float)unit) });
-            y += unit + gap;
+            float y = margin + i * pitch + (i == shown.Count - 1 ? apart : 0);
+            b.RelativePositions[shown[i]] = shown[i].Position with { Y = y / height, Height = unit / height };
         }
 
         var outer = panel.Position;
-        double height = outer.Height * growth;
-        var resized = panel with { Position = new(outer.X, (float)(outer.Y - (height - outer.Height) / 2), outer.Width, (float)height), Children = spaced };
-        return menu with { Roots = [root with { Children = [.. root.Children.Select(w => w.Name == panel.Name ? resized : w)] }, .. menu.Roots.Skip(1)] };
+        float w = MathF.Min(1, outer.Width * scale), h = MathF.Min(1, outer.Height * height * scale);
+        float x = Math.Clamp(outer.X - (w - outer.Width) / 2, 0, 1 - w);
+        float top = Math.Clamp(outer.Y - (h - outer.Height) / 2, 0, 1 - h);
+        b.RelativePositions[panel] = new(x, top, w, h);
     }
 
     #endregion

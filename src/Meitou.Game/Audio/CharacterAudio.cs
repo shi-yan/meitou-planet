@@ -189,6 +189,7 @@ sealed class CharacterAudio(GameHost host)
         if (_soundsFor != host.Session.Epoch) FollowWorld(sounds);
 
         sounds.BeginFrame(eye);
+        sounds.Paused = host.Session.Simulation.IsPaused;
         sounds.MachineGain = Math.Clamp(host.Config.Audio?.Machine ?? 1, 0, 1);
         _soundFrame++;
         host.Characters.IndexPrevious();
@@ -356,9 +357,11 @@ sealed class CharacterAudio(GameHost host)
             bool known = (uint)layer.Definition < (uint)_definitionEvents!.Length;
             var workLayer = !known ? null : Find(work, layer.Definition);
             var events = workLayer?.Events ?? (!known ? null : _definitionEvents[layer.Definition]);
-            float time = CharacterPoseBlending.InterpolatedLayerTime(before, layer, alpha, span);
-            float fraction = ClipFraction(time, layer.Length, known && _definitionLoops![layer.Definition]);
-            var weapons = events is null ? null : _definitionWeapons![layer.Definition];
+            if (events is not { Length: > 0 }) continue;
+
+            float time = CharacterPoseBlending.InterpolatedLayerTime(before, layer, alpha, span, host.AnimationLibrary);
+            float fraction = ClipFraction(time, layer.Length, _definitionLoops![layer.Definition]);
+            var weapons = _definitionWeapons![layer.Definition];
             _soundLayers.Add(new SoundLayer(layer.Definition, events, fraction, layer.Weight, weapons) { Work = workLayer is not null });
         }
     }
@@ -500,6 +503,23 @@ sealed class CharacterAudio(GameHost host)
     }
 
     /// <summary>
+    /// Whether <paramref name="id"/> belongs to the viewer's own faction. Keeps 2D UI-mixer character sounds (<c>Character_Pick_Up_Ground</c>) from
+    /// playing at full volume when other players or NPCs pick up ground items nearby.
+    /// </summary>
+    bool OwnFaction(CharacterId id)
+    {
+        var snapshot = host.Session.CurrentSnapshot;
+        int own = snapshot.Viewer.Faction;
+        if (own < 0) return false;
+
+        var all = snapshot.Characters;
+        for (int i = 0; i < all.Count; i++)
+            if (all[i].Id == id) return all[i].Faction == own;
+
+        return false;
+    }
+
+    /// <summary>
     /// Plays one of the combat's happenings: on the characters' objects, or as an interface sound.
     /// </summary>
     void PlayCombatSound(CharacterSounds sounds, in SoundEvent e, Vector3 eye)
@@ -544,7 +564,7 @@ sealed class CharacterAudio(GameHost host)
                 sounds.Job(subject, "Character_Lock");
                 break;
             case SoundKind.PickedUp:
-                sounds.Job(subject, "Character_Pick_Up_Ground");
+                if (OwnFaction(e.Subject)) sounds.Job(subject, "Character_Pick_Up_Ground");
                 break;
             case SoundKind.ShacklesOn or SoundKind.ShacklesOff:
                 if (e.Item is not null) host.Sound.Ui.Sounds?.Play(new UiSoundEvent("Item_Drop", Item: e.Item));

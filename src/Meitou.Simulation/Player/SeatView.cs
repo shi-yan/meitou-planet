@@ -33,6 +33,11 @@ public sealed record SeatView
     public string? FactionName { get; init; }
 
     /// <summary>
+    /// The custom 3-letter tag its players gave the faction (<see cref="PlayerFaction.FactionTag"/>); null uses the default derived from its name.
+    /// </summary>
+    public string? FactionTag { get; init; }
+
+    /// <summary>
     /// How the session's seats share the world (<see cref="PlayerRoster.Mode"/>): the overview's Clan tab works in
     /// <see cref="PlayerMode.FreeClans"/>.
     /// </summary>
@@ -42,12 +47,6 @@ public sealed record SeatView
     /// Characters the viewer brought on joining who are away from the world and therefore absent from the leave picker.
     /// </summary>
     public int DepartedJoined { get; init; }
-
-    /// <summary>
-    /// Whether any of the viewer's characters would stay in the world on disconnect (in combat, on the combat logout timer, near enemies, carried
-    /// or imprisoned, with no other connected teammate covering their squad).
-    /// </summary>
-    public bool CharactersStayOnLeave { get; init; }
 
     /// <summary>
     /// The pending invitations the seat gave or was given (<see cref="ClanInvites.Involving"/>), oldest first; made again only when they change.
@@ -229,9 +228,15 @@ public sealed record SeatView
     public IReadOnlyList<Factions.WarJoinRequestView> WarJoinRequests { get; init; } = [];
 
     /// <summary>
+    /// Pending removed-buildings notice and claimable ingredients from admin bulk dismantles (<see cref="Construction.DismantleStash"/>); null while
+    /// nothing is waiting.
+    /// </summary>
+    public Construction.DismantleStashView? DismantleStash { get; init; }
+
+    /// <summary>
     /// The view of <paramref name="seat"/> and its faction in <paramref name="roster"/>; <paramref name="factionId"/> is the faction's string id.
     /// </summary>
-    internal static SeatView Of(PlayerSeat seat, string factionId, PlayerRoster roster, long tick = 0)
+    internal static SeatView Of(PlayerSeat seat, string factionId, PlayerRoster roster, long tick = 0, Meitou.Data.GameDatabase? db = null)
     {
         var faction = seat.Faction;
 
@@ -241,6 +246,7 @@ public sealed record SeatView
             Faction = faction.Index,
             FactionId = factionId,
             FactionName = faction.FactionName,
+            FactionTag = faction.FactionTag,
             Mode = roster.Mode,
             Invites = roster.Invites.Involving(seat.Id),
             NoPlayerShops = roster.Exchange.Disabled,
@@ -254,6 +260,7 @@ public sealed record SeatView
             WarProposals = roster.Wars.ProposalsForReadOnly(faction.Index, tick),
             WarPeaceOffers = roster.Wars.PeaceOffersForReadOnly(faction.Index, tick),
             WarJoinRequests = roster.Wars.JoinRequestsForReadOnly(faction.Index, tick),
+            DismantleStash = faction.DismantleStash.View(db),
             Exists = faction.Exists,
             Money = faction.Money,
             InCreation = faction.InCreation,
@@ -285,7 +292,7 @@ public sealed record SeatView
     /// <see cref="SeatView"/> record allocations and <c>with</c> copies.
     /// </summary>
     internal static SeatView OfOrKeep(PlayerSeat seat, string factionId, PlayerRoster roster, long tick, int departedJoined,
-        bool charactersStayOnLeave, SeatView? kept)
+        SeatView? kept, Meitou.Data.GameDatabase? db = null)
     {
         var faction = seat.Faction;
         var invites = roster.Invites.Involving(seat.Id);
@@ -298,6 +305,7 @@ public sealed record SeatView
         var warProposals = roster.Wars.ProposalsForReadOnly(faction.Index, tick);
         var warPeaceOffers = roster.Wars.PeaceOffersForReadOnly(faction.Index, tick);
         var warJoinRequests = roster.Wars.JoinRequestsForReadOnly(faction.Index, tick);
+        var dismantleStash = faction.DismantleStash.View(db);
         IReadOnlyList<CharacterId> creationMembers = seat.CreationMembers ?? [];
 
         if (kept is not null)
@@ -317,9 +325,9 @@ public sealed record SeatView
                 && kept.Faction == faction.Index
                 && kept.FactionId == factionId
                 && kept.FactionName == faction.FactionName
+                && kept.FactionTag == faction.FactionTag
                 && kept.Mode == roster.Mode
                 && kept.DepartedJoined == departedJoined
-                && kept.CharactersStayOnLeave == charactersStayOnLeave
                 && invitesEq
                 && kept.NoPlayerShops == roster.Exchange.Disabled
                 && EqualityComparer<Trading.ExchangeView?>.Default.Equals(kept.Exchange, exchange)
@@ -332,6 +340,7 @@ public sealed record SeatView
                 && warPropEq
                 && warPeaceEq
                 && warJoinEq
+                && ReferenceEquals(kept.DismantleStash, dismantleStash)
                 && kept.Exists == faction.Exists
                 && kept.Money == faction.Money
                 && kept.InCreation == faction.InCreation
@@ -375,9 +384,9 @@ public sealed record SeatView
             Faction = faction.Index,
             FactionId = factionId,
             FactionName = faction.FactionName,
+            FactionTag = faction.FactionTag,
             Mode = roster.Mode,
             DepartedJoined = departedJoined,
-            CharactersStayOnLeave = charactersStayOnLeave,
             Invites = invites,
             NoPlayerShops = roster.Exchange.Disabled,
             Exchange = exchange,
@@ -390,6 +399,7 @@ public sealed record SeatView
             WarProposals = warProposals,
             WarPeaceOffers = warPeaceOffers,
             WarJoinRequests = warJoinRequests,
+            DismantleStash = dismantleStash,
             Exists = faction.Exists,
             Money = faction.Money,
             InCreation = faction.InCreation,

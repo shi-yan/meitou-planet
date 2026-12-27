@@ -1106,6 +1106,7 @@ public sealed partial class CombatSystem : IProjectileSource
             bool fightOff = FightOff(world.Characters, victimId, dc, ranged: true);
             world.SystemOf<AggroSystem>()?.Alarm(world, victimId, world.Characters.IdOf(p.Shooter));
             HitReplan(dc, world.Tick, fightOff);
+            BasherReplans(world, v, dc);
             if (fightOff && !CharacterFacts.GettingUp(dc, world.Tick) && dc.Bashing is null
                     && dc.Ai?.Goal?.Task.Type != Meitou.Data.Gameplay.Ai.TaskType.AssaultFortificationsPreferGates)
                 RetaliationSystem.FightOffAttacked(world, v, p.Shooter);

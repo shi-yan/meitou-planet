@@ -112,7 +112,7 @@ drop-in replacement that runs original content and mods unchanged.
   fragment shaders and verifies that compile-time specializations shrink SPIR-V.
 - macOS serves a window's events only from the main thread, the one that loads and draws, and shows the game as not responding after about
   2 s without them. Code that can hold that thread for over a second (a load step, a wait loop, a first-use build in the frame) follows
-  [The window on macOS](docs/metal-backend.md#the-window-on-macos); so does any change to how the Metal window is shown or goes full screen.
+  [The window on macOS](docs/metal-backend.md#the-window-on-macos); so does any change to how the game's window is shown or goes full screen.
 
 ## Graphics presets
 
@@ -121,6 +121,14 @@ drop-in replacement that runs original content and mods unchanged.
   measurement, not a guess); one that does not is the look's or listed in `QualityTiers.OutsideTiers` with why. A Faithful / Meitou
   switch is in the shared catalogue (`Enhancements`), so the Faithful look turns it off on both backends, unless it only saves work
   (`LookPresets.PerformanceSwitches`). `LauncherSchemaTests` fails on a setting placed on neither axis ([native-ui](docs/native-ui.md), "Quality").
+
+## Optional fixes
+
+- Never change intentional original behaviour or vanilla bugs unconditionally: verify whether the original game behaves the same way before
+  changing it, gate any divergence behind a `Fixes` setting (`WorldSwitch` / `UserConfig` with `Remaster: true` so Faithful turns it off),
+  and document both the original behaviour and the fix in [optional-fixes](docs/optional-fixes.md).
+- Reserve plain bug fixes (and plain "Fixed ..." changelog wording) for Meitou's own regressions against the original; in `CHANGELOG.md`,
+  describe optional fixes as optional settings so players know Faithful mode keeps the original behaviour.
 
 ## Player-facing text
 

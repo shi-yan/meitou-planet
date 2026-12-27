@@ -122,9 +122,8 @@ static class ContainerSections
     }
 
     /// <summary>
-    /// Whether <paramref name="actor"/> moves items of the section from where it stands: a character with an inventory within
-    /// <see cref="ContainerAccess.TradingRange"/> of the container, or one its mod lets reach it (<see cref="IContainerSource.Reaches"/>);
-    /// otherwise "Out of trading range." is posted (nothing for no character).
+    /// Whether <paramref name="actor"/> moves items of the section from where it stands: a character with an inventory that reaches the container
+    /// (<see cref="ContainerAccess.InTradingRange"/>, which posts why not otherwise; nothing for no character).
     /// </summary>
     internal static bool Reached(World world, in ContainerSpot spot, CharacterId actor)
     {

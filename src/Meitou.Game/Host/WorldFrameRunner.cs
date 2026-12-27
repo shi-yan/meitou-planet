@@ -90,6 +90,7 @@ sealed class WorldFrameRunner(GameHost host)
         }
         if (host.Player.CharacterEditor.EditorOpen)
         {
+            host.Modding.UpdateModsEditorFrame();
             host.Interiors.ClearSurfaceHide();
             host.CharacterEditor.Bar.DrawEditorScene(width, height);
             return;
@@ -111,10 +112,24 @@ sealed class WorldFrameRunner(GameHost host)
     {
         host.SyncReplicaEpoch();
         host.CameraSync.FollowPlanet(afterCamera: true);
+        SyncAutoSlowshift();
         FeedFrameClocks();
         UpdateFrameEffects(aspect);
         host.FactionDyePreview.SyncFrame();
         host.CustomStartPreview.SyncFrame();
+    }
+
+    /// <summary>
+    /// Syncs <see cref="WorldSession.AutoSlowshift"/> with <see cref="UserConfig.Downshift"/> for local interactive play (never on dedicated
+    /// servers, benches or duels).
+    /// </summary>
+    internal void SyncAutoSlowshift()
+    {
+        if (host.Session is WorldSession local)
+        {
+            local.AutoSlowshift = host.Config.Downshift && host.GameOptions.Listen is null && host.GameOptions.PlayBench is null
+                && !host.Duel.IsDuel;
+        }
     }
 
     /// <summary>
@@ -246,6 +261,8 @@ sealed class WorldFrameRunner(GameHost host)
     /// </summary>
     internal void StepSessionRequests(double frameDt)
     {
+        if (host.Servers.LeavesServerMods()) return;   // before a save the player picked could load with a server's mods
+
         host.SyncReplicaEpoch();
         host.CameraSync.FollowPlanet();
         host.SyncGearDyeMode();

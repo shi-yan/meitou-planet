@@ -1,3 +1,4 @@
+using System.Numerics;
 using Meitou.Data;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
@@ -88,7 +89,8 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
     /// </summary>
     double Delay(World world, string record, UniqueEntry entry)
     {
-        if (entry.State != UniqueState.Dead || world.Settings.Server is not { PoliceRespawnHours: > 0 } server)
+        float policeHours = world.Settings.Server?.PoliceRespawnFor(world.Players.Mode) ?? 0;
+        if (entry.State != UniqueState.Dead || policeHours <= 0)
             return world.BossRespawnHours;
 
         if (!_police.TryGetValue(record, out bool police))
@@ -97,7 +99,7 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
             _police[record] = police;
         }
 
-        return police ? server.PoliceRespawnHours : world.BossRespawnHours;
+        return police ? policeHours : world.BossRespawnHours;
     }
 
     /// <summary>
@@ -110,7 +112,7 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
         _heldByPlayer.Clear();
         _due.Clear();
         _holdingKnown = false;
-        if (world.BossRespawnHours <= 0 && world.Settings.Server is not { PoliceRespawnHours: > 0 }) return;
+        if (world.BossRespawnHours <= 0 && (world.Settings.Server?.PoliceRespawnFor(world.Players.Mode) ?? 0) <= 0) return;
 
         List<string>? due = null;
         foreach (var (recordId, e) in world.Uniques.All)
@@ -240,7 +242,7 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
     /// </summary>
     internal bool LostUnique(World world, Squad squad)
     {
-        if (world.BossRespawnHours <= 0 && world.Settings.Server is not { PoliceRespawnHours: > 0 }) return false;
+        if (world.BossRespawnHours <= 0 && (world.Settings.Server?.PoliceRespawnFor(world.Players.Mode) ?? 0) <= 0) return false;
 
         var posts = PostsOf(squad.TemplateId);
         if (posts.Count == 0) return false;
@@ -413,7 +415,7 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
     /// body is retired either way (<see cref="Retire"/>).
     /// <para>A boss left waiting for an unloaded town (the only outcome that reaches the town scan and keeps the boss due) is scanned again at the
     /// next step. The waiting outcomes change no platoon's <c>Pinned</c>, <c>Origin</c>, <c>Unmade</c> or <c>Guest</c> and add or remove none
-    /// (<see cref="HomeOutOfWorld"/> sets only <see cref="Platoon.AwaitsLeave"/>), so the step's <see cref="HoldingSquads"/> set stays current for
+    /// (<see cref="HomeOutOfWorld"/> sets only <see cref="Platoon.AwaitsLeave"/> and <see cref="Platoon.Position"/>), so the step's <see cref="HoldingSquads"/> set stays current for
     /// the next boss.</para>
     /// </summary>
     void Return(World world, string recordId)
@@ -614,19 +616,30 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
 
     /// <summary>
     /// Whether a platoon out of the world is a home of the unique: a town's own NPC platoon (<see cref="HomePlatoon"/>) of a template that names
-    /// it. The unique waits for it to come in.
+    /// it. The unique waits for it to come in. Every matching regenerating stand-in has its wait cleared and its position returned to its home town
+    /// so a carried-off or duplicate empty stand-in cannot block the boss's return at the town.
     /// </summary>
     bool HomeOutOfWorld(World world, string recordId)
     {
+        bool found = false;
         foreach (var p in world.Platoons.All)
         {
             if (p.State == PlatoonState.Loaded || RoleIn(p.TemplateId, recordId) is null || !HomePlatoon(world, p)) continue;
 
-            if (p.Regenerate) p.AwaitsLeave = false;
-            return true;
+            if (p.Regenerate)
+            {
+                p.AwaitsLeave = false;
+                if ((uint)p.Origin < (uint)data.Sites.Count)
+                {
+                    var site = data.Sites[p.Origin];
+                    p.Position = new Vector2(site.Position.X, site.Position.Z);
+                }
+            }
+
+            found = true;
         }
 
-        return false;
+        return found;
     }
 
     /// <summary>

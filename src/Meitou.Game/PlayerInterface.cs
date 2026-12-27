@@ -424,6 +424,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     internal Ui.ExchangeWindow Exchange => field ??= new(this);
     /// <summary>
+    /// The claimable temporary inventory for admin-dismantled building ingredients and its top banner.
+    /// </summary>
+    internal Ui.DismantleStashWindow DismantleStash => field ??= new(this);
+    /// <summary>
     /// The level editor (docs/game/level-editor.md).
     /// </summary>
     internal LevelEditorPanel LevelEditorPanel => field ??= new(this);
@@ -580,9 +584,34 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
 
     /// <summary>
     /// The interface's scale: the window's height over the 1080 lines the layouts' pixel sizes and fonts are made for, times
-    /// <see cref="InterfaceScale"/>.
+    /// <see cref="InterfaceScale"/>, or <see cref="HudScale"/> while the classic HUD is arranged (<see cref="ArrangingHud"/>).
     /// </summary>
-    internal float UiScale => Height / 1080f * InterfaceScale;
+    internal float UiScale => ArrangingHud ? HudUiScale : Height / 1080f * InterfaceScale;
+
+    /// <summary>
+    /// The interface scale the classic interface's HUD takes: the setting's up to 100%. Its panels lie side by side over the whole width of the screen
+    /// (Kenshi_MainPanel.layout), so they have no room to grow, and larger text would only be cut by them.
+    /// </summary>
+    internal float HudScale => UiMode == UiMode.Faithful ? MathF.Min(1, InterfaceScale) : InterfaceScale;
+
+    /// <summary>
+    /// <see cref="UiScale"/> at <see cref="HudScale"/>.
+    /// </summary>
+    internal float HudUiScale => Height / 1080f * HudScale;
+
+    /// <summary>
+    /// While set, <see cref="UiScale"/> and the measures of text are <see cref="HudScale"/>'s: whatever is arranged then lies in the classic
+    /// interface's HUD panels and is painted at that scale (<see cref="UiControl.InterfaceScale"/>).
+    /// </summary>
+    bool ArrangingHud
+    {
+        get;
+        set
+        {
+            field = value;
+            if (UiPainter is not null) UiPainter.InterfaceScale = value ? HudScale : InterfaceScale;
+        }
+    }
 
     /// <summary>
     /// An inventory cell's dimensions from the loaded skin, scaled with the interface.
@@ -728,6 +757,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The button during play (<see cref="UserConfig.FeedbackButton"/>); off, it still shows on the title and with the game menu open.
     /// </summary>
     public bool FeedbackButtonInPlay { get; set; } = true;
+    /// <summary>
+    /// Whether the main menu checks tracked feedback issues on GitHub for new activity (<see cref="UserConfig.FeedbackCheckActivity"/>).
+    /// </summary>
+    public bool FeedbackCheckActivity { get; set; } = true;
 
     /// <summary>
     /// The original's <c>Show names</c> option (<c>FUN_1406e2fd0</c>): off, the name tag keeps only its icons.
@@ -767,6 +800,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// (<see cref="UserConfig.PlayerTagRange"/>; 0 hides them).
     /// </summary>
     public float PlayerTagRange { get; set; } = UserConfig.DefaultPlayerTagRange;
+
+    /// <summary>
+    /// On-screen player character threshold above which overlapping multiplayer overhead name tags collapse to small faction dots
+    /// (<see cref="UserConfig.PlayerTagDots"/>).
+    /// </summary>
+    public int PlayerTagDots { get; set; } = UserConfig.DefaultPlayerTagDots;
 
     /// <summary>
     /// The <c>font size2</c> option: points added to every GUI font's default height (applied to the painter once it exists).
@@ -878,14 +917,25 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     internal bool HostsServer => MultiplayerDialog.Joins?.HostsServer == true;
 
     /// <summary>
+    /// Whether any of the player's characters would stay in the server's world if the player left now (<see cref="IServerJoin.CharactersStayOnLeave"/>);
+    /// asked when a leave or exit dialog opens.
+    /// </summary>
+    internal bool CharactersStayOnLeave => MultiplayerDialog.Joins?.CharactersStayOnLeave == true;
+
+    /// <summary>
     /// A confirmation box: <paramref name="action"/> on <paramref name="yes"/>, an optional middle button, and <paramref name="cancel"/>;
-    /// <paramref name="large"/>: drawn bigger (<see cref="FrontendScreens.Confirmation.Large"/>).
+    /// <paramref name="large"/>: drawn bigger (<see cref="FrontendScreens.Confirmation.Large"/>); <paramref name="confirmUnlockAt"/>: optional
+    /// <see cref="System.Diagnostics.Stopwatch"/> timestamp before which <paramref name="yes"/> stays disabled with a countdown.
     /// </summary>
     internal void Confirm(string title, string text, Action action, string yes = "YES",
-        (string Caption, Action Act)? middle = null, string cancel = "CANCEL", bool large = false)
+        (string Caption, Action Act)? middle = null, string cancel = "CANCEL", bool large = false, long confirmUnlockAt = 0)
     {
         Frontend.PendingConfirmation = new(TitleMenu.UpperTr(title), Loc.Tr(text), action, TitleMenu.UpperTr(yes),
-            middle is { } m ? (TitleMenu.UpperTr(m.Caption), m.Act) : null, TitleMenu.UpperTr(cancel)) { Large = large };
+            middle is { } m ? (TitleMenu.UpperTr(m.Caption), m.Act) : null, TitleMenu.UpperTr(cancel))
+        {
+            Large = large,
+            ConfirmUnlockAt = confirmUnlockAt,
+        };
         FaithfulScreens.Open("message");
     }
 
@@ -895,12 +945,27 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// calling <paramref name="confirm"/>.
     /// </summary>
     internal void PromptText(string title, string hint, string placeholder, string initial, int maxLength, Action<string> confirm,
-        string ok, string cancel, (string Caption, Action Act)? middle = null, Title.MessagePalette? palette = null)
+        string ok, string cancel, (string Caption, Action Act)? middle = null, Title.MessagePalette? palette = null, bool masked = false)
     {
-        var input = new Title.MessageTextInput(hint, placeholder, initial, maxLength, palette);
+        var input = new Title.MessageTextInput(hint, placeholder, initial, maxLength, palette, masked);
         Frontend.PendingConfirmation = new(title, "", () => confirm(input.Text), ok, middle, cancel) { TextInput = input };
         FaithfulScreens.Open("message");
         FaithfulScreens.SetText("message", Title.MessageTextInput.Box, initial);
+        UpdateMenuPause();
+    }
+
+    /// <summary>
+    /// A single scrollable message box listing clickable links (<see cref="Title.MessageLinkList"/>); clicking a link opens it in the browser
+    /// without closing the box, and <paramref name="ok"/> closes it.
+    /// </summary>
+    internal void ShowLinks(string title, string intro, IReadOnlyList<Title.MessageLink> links, string ok = "OK")
+    {
+        Frontend.PendingConfirmation = new(TitleMenu.UpperTr(title), "", () => { }, TitleMenu.UpperTr(ok))
+        {
+            OkOnly = true,
+            Links = new Title.MessageLinkList(Loc.Tr(intro), links),
+        };
+        FaithfulScreens.Open("message");
         UpdateMenuPause();
     }
 
@@ -992,7 +1057,8 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
 
     /// <summary>
     /// The interface's frame before anything is drawn: its size, then what it follows each frame (sounds, the stat hover, the biome banner, the
-    /// notices, the chat, prospecting, the tutorials and the stealth arrows). A <c>--no-gpu</c> run calls it alone, then arranges the controls.
+    /// notices, the translation service's failures, the chat, prospecting, the tutorials and the stealth arrows). A <c>--no-gpu</c> run calls it
+    /// alone, then arranges the controls.
     /// </summary>
     public void PollFrame(int width, int height)
     {
@@ -1003,6 +1069,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         BiomeBanner.PollBiome();
         PvpZoneBanner.Poll();
         TownShops.Poll();
+        foreach (string failure in MachineTranslationSetup.TakeFailureNotices()) Notice(failure, error: true);
         MessageRoller.PollNotice();
         Chat.Poll();
         Frontend.Poll();
@@ -1015,6 +1082,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         TutorialWindow.PollTutorials();
         StealthView.UpdateStealthArrows();
         Host.Replica.ModParityPrompt.Poll(this);
+        Host.FeedbackActivity.Poll(this);
     }
 
     /// <summary>
@@ -1473,6 +1541,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     public bool CtrlHeld, AltHeld;
     /// <summary>
+    /// Whether the Highlight key's view shows: held, or switched on with Highlight toggles (<see cref="UserConfig.HighlightToggles"/>).
+    /// </summary>
+    public HighlightLatch Highlight { get; } = new();
+    /// <summary>
     /// Counts the input the interface took (keys, clicks, text, the wheel): any of it can change what the base shows.
     /// </summary>
     internal int UiInput;
@@ -1735,8 +1807,8 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     }
 
     /// <summary>
-    /// A left press past the HUD's own handlers: the interface, the debug world click, a ground item's label, the build mode, else the start of
-    /// a selection drag; always taken.
+    /// A left press past the HUD's own handlers: the interface, the debug world click, the level editor, a ground item's label, the build mode, else
+    /// the start of a selection drag; always taken.
     /// </summary>
     bool LeftDown(Vector2 p, bool alt, bool ctrl, bool shift)
     {
@@ -1750,14 +1822,15 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
                 && worldClick(Ray(p) is { } wr ? Picking.MoveHit(wr.Origin, wr.Direction) : null))
             return true;
 
-        // A ground item's name label (shown while Highlight is held) takes the left press; its release over it is the item's pick-up
+        if (LevelEditorPanel.LevelEditor && LevelEditorPanel.WorldPress(p, ctrl, shift)) return true;
+
+        // A ground item's name label takes the left press; its release over it is the item's pick-up
         // (FUN_1401638f0).
         if (GroundItemPicks.LabelAt(p) is { } label)
         {
             GroundItemPicks.LabelPress = label;
             return true;
         }
-        if (LevelEditorPanel.LevelEditor && LevelEditorPanel.WorldPress(p, ctrl, shift)) return true;
         if (Build.BuildClick()) return true;
 
         // Alt + Left-click drag in the 3D world opens the radial tactical ping menu in multiplayer.
@@ -1800,9 +1873,9 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
 
         // Alt + right click on a downed or dead character, not a living one of the player's (TakesAll): the nearest selected loots it (take all).
         // Ctrl + right click: picks it up, or puts it down when a selected character carries it. A plain right click on one of your own downed
-        // characters that needs no first aid picks it up too (the original's quick right click). A ground item's name label (shown while Alt is
-        // held) is drawn over everything: a click on it is the item's, never the body lying beside it.
-        var downed = (alt || ctrl) && GroundItemPicks.LabelAt(p) is null ? Picking.PickDowned(p) : null;
+        // characters that needs no first aid picks it up too (the original's quick right click). A name label Highlight shows is drawn over
+        // everything: a click on it is the item's, never the body lying beside it.
+        var downed = (alt || ctrl) && GroundItemPicks.HighlightLabelAt(p) is null ? Picking.PickDowned(p) : null;
         if (alt && downed is { } loot && TakesAll(loot) && SelectedIds() is { Count: > 0 })
             Say(new Simulation.Carrying.LootOrder([], loot) { Tick = Session.CommandTick });
         else if (ctrl && downed is { } body && OrderTakers().Where(c => c.Carrying == body).Select(c => c.Id).ToArray() is { Length: > 0 } carriers)
@@ -1935,7 +2008,8 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// stealth KO; else talk when it has something to say (a trader with no Trade line trades), otherwise nothing (<c>green</c> pointer when allied
     /// to the lead). With only animals selected only the hostile rows apply (<see cref="HostileQuickOrder"/>).
     /// </summary>
-    internal (string Pointer, CharacterId Target, Action? Do)? QuickOrderFor(CharacterSnapshot c, IReadOnlyList<CharacterId> selection)
+    internal (string Pointer, CharacterId Target, Action? Do)? QuickOrderFor(CharacterSnapshot c, IReadOnlyList<CharacterId> selection,
+        bool sneak = true)
     {
         var characters = Session.CurrentSnapshot.Characters;
         if (NearestTo(c, characters, o => selection.Count > 0 ? selection.Contains(o.Id) : IsViewers(o)) is not { } lead) return null;
@@ -1963,7 +2037,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             return ("attk", id, AttackClick(c, selection, lead, tick));
         }
 
-        if (!IsViewers(c) && PointerPanel.Hostile(c)) return HostileQuickOrder(c, selection, lead, doer, loot, animalsOnly);
+        if (!IsViewers(c) && PointerPanel.Hostile(c)) return HostileQuickOrder(c, selection, lead, doer, loot, animalsOnly, sneak);
         if (animalsOnly) return null;
         if (IsViewers(c))
         {
@@ -1982,7 +2056,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             if (!carried) return lead.Id == id ? null : ("lift", id, One(() => Say(new Simulation.Carrying.PickUpOrder([], id) { Tick = tick })));
             return lead.Carrying == id ? ("lift", id, One(() => Say(new Simulation.Carrying.PutDownOrder([doer]) { Tick = tick }))) : null;
         }
-        bool sneaking = c.CanStealthKo;
+        bool sneaking = sneak && c.CanStealthKo;
         if (down) return (c.NoLootGuilt ? "search" : "scavenge", id, loot);
         if (sneaking)
         {
@@ -2009,14 +2083,14 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// (<paramref name="animalsOnly"/>) a downed or imprisoned one gives nothing and a standing one is attacked even when it would talk.
     /// </summary>
     (string Pointer, CharacterId Target, Action? Do)? HostileQuickOrder(CharacterSnapshot c, IReadOnlyList<CharacterId> selection,
-        CharacterSnapshot lead, CharacterId doer, Action? loot, bool animalsOnly)
+        CharacterSnapshot lead, CharacterId doer, Action? loot, bool animalsOnly, bool sneak)
     {
         var id = c.Id;
         long tick = Session.CommandTick;
         Action? One(Action a) => doer.IsNone ? null : a;
 
         if (c.Down) return animalsOnly ? null : ("search", id, loot);
-        if (c.CanStealthKo) return SneakOrder(c, loot, One(() => Say(new Simulation.Carrying.StealthKoOrder([doer], id) { Tick = tick })));
+        if (sneak && c.CanStealthKo) return SneakOrder(c, loot, One(() => Say(new Simulation.Carrying.StealthKoOrder([doer], id) { Tick = tick })));
         if (c.Prison is not null) return animalsOnly ? null : ("search", id, loot);
         if (animalsOnly || c.InCombat || !(c.IsDiplomat || c.Slave is { State: 1 }) || !c.CanTalk)
             return ("attk", id, selection.Count == 0 ? null : AttackClick(c, selection, lead, tick));
@@ -2153,6 +2227,9 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         }
         else
         {
+            // An item nearer than any character ends the click: nothing is selected and nothing cleared.
+            if (Picking.ClickedItem(p) is not null) return;
+
             // A click on another faction's character shows it in the information and medical panels and keeps the squad's selection
             // (docs/game/ui-screens.md section 4). Shift keeps the selection, a click on your own or on the ground clears the inspection.
             // Without Shift the nearest character under the cursor takes the click, the player's or another's, as the original's one ray does
@@ -2350,7 +2427,13 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         Session is ClientSession { PlanetMap: not null } ? RosterSnapshot.Characters.FirstOrDefault(c => c.Id == id && IsViewers(c)) : null;
 
     /// <summary>
-    /// Places the camera's pivot on a character, keeping the view, and follows it (unless <paramref name="follow"/> is false).
+    /// The character focused since the interior view last looked: its floor becomes the viewed floor (<see cref="Host.WorldSync.InteriorView"/>).
+    /// </summary>
+    internal CharacterId? FloorFocus { get; set; }
+
+    /// <summary>
+    /// Places the camera's pivot on a character, keeping the view, shows its floor and follows it. With <paramref name="follow"/> false (a dialogue's
+    /// cut to an announcer) only the pivot moves and the floor in view stays, as in the original (<c>FUN_1407f2ab0</c>).
     /// </summary>
     internal void CentreOn(CharacterId id, bool follow = true)
     {
@@ -2368,8 +2451,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { } c) return;
         var view = Session.Camera.Current;
         c = Carrier(c);
-        Session.Camera.Place(new Vector2(c.Position.X, c.Position.Z), view.Yaw, view.Pitch, view.Distance, c.Position.Y);
+        var pos = c.InBed && Host.WorldSync.CharacterFeed.BedPositionNear(Session.CurrentSnapshot.Beds, c.Position) is { } bedPos
+            ? bedPos
+            : c.Position;
+        Session.Camera.Place(new Vector2(pos.X, pos.Z), view.Yaw, view.Pitch, view.Distance, pos.Y);
         Follow = follow ? id : null;
+        if (follow) FloorFocus = id;
     }
 
     /// <summary>

@@ -76,10 +76,21 @@ public static class SaveLoader
     public const string FactionColourKey = "meitou faction color";
 
     /// <summary>
+    /// Meitou-only CAMERA string: the player faction's custom 3-letter multiplayer tag (<see cref="Player.PlayerFaction.FactionTag"/>).
+    /// </summary>
+    public const string FactionTagKey = "meitou faction tag";
+
+    /// <summary>
     /// Meitou-only CAMERA string, written only when not empty: the MAP_ITEM ids the player faction read under Learn in place, joined by <c>|</c>
     /// (<see cref="Player.PlayerFaction.MapsRead"/>). The original ignores it.
     /// </summary>
     public const string MapsReadKey = "meitou maps read";
+
+    /// <summary>
+    /// Meitou-only CAMERA string, written only when non-empty: JSON-encoded admin-dismantled building stash for the first player faction
+    /// (<see cref="Construction.DismantleStash"/>). The original ignores it.
+    /// </summary>
+    public const string DismantleStashKey = "meitou dismantle stash";
 
     /// <summary>
     /// Loads <paramref name="save"/> into <paramref name="world"/> (see the class summary); returns what the load kept and noted.
@@ -101,6 +112,7 @@ public static class SaveLoader
         RestoreLootRecovery(world, save, loaded);
         PlanetSave.Restore(world, save.Planet);
         RestoreTerrain(world, save, loaded);
+        RestoreDeadEnds(world, save, loaded);
 
         // The world's clock is the save's from the start: the first tick (run before the host sets it) makes the zones' saved platoons, whose
         // absolute hours (a shop's next restock) are read against it.
@@ -221,6 +233,15 @@ public static class SaveLoader
     }
 
     /// <summary>
+    /// The dead ends the player's groups have found (docs/game/group-travel.md). An unreadable file gives none, with a note.
+    /// </summary>
+    static void RestoreDeadEnds(World world, SaveGame save, LoadedSave loaded)
+    {
+        if (!world.DeadEnds.Load(save.DeadEnds))
+            loaded.Notes.Add($"{SaveFolder.DeadEndsName} could not be read; groups find their dead ends anew.");
+    }
+
+    /// <summary>
     /// Notes the data files the save was made with that this game does not load.
     /// </summary>
     static void NoteMissingMods(SaveCamera camera, PopulationData data, LoadedSave loaded)
@@ -263,6 +284,10 @@ public static class SaveLoader
             camera.PlayerFactionName is { Length: > 0 } savedName && playerIndex >= 0 && savedName != data.FactionRecord(playerIndex).Name
                 ? savedName
                 : null;
+        world.Player.FactionTag =
+            camera.Record.Strings.TryGetValue(FactionTagKey, out var savedTag) && savedTag.Length > 0
+                ? PlayerSystem.NormalizeFactionTag(savedTag)
+                : null;
         world.Player.FactionColour =
             camera.Record.Strings.TryGetValue(FactionColourKey, out var savedColour) && savedColour.Length > 0
                 ? savedColour
@@ -278,6 +303,8 @@ public static class SaveLoader
         LineUseSave.Read(camera.Record, world, data.Dialogue);
         if (camera.Record.Strings.GetValueOrDefault(MapsReadKey) is { Length: > 0 } mapsRead)
             world.Player.Seat.Faction.SetMapsRead(mapsRead.Split('|', StringSplitOptions.RemoveEmptyEntries));
+        if (camera.Record.Strings.GetValueOrDefault(DismantleStashKey) is { Length: > 0 } dismantleStash)
+            world.Player.Seat.Faction.DismantleStash.DecodeJson(dismantleStash);
         LoadTownKnowledge(save, data, world.Player);
         world.Player.KnownFactions = KnownFactions(playerFaction, data, world.Player, options);
         LoadUniques(camera.Record, data, world.Uniques);
@@ -449,6 +476,7 @@ public static class SaveLoader
                 site.KeepUnknownReplacement(replacement);
         }
 
+        world.Fixtures.SwapsFromSave(world, data, save, context.TownStates);   // the buildings their factions have there
         world.Fixtures.LayoutsFromSave(world, data, save, context.Handles);   // the layouts the original furnished the saved buildings with
         world.Fixtures.RuinsFromSave(world, data);
 
@@ -524,7 +552,7 @@ public static class SaveLoader
 
         foreach (var child in world.Platoons.All)
         {
-            if (child is not { Origin: >= 0, Dead: false, Saved: { Pinned: false, SplitOff: false } saved }) continue;
+            if (child is not { Origin: >= 0, Dead: false, Saved: { Pinned: false, Separated.IsNull: true } saved }) continue;
             if (saved.Members.Count != 1 || !saved.Source.Record.Bools.GetValueOrDefault(SaveCapture.RoamsKey)) continue;
             if (saved.Source.Record.Strings.GetValueOrDefault("currentPackage") != PopulationSystem.CapturedPackage) continue;
 
@@ -897,10 +925,21 @@ public static class SaveLoader
             Target = MissionTownOf(platoon.Record, data),
             Guest = platoon.Record.Bools.GetValueOrDefault(SavedPlatoon.GuestKey),
             Regenerate = remade,
+            MovedOut = !travels && MovedOut(platoon.Record),
         };
         ReadSavedState(p, platoon);
         Register(world, platoon, loaded, context, p, sp, unmade, travels);
     }
+
+    /// <summary>
+    /// Whether a town's platoon had its house bought (<see cref="Platoon.MovedOut"/>), as the original's purchase and
+    /// <see cref="SaveCapture"/> leave its record: a resident (<c>is resident</c>, <c>sqt</c> 1), not persistent, no <c>homebuilding</c>, not declared
+    /// dead (which clears <c>persistent</c> too). A <c>slaves</c> squad counts in the same pool and takes over its owner's <c>persistent</c>, but it
+    /// is no resident.
+    /// </summary>
+    static bool MovedOut(FcsRecord record) =>
+        record.Bools.GetValueOrDefault("is resident") && record.Ints.GetValueOrDefault("sqt", 2) == 1
+        && !record.Bools.GetValueOrDefault("persistent", true) && !record.Bools.GetValueOrDefault("dead") && Hand.Read(record, "homebuilding").IsNull;
 
     /// <summary>
     /// The squad template a saved NPC platoon is made from: the one it names, or "blank squad" when the data holds no such template
@@ -1120,11 +1159,15 @@ public static class SaveLoader
     {
         string template = platoon.SquadTemplate;
 
+        // A captive split off its squad (the "captured NPC" package, FUN_14079c1c0) is made at its own place, its cage's, not with its town (#1271).
+        if (platoon.Record.Strings.GetValueOrDefault("currentPackage") == PopulationSystem.CapturedPackage) return true;
+
+        // A resident with a home building is never a roaming squad; a stale RoamsKey from an older save must not strip its HomeBuilding.
+        if (platoon.Record.Bools.GetValueOrDefault("is resident") && IsResident(platoon)) return false;
+
         // One Meitou saved as roaming roams (SaveCapture.RoamsKey): the package it ran when saved may be the bar's of a town it had stopped in.
         if (platoon.Record.Bools.GetValueOrDefault(SaveCapture.RoamsKey)) return true;
 
-        // A captive split off its squad (the "captured NPC" package, FUN_14079c1c0) is made at its own place, its cage's, not with its town (#1271).
-        if (platoon.Record.Strings.GetValueOrDefault("currentPackage") == PopulationSystem.CapturedPackage) return true;
         if (platoon.Record.Bools.GetValueOrDefault("is resident")) return false;
 
         // `sqt` 1 is the town's resident pool (residents and bar squads, docs/formats/save.md "PLATOON keys"): the platoon belongs to its town,
@@ -1203,8 +1246,10 @@ public static class SaveLoader
             return true;   // nothing to make: it stays in the save as it is
 
         var kind = nest is null ? WildKind.Sector : WildKind.Nest;
-        var sp = new SavedPlatoon { Source = platoon, Pinned = false, Wild = kind, Nest = nest,
-            Anchor = new Vector2(platoon.Position.X, platoon.Position.Z) };
+        var anchor = new Vector2(platoon.Position.X, platoon.Position.Z);
+        if (context.MeitouWritten && hasCharacters && DivergedWildAnchor(platoon, anchor) is { } repaired) anchor = repaired;
+
+        var sp = new SavedPlatoon { Source = platoon, Pinned = false, Wild = kind, Nest = nest, Anchor = anchor };
         AddMembers(sp, platoon);
 
         string? saved = platoon.Record.Strings.TryGetValue("currentPackage", out var current) && current.Length > 0 ? current : null;
@@ -1220,7 +1265,7 @@ public static class SaveLoader
             Faction = faction,
             Key = KeyOf(platoon),
             Size = Math.Max(platoon.CharCount, platoon.Characters.Count),
-            Position = new Vector2(platoon.Position.X, platoon.Position.Z),
+            Position = anchor,
             State = PlatoonState.Unloaded,
             Package = package?.Id,
             Job = job,
@@ -1300,6 +1345,25 @@ public static class SaveLoader
         }
 
         return -1;
+    }
+
+    /// <summary>
+    /// Repairs a Meitou-written wild platoon whose saved PLATOON anchor diverged far from all of its living members (e.g. an escaped slave saved
+    /// while unloaded before #3790): returns the first living member's XZ when every living member stands more than 100 units from
+    /// <paramref name="anchor"/>, else null.
+    /// </summary>
+    static Vector2? DivergedWildAnchor(SavePlatoon platoon, Vector2 anchor)
+    {
+        Vector2? firstLiving = null;
+        foreach (var sc in platoon.Characters)
+        {
+            if (sc.Medical?.Bools.GetValueOrDefault("dead") == true) continue;
+            var xz = new Vector2(sc.Position.X, sc.Position.Z);
+            if (Vector2.DistanceSquared(xz, anchor) <= 100f * 100f) return null;
+            firstLiving ??= xz;
+        }
+
+        return firstLiving;
     }
 
     /// <summary>

@@ -407,7 +407,7 @@ public sealed class CharacterCold
     internal int PathAskAhead { get; set; } = int.MaxValue;
 
     /// <summary>
-    /// Times the walker was stopped on the provisional part since a long route last gained a navmesh part
+    /// Times the walker was stopped on the provisional part since a long route last gained a navmesh part of more than a stride
     /// (<see cref="MovementSystem.ProvisionalBlockedLimit"/>).
     /// </summary>
     public int ProvisionalBlocked { get; set; }
@@ -1181,6 +1181,12 @@ public sealed class CharacterCold
         bool HasStatsObject, object? Armour, long ShownRevision)? CachedHealthParts;
 
     /// <summary>
+    /// Last published viewer-independent inventory grid view (<see cref="CharacterSnapshot.ItemGrid"/>), reused when every grid summary and item
+    /// matches so unchanged inventory grids keep reference identity across sends.
+    /// </summary>
+    internal InventoryView? CachedInventoryView;
+
+    /// <summary>
     /// The key of the turret the character mans this tick (set by the combat system's serial step, docs/simulation.md "Combat", turrets; null: none).
     /// Derived every tick; not saved, not hashed.
     /// </summary>
@@ -1253,7 +1259,7 @@ public sealed class CharacterCold
     public float SteerSpeed { get; set; }
 
     /// <summary>
-    /// The nav agent's own speed along its path, moved toward the wanted one at <see cref="MovementSystem.PathAcceleration"/>. A turn slows the step
+    /// The nav agent's own speed along its path, moved toward the wanted one at <see cref="MovementSystem.PathAcceleration(CharacterCold)"/>. A turn slows the step
     /// it takes, not this, so a walker taking a bend does not lose its pace bit by bit; 0 when it stands, lies or is held.
     /// </summary>
     public float AgentSpeed { get; set; }
@@ -1782,6 +1788,16 @@ public sealed class CharacterCold
     public bool KnockoutHeard { get; set; }
 
     /// <summary>
+    /// Unused; retained for 0.51.0 public API compatibility.
+    /// </summary>
+    public int KnockoutExtra { get; set; }
+
+    /// <summary>
+    /// Unused; retained for 0.51.0 public API compatibility.
+    /// </summary>
+    public bool KnockoutMissed { get; set; }
+
+    /// <summary>
     /// The <see cref="CharacterTask.PickUp"/> is a kidnap (<see cref="Carrying.PickUpOrder.Kidnap"/>): the lift rolls
     /// <see cref="Carrying.CarrySystem.KidnapChance"/> first.
     /// </summary>
@@ -1943,6 +1959,11 @@ public sealed class CharacterCold
     /// animal's <see cref="Combat.CombatSystem.AnimalGetUpSeconds"/>, after the clip; Character +0x278 isCurrentlyGettingUp).
     /// </summary>
     public long GettingUpUntil { get; set; }
+
+    /// <summary>
+    /// A get-up order that has not started yet (<see cref="Combat.BodyOrders.StandByOrder"/>). Not saved; hashed while set.
+    /// </summary>
+    internal Combat.GetUpWait GetUpWait { get; set; }
 
     /// <summary>
     /// <see cref="RunSpeed"/> once something wrote it; null until then.
@@ -2175,6 +2196,12 @@ public sealed class CharacterCold
     /// Pending server prosthetics and inactivity clocks, allocated only while needed.
     /// </summary>
     internal Population.NpcRecoveryState? Recovery { get; set; }
+
+    /// <summary>
+    /// Game hour (<see cref="World.GameHours"/>) when this unhired generic bar recruit's despawn clock started
+    /// (<see cref="Population.BarRecruitRespawn"/>); below 0 when unset. Saved by <see cref="Saving.BarRecruitSave"/>. Hashed only while set.
+    /// </summary>
+    internal double BarRecruitSince { get; set; } = -1;
 
     /// <summary>
     /// The backing store of <see cref="KidnapVictim"/>.
@@ -2489,10 +2516,17 @@ public sealed class CharacterCold
 
     /// <summary>
     /// A walker's way through the locked door <see cref="Bashing"/> names (rows 80 / 78 unlock it when it is the walker's, 287 / 81 bash it;
-    /// docs/game/locks.md "Locked doors on the way"): the walk's goal and speed, taken up again once the door is open. Null for any other bash.
+    /// docs/game/locks.md "Locked doors on the way"): the goal and speed of the walk, which goes on once the door is open. Null for any other bash.
     /// Hashed with <see cref="Bashing"/>.
     /// </summary>
     public (System.Numerics.Vector2 Goal, byte Mode)? DoorWay { get; set; }
+
+    /// <summary>
+    /// The spot in front of the door of its <see cref="DoorWay"/> the character's paths go to until it is there, at the height of the leaf's foot;
+    /// <see cref="CharacterHot.Goal"/> stays the walk's own goal, by which the walk's owner knows it (<see cref="Movement.MovementSystem.LegGoal"/>).
+    /// Null while no way sends it to a door. Hashed with <see cref="DoorWay"/>.
+    /// </summary>
+    internal System.Numerics.Vector3? DoorSpot { get; set; }
 
     /// <summary>
     /// What holds the walker on its <see cref="DoorWay"/>, and the provenance of the walk it began on (<see cref="Running"/> then): the way is a step of
@@ -3423,6 +3457,11 @@ public sealed class CharacterTable
     /// </summary>
     internal TaskSlots TaskSlots(CharacterTask task) => new(this, (byte)task);
 
+    /// <summary>
+    /// The living slots whose <see cref="Next"/> task equals <paramref name="first"/> or <paramref name="second"/>, ascending.
+    /// </summary>
+    internal TwoTaskSlots TaskSlots(CharacterTask first, CharacterTask second) => new(this, (byte)first, (byte)second);
+
     #endregion
 
     /// <summary>
@@ -3565,9 +3604,22 @@ public sealed class CharacterTable
     }
 
     /// <summary>
-    /// Copies <paramref name="slot"/> from the next buffer to the previous buffer outside a tick (for load-time adjustments before tick 1).
+    /// Copies <paramref name="slot"/> from the next buffer to the previous buffer: outside a tick for load-time adjustments before tick 1, in one
+    /// for a character made in it, which has no last tick's state, that leaves in the same tick (<c>PopulationSystem.Unload</c>).
     /// </summary>
     internal void SyncPrevious(int slot) => _previous[slot] = _next[slot];
+
+    /// <summary>
+    /// Brings the state being computed level with the last tick's, at a tick boundary: until the next tick begins it is the state of the tick
+    /// before, so <see cref="TryResolveNext"/> misses a character made in the last tick and finds one removed in it. A save calls it before it
+    /// reads the world (<see cref="Saving.SaveCapture.BeginState"/>).
+    /// </summary>
+    internal void Settle()
+    {
+        if (_inTick) throw new InvalidOperationException("the table is settled at a tick boundary only");
+
+        Array.Copy(_previous, _next, _highWater);
+    }
 
     /// <summary>
     /// Adds a character; call only from the serial phases (inputs, commit, slow world) or before the first tick. The slot is the
@@ -3792,6 +3844,7 @@ public sealed class CharacterTable
         hasher.Add(k.Role);
         hasher.Add(k.FollowPathTime);
         if (k.StandingUp) hasher.Add(0x5374556E);
+        if (k.GetUpWait != Combat.GetUpWait.None) hasher.Add(0x47557700 + (int)k.GetUpWait);
         if (k.LeavingBed)
         {
             hasher.Add(0x4C766742);
@@ -4131,6 +4184,11 @@ public sealed class CharacterTable
         if (k.FormerVendor) hasher.Add(0x46566E64);
         if (k.FormerUnique) hasher.Add(0x46556E71);
         k.Stripped?.AddTo(ref hasher);
+        if (k.BarRecruitSince >= 0)
+        {
+            hasher.Add(0x42617252);
+            hasher.Add(k.BarRecruitSince);
+        }
         if (k.KidnapVictim) hasher.Add(0x4B696476);
         if (k.Freed) hasher.Add(0x46726564);
         if (k.Ordered) hasher.Add(0x4F72646E);
@@ -4190,6 +4248,13 @@ public sealed class CharacterTable
                 hasher.Add(way.Goal.X);
                 hasher.Add(way.Goal.Y);
                 hasher.Add((int)way.Mode);
+                if (k.DoorSpot is { } spot)
+                {
+                    hasher.Add(spot.X);
+                    hasher.Add(spot.Y);
+                    hasher.Add(spot.Z);
+                }
+
                 hasher.Add((int)k.DoorWayHold.By);
                 if (Locks.LockSystem.SameWalk(k.Running, k.DoorWayHold.Walk)) hasher.Add(0x57616C6B);
             }

@@ -25,7 +25,7 @@ internal sealed class OverviewPlotsTab
     const uint BaseId = 0x8200u;
 
     /// <summary>
-    /// Active filter mode: 0 = All, 1 = Owned, 2 = Rented, 3 = Rented out, 4 = Fee ledger.
+    /// Active filter mode (MP: 0 = All, 1 = Owned, 2 = Rented, 3 = Rented out, 4 = Fee ledger; SP: 0 = All, 1 = Outposts, 2 = Houses).
     /// </summary>
     int _filterMode;
 
@@ -85,12 +85,6 @@ internal sealed class OverviewPlotsTab
     static void DrawLedger(KitCanvas canvas, WorldSnapshot snapshot, UiRect r, float s)
     {
         var rows = snapshot.PropertyLedger;
-        if (rows.Count == 0)
-        {
-            canvas.KeyValueRow(new UiRect(r.X, r.Y, r.Width, 32f * s), Loc.Tr("No transactions yet"), "");
-            return;
-        }
-
         float column = r.Width / 3;
         float x = r.X;
         foreach (var (label, cats) in PropertyReceipts.Totals(rows))
@@ -100,7 +94,97 @@ internal sealed class OverviewPlotsTab
             x += column;
         }
 
-        var body = new UiRect(r.X, r.Y + 64f * s, r.Width, MathF.Max(1, r.Height - 64f * s));
+        float left = r.Width * 0.54f;
+        float gap = 12f * s;
+        var panel = new UiRect(r.X, r.Y + 64f * s, left, r.Height - 64f * s);
+        DrawAssessment(canvas, new UpkeepEstimate(snapshot), panel, s);
+
+        var history = panel with { X = r.X + left + gap, Width = r.Width - left - gap };
+        DrawTransactions(canvas, snapshot, history, s);
+    }
+
+    /// <summary>
+    /// Keep the rate and totals visible while scrolling the list of properties.
+    /// </summary>
+    static void DrawAssessment(KitCanvas canvas, UpkeepEstimate estimate, UiRect r, float s)
+    {
+        MeitouPanelHelpers.DrawWarmWell(canvas, r, 4f);
+        var row = new UiRect(r.X + 14 * s, r.Y + 8 * s, r.Width - 32 * s, 26 * s);
+        canvas.KeyValueRow(row, Loc.Tr("Property upkeep"), estimate.DailyTotal, canvas.Tokens.BrassLight, 15f);
+        row = row with { Y = row.Y + row.Height };
+        string rule = estimate.Rule;
+        canvas.KeyValueRow(row with { Height = 18 * s }, rule, "", fontSize: 11f, tooltip: rule);
+
+        row = row with { Y = row.Y + 18 * s };
+        string schedule = estimate.OutpostRule;
+        canvas.KeyValueRow(row with { Height = 18 * s }, schedule, "", fontSize: 11f, tooltip: schedule);
+
+        row = row with { Y = row.Y + row.Height + 10 * s };
+        DrawAssessmentRow(canvas, row, Loc.Tr("Property"), Loc.Tr("Value or tier"), Loc.Tr("Est. daily upkeep"), 11f);
+        canvas.Rule(row.X, row.Y + row.Height, row.Width, soft: true);
+
+        float bottom = r.Y + r.Height - 44 * s;
+        float top = row.Y + row.Height + 5 * s;
+        DrawAssessments(canvas, estimate, row with { Y = top, Height = bottom - top }, s);
+
+        canvas.Rule(row.X, bottom, row.Width, soft: true);
+        string total = Loc.Tr("c.{1,num}", estimate.Total);
+        DrawAssessmentRow(canvas, row with { Y = bottom + 6 * s }, Loc.Tr("Total"), total, estimate.DailyTotal, 13f);
+    }
+
+    /// <summary>
+    /// Aligned columns shared by the headings, individual assessments and totals.
+    /// </summary>
+    static void DrawAssessmentRow(KitCanvas canvas, UiRect row, string label, string value, string cost, float size)
+    {
+        float split = row.Width * 0.66f;
+        canvas.KeyValueRow(row with { Width = split }, label, value, fontSize: size);
+        canvas.KeyValueRow(row with { X = row.X + split, Width = row.Width - split }, "", cost, canvas.Tokens.BrassLight, size);
+    }
+
+    /// <summary>
+    /// Property names and locations alongside the assessment and daily share.
+    /// </summary>
+    static void DrawAssessments(KitCanvas canvas, UpkeepEstimate estimate, UiRect body, float s)
+    {
+        float height = 50 * s;
+        float content = estimate.Properties.Length * height;
+        var area = body with { Width = body.Width + 14 * s };
+        ulong id = KitMotion.Id(BaseId + 0x401u);
+        float offset = canvas.Input.Scroll(id, area, content, stepPx: height, viewHeight: body.Height, barPadY: 4f * s, barHitW: 14f * s);
+        canvas.Renderer.PushClip(body);
+        if (estimate.Properties.Length == 0) canvas.KeyValueRow(body with { Height = height }, Loc.Tr("No properties subject to upkeep"), "");
+
+        for (int i = Math.Max(0, (int)(offset / height)); i < estimate.Properties.Length; i++)
+        {
+            float y = body.Y + i * height - offset;
+            if (y >= body.Y + body.Height) break;
+
+            var house = estimate.Properties[i];
+            var line = body with { Y = y, Height = 23 * s };
+            DrawAssessmentRow(canvas, line, house.Name, UpkeepEstimate.Basis(house), estimate.Daily(house), 12f);
+            canvas.KeyValueRow(line with { Y = y + line.Height }, UpkeepEstimate.Location(house), "", fontSize: 11f);
+            canvas.Rule(body.X, y + height - 2 * s, body.Width, soft: true);
+        }
+
+        canvas.Renderer.PopClip();
+        canvas.Scrollbar(id, area, content, body.Height, insetRight: 4f, padY: 4f);
+    }
+
+    /// <summary>
+    /// Actual payments and income scroll independently of current assessments.
+    /// </summary>
+    static void DrawTransactions(KitCanvas canvas, WorldSnapshot snapshot, UiRect r, float s)
+    {
+        MeitouPanelHelpers.DrawWarmWell(canvas, r, 4f);
+        var rows = snapshot.PropertyLedger;
+        var title = new UiRect(r.X + 14 * s, r.Y + 8 * s, r.Width - 28 * s, 26 * s);
+        canvas.KeyValueRow(title, Loc.Tr("Transactions"), "", fontSize: 15f);
+        canvas.Rule(title.X, title.Y + title.Height + 5 * s, title.Width, soft: true);
+
+        var body = new UiRect(title.X, r.Y + 48f * s, title.Width, MathF.Max(1, r.Height - 56f * s));
+        if (rows.Count == 0) canvas.KeyValueRow(body with { Height = 32 * s }, Loc.Tr("No transactions yet"), "");
+
         float height = 50f * s;
         float content = rows.Count * height;
         ulong id = KitMotion.Id(BaseId + 0x400u);
@@ -141,27 +225,28 @@ internal sealed class OverviewPlotsTab
     public void Draw(KitCanvas canvas, PlayerInterface player, UiRect r, float s)
     {
         var snapshot = player.Session.CurrentSnapshot;
+        bool onServer = PlotsTab.ClansMode(player, snapshot);
         var all = snapshot.FactionProperties;
-        var summary = PlotsTab.Summarize(all);
+        var summary = PlotsTab.Summarize(snapshot);
 
         // Top summary KPI strip + search box.
         float stripH = 54f * s;
-        DrawSummaryStrip(canvas, new UiRect(r.X, r.Y, r.Width, stripH), summary, s);
+        if (!onServer && _filterMode > 2) _filterMode = 0;
+        DrawSummaryStrip(canvas, new UiRect(r.X, r.Y, r.Width, stripH), summary, s, onServer);
 
         // Filter pills row + lease alerts.
         float filterY = r.Y + stripH + 10f * s;
         float filterH = 28f * s;
-        if (!player.Chat.OnServer && _filterMode == 4) _filterMode = 0;
-        DrawFilterBar(canvas, new UiRect(r.X, filterY, r.Width, filterH), summary, s, player.Chat.OnServer);
+        DrawFilterBar(canvas, new UiRect(r.X, filterY, r.Width, filterH), summary, s, onServer);
 
-        if (_filterMode == 4)
+        if (onServer && _filterMode == 4)
         {
             float top = filterY + filterH + 10f * s;
             DrawLedger(canvas, snapshot, new UiRect(r.X, top, r.Width, r.Y + r.Height - top), s);
             return;
         }
 
-        var filtered = _sort.Sorted(CollectMatching(player, all), Compare);
+        var filtered = _sort.Sorted(CollectMatching(player, all, onServer), Compare);
         var selected = ResolveSelection(all, filtered);
 
         // Main two-column master-detail workspace.
@@ -172,43 +257,75 @@ internal sealed class OverviewPlotsTab
         var leftR = new UiRect(r.X, bodyY, leftW, bodyH);
         var rightR = new UiRect(r.X + leftW + gap, bodyY, r.Width - leftW - gap, bodyH);
 
-        DrawListPane(canvas, player, all.Count, filtered, selected, leftR, s);
-        DrawDetailPane(canvas, player, snapshot, selected, rightR, s);
+        DrawListPane(canvas, player, all.Count, filtered, selected, leftR, s, onServer);
+        DrawDetailPane(canvas, player, snapshot, selected, summary.Raids, rightR, s, onServer);
     }
 
     /// <summary>
-    /// Draws the four compact summary cards (Owned, Rented, Rent / day, Income / day) and the live search input.
+    /// Draws the property totals, Clans raid figures and the live search input.
     /// </summary>
-    void DrawSummaryStrip(KitCanvas canvas, UiRect r, PlotsTab.Summary summary, float s)
+    void DrawSummaryStrip(KitCanvas canvas, UiRect r, PlotsTab.Summary summary, float s, bool onServer)
     {
         float gap = 8f * s;
-        float searchW = _filterMode == 4 ? 0 : MathF.Min(290f * s, r.Width * 0.27f);
-        float cardsW = r.Width - searchW - gap * 2f;
-        float cardW = MathF.Floor((cardsW - gap * 3f) / 4f);
+        float searchW = onServer && _filterMode == 4 ? 0 : MathF.Min(290f * s, r.Width * 0.27f);
+        int count = onServer ? (summary.Raids.HasValue ? 6 : 4) : 3;
+        float cardsW = r.Width - (searchW > 0 ? searchW + 2 * gap : 0);
+        float cardW = MathF.Floor((cardsW - gap * (count - 1)) / count);
+        int index = 0;
+        UiRect NextCard() => new(r.X + (cardW + gap) * index++, r.Y, cardW, r.Height);
 
-        DrawStatCard(canvas, new UiRect(r.X, r.Y, cardW, r.Height), Loc.Tr("Owned"),
-            summary.OwnedCount.ToString(CultureInfo.InvariantCulture),
+        DrawStatCard(canvas, NextCard(), Loc.Tr("Owned"), summary.OwnedCount.ToString(CultureInfo.InvariantCulture),
             summary.OwnedCount > 0 ? canvas.Tokens.PaperLight : canvas.Tokens.GreyedBright, s);
 
-        DrawStatCard(canvas, new UiRect(r.X + (cardW + gap), r.Y, cardW, r.Height), Loc.Tr("Rented"),
-            summary.RentedCount.ToString(CultureInfo.InvariantCulture),
-            summary.RentedCount > 0 ? canvas.Tokens.BrassLight : canvas.Tokens.GreyedBright, s);
+        if (onServer)
+        {
+            if (summary.Raids is { } raids)
+            {
+                DrawStatCard(canvas, NextCard(), Loc.Tr("Outposts"), raids.Count.ToString(CultureInfo.InvariantCulture),
+                    raids.Count > 0 ? canvas.Tokens.PaperLight : canvas.Tokens.GreyedBright, s);
 
+                var strength = NextCard();
+                var ink = raids.Count > 0 ? canvas.Tokens.BrassLight : canvas.Tokens.GreyedBright;
+                DrawStatCard(canvas, strength, PlotRaids.Label, raids.Range, ink, s);
+                if (canvas.Input.Hovers(strength)) canvas.Input.SetTooltip(strength, raids.Hint);
+            }
+
+            DrawStatCard(canvas, NextCard(), Loc.Tr("Rented"), summary.RentedCount.ToString(CultureInfo.InvariantCulture),
+                summary.RentedCount > 0 ? canvas.Tokens.BrassLight : canvas.Tokens.GreyedBright, s);
+
+            DrawRentTotals(canvas, summary, NextCard(), NextCard(), s);
+            if (_filterMode == 4) return;
+        }
+        else
+        {
+            DrawStatCard(canvas, NextCard(), Loc.Tr("Outposts"), summary.OutpostCount.ToString(CultureInfo.InvariantCulture),
+                summary.OutpostCount > 0 ? canvas.Tokens.PaperLight : canvas.Tokens.GreyedBright, s);
+            DrawStatCard(canvas, NextCard(), Loc.Tr("Houses"), summary.HouseCount.ToString(CultureInfo.InvariantCulture),
+                summary.HouseCount > 0 ? canvas.Tokens.PaperLight : canvas.Tokens.GreyedBright, s);
+        }
+
+        var searchR = new UiRect(r.X + r.Width - searchW, r.Y + (r.Height - 30f * s) * 0.5f, searchW, 30f * s);
+        string placeholder = onServer
+            ? Loc.Tr("Search property, town, or faction...")
+            : Loc.Tr("Search property or town...");
+        _search = MeitouPanelHelpers.DrawSearchBox(canvas, KitMotion.Id(BaseId + 1u), KitMotion.Id(BaseId + 2u), searchR, _search,
+            placeholder, s);
+    }
+
+    /// <summary>
+    /// The daily rent and income cards, highlighting overdue payments.
+    /// </summary>
+    static void DrawRentTotals(KitCanvas canvas, PlotsTab.Summary summary, UiRect rent, UiRect income, float s)
+    {
         string rentVal = summary.DailyRentOut > 0 ? Loc.Tr("c.{1,num}/d", summary.DailyRentOut) : "-";
         var rentCol = summary.OverdueCount > 0
             ? canvas.Tokens.BadBright
             : summary.DailyRentOut > 0 ? canvas.Tokens.PaperLight : canvas.Tokens.GreyedBright;
-        DrawStatCard(canvas, new UiRect(r.X + (cardW + gap) * 2f, r.Y, cardW, r.Height), Loc.Tr("Rent / day"), rentVal, rentCol, s);
+        DrawStatCard(canvas, rent, Loc.Tr("Rent / day"), rentVal, rentCol, s);
 
         string incVal = summary.DailyIncome > 0 ? Loc.Tr("+c.{1,num}/d", summary.DailyIncome) : "-";
         var incCol = summary.DailyIncome > 0 ? canvas.Tokens.Good : canvas.Tokens.GreyedBright;
-        DrawStatCard(canvas, new UiRect(r.X + (cardW + gap) * 3f, r.Y, cardW, r.Height), Loc.Tr("Income / day"), incVal, incCol, s);
-
-        if (_filterMode == 4) return;
-
-        var searchR = new UiRect(r.X + r.Width - searchW, r.Y + (r.Height - 30f * s) * 0.5f, searchW, 30f * s);
-        _search = MeitouPanelHelpers.DrawSearchBox(canvas, KitMotion.Id(BaseId + 1u), KitMotion.Id(BaseId + 2u), searchR, _search,
-            Loc.Tr("Search property, town, or faction..."), s);
+        DrawStatCard(canvas, income, Loc.Tr("Income / day"), incVal, incCol, s);
     }
 
     /// <summary>
@@ -230,7 +347,7 @@ internal sealed class OverviewPlotsTab
     }
 
     /// <summary>
-    /// Draws the All / Owned / Rented / Rented out filter pills and right-aligned lease alerts or helper note.
+    /// Draws the filter pills and right-aligned lease alerts or helper note.
     /// </summary>
     void DrawFilterBar(KitCanvas canvas, UiRect r, PlotsTab.Summary summary, float s, bool onServer)
     {
@@ -238,20 +355,25 @@ internal sealed class OverviewPlotsTab
         float x = r.X;
         int total = summary.OwnedCount + summary.RentedCount + summary.RentedOutCount;
 
-        ReadOnlySpan<(int Mode, string Label, int Count, float MinW)> filters =
-        [
-            (0, Loc.Tr("All"), total, 72f * s),
-            (1, Loc.Tr("Owned"), summary.OwnedCount, 94f * s),
-            (2, Loc.Tr("Rented"), summary.RentedCount, 96f * s),
-            (3, Loc.Tr("Rented out"), summary.RentedOutCount, 114f * s),
-            (4, Loc.Tr("Fee ledger"), 0, 94f * s),
-        ];
+        ReadOnlySpan<(int Mode, string Label, int Count, float MinW)> filters = onServer
+            ?
+            [
+                (0, Loc.Tr("All"), total, 72f * s),
+                (1, Loc.Tr("Owned"), summary.OwnedCount, 94f * s),
+                (2, Loc.Tr("Rented"), summary.RentedCount, 96f * s),
+                (3, Loc.Tr("Rented out"), summary.RentedOutCount, 114f * s),
+                (4, Loc.Tr("Fee ledger"), 0, 94f * s),
+            ]
+            :
+            [
+                (0, Loc.Tr("All"), summary.OwnedCount, 72f * s),
+                (1, Loc.Tr("Outposts"), summary.OutpostCount, 94f * s),
+                (2, Loc.Tr("Houses"), summary.HouseCount, 94f * s),
+            ];
 
         for (int i = 0; i < filters.Length; i++)
         {
             var (mode, label, count, minW) = filters[i];
-            if (mode == 4 && !onServer) continue;
-
             string text = count > 0
                 ? label + " (" + count.ToString(CultureInfo.InvariantCulture) + ")"
                 : label;
@@ -263,11 +385,16 @@ internal sealed class OverviewPlotsTab
             x += w + gap;
         }
 
-        if (_filterMode == 4) return;
+        if (onServer && _filterMode == 4) return;
 
         string statusText;
         Vector4 statusCol;
-        if (summary.OverdueCount > 0)
+        if (!onServer)
+        {
+            statusText = Loc.Tr("Manage your owned properties from anywhere.");
+            statusCol = canvas.Tokens.GreyedBright;
+        }
+        else if (summary.OverdueCount > 0)
         {
             statusText = Loc.Tr("{1,num} overdue", summary.OverdueCount);
             statusCol = canvas.Tokens.BadBright;
@@ -279,7 +406,7 @@ internal sealed class OverviewPlotsTab
         }
         else
         {
-            statusText = Loc.Tr("Manage your owned and rented properties from anywhere.");
+            statusText = summary.Raids?.Hint ?? Loc.Tr("Manage your owned and rented properties from anywhere.");
             statusCol = canvas.Tokens.GreyedBright;
         }
 
@@ -307,15 +434,15 @@ internal sealed class OverviewPlotsTab
     /// Draws the left property list pane with sortable column headers, rich rows, and an informative empty state.
     /// </summary>
     void DrawListPane(KitCanvas canvas, PlayerInterface player, int totalCount, List<FactionPropertyEntry> rows, FactionPropertyEntry? selected,
-        UiRect wellR, float s)
+        UiRect wellR, float s, bool onServer)
     {
         MeitouPanelHelpers.DrawWarmWell(canvas, wellR, 4f);
 
         float pad = 10f * s;
         float headerH = 26f * s;
         var headerR = new UiRect(wellR.X + pad, wellR.Y + 6f * s, wellR.Width - pad * 2f - 10f * s, headerH);
-        var cols = ComputeColumns(headerR, s);
-        DrawHeaders(canvas, headerR, cols, s);
+        var cols = ComputeColumns(headerR, s, onServer);
+        DrawHeaders(canvas, headerR, cols, s, onServer);
 
         float ruleY = headerR.Y + headerH + 4f * s;
         canvas.Rule(wellR.X + pad, ruleY, wellR.Width - pad * 2f, soft: true);
@@ -325,7 +452,7 @@ internal sealed class OverviewPlotsTab
 
         if (rows.Count == 0)
         {
-            DrawEmptyState(canvas, innerR, totalCount == 0, s);
+            DrawEmptyState(canvas, innerR, totalCount == 0, s, onServer);
             return;
         }
 
@@ -348,7 +475,7 @@ internal sealed class OverviewPlotsTab
 
             string key = PlotsTab.KeyOf(entry);
             bool isSelected = key == selectedKey;
-            if (DrawPropertyRow(canvas, player, entry, cols, rowR, i, (i & 1) == 1, isSelected, s))
+            if (DrawPropertyRow(canvas, player, entry, cols, rowR, i, (i & 1) == 1, isSelected, s, onServer))
                 _selectedKey = key;
         }
 
@@ -359,7 +486,7 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Draws clickable sortable column headers for the properties table.
     /// </summary>
-    void DrawHeaders(KitCanvas canvas, UiRect r, PlotColumns cols, float s)
+    void DrawHeaders(KitCanvas canvas, UiRect r, PlotColumns cols, float s, bool onServer)
     {
         _sort.Header(canvas, KitMotion.Id(BaseId + 0x30u, 0), new UiRect(cols.NameX - 4f * s, r.Y, cols.TypeX - cols.NameX, r.Height),
             Loc.Tr("Property"), PlotColumn.Name, s);
@@ -367,6 +494,9 @@ internal sealed class OverviewPlotsTab
             Loc.Tr("Type"), PlotColumn.Type, s);
         _sort.Header(canvas, KitMotion.Id(BaseId + 0x30u, 2), new UiRect(cols.LocationX - 4f * s, r.Y, cols.StatusX - cols.LocationX, r.Height),
             Loc.Tr("Location"), PlotColumn.Location, s);
+
+        if (!onServer) return;
+
         _sort.Header(canvas, KitMotion.Id(BaseId + 0x30u, 3), new UiRect(cols.StatusX - 4f * s, r.Y, cols.RentX - cols.StatusX, r.Height),
             Loc.Tr("Status"), PlotColumn.Status, s);
         _sort.Header(canvas, KitMotion.Id(BaseId + 0x30u, 4), new UiRect(cols.RentX, r.Y, cols.RentW, r.Height),
@@ -377,7 +507,7 @@ internal sealed class OverviewPlotsTab
     /// Draws one selectable property row. Selection uses row fill, full border rim, and text brightness (never a left vertical accent bar).
     /// </summary>
     static bool DrawPropertyRow(KitCanvas canvas, PlayerInterface player, FactionPropertyEntry entry, PlotColumns cols, UiRect rowR, int index,
-        bool alt, bool selected, float s)
+        bool alt, bool selected, float s, bool onServer)
     {
         var (hovered, _, clicked, _, _) = canvas.Input.Interact(KitMotion.Id(BaseId + 0x100u, index), rowR, focusable: true);
 
@@ -408,7 +538,7 @@ internal sealed class OverviewPlotsTab
         var titleCol = selected || hovered ? canvas.Tokens.PaperLight : canvas.Tokens.Main;
         canvas.Renderer.DrawText(canvas.Renderer.FitText(entry.Name, nameW, titlePx), cols.NameX, titleY, titlePx, titleCol);
 
-        string subtitle = BuildRowSubtitle(player, entry);
+        string subtitle = BuildRowSubtitle(player, entry, onServer);
         canvas.Renderer.DrawText(canvas.Renderer.FitText(subtitle, nameW, subPx), cols.NameX, subY, subPx, canvas.Tokens.GreyedBright);
 
         // Type pill badge.
@@ -424,6 +554,8 @@ internal sealed class OverviewPlotsTab
         string loc = entry.LocationName.Length > 0 ? entry.LocationName : "-";
         canvas.Renderer.DrawText(canvas.Renderer.FitText(loc, MathF.Max(20f, cols.StatusX - cols.LocationX - 8f * s), locPx),
             cols.LocationX, locY, locPx, canvas.Tokens.Main);
+
+        if (!onServer) return clicked;
 
         // Status pill badge.
         var (statusLabel, tone) = PlotsTab.StatusBadge(entry);
@@ -462,7 +594,7 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Draws a centered calm empty state when the player has no properties or when filters match none.
     /// </summary>
-    static void DrawEmptyState(KitCanvas canvas, UiRect r, bool noPropertiesAtAll, float s)
+    static void DrawEmptyState(KitCanvas canvas, UiRect r, bool noPropertiesAtAll, float s, bool onServer)
     {
         float cardW = MathF.Min(420f * s, r.Width - 24f * s);
         float cardH = 124f * s;
@@ -471,7 +603,9 @@ internal sealed class OverviewPlotsTab
 
         string title = noPropertiesAtAll ? Loc.Tr("No properties yet") : Loc.Tr("No matching properties");
         string hint = noPropertiesAtAll
-            ? Loc.Tr("Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here.")
+            ? onServer
+                ? Loc.Tr("Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here.")
+                : Loc.Tr("Buy a town house or build an outpost to manage it here.")
             : Loc.Tr("No properties match your filter.");
 
         float titlePx = 14.5f * s;
@@ -491,7 +625,8 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Draws the right-hand inspector and remote management pane for <paramref name="entry"/>.
     /// </summary>
-    static void DrawDetailPane(KitCanvas canvas, PlayerInterface player, WorldSnapshot snapshot, FactionPropertyEntry? entry, UiRect wellR, float s)
+    static void DrawDetailPane(KitCanvas canvas, PlayerInterface player, WorldSnapshot snapshot, FactionPropertyEntry? entry,
+        PlotRaids? raids, UiRect wellR, float s, bool onServer)
     {
         MeitouPanelHelpers.DrawWarmWell(canvas, wellR, 4f);
         float pad = 12f * s;
@@ -507,7 +642,7 @@ internal sealed class OverviewPlotsTab
         // Parchment header card with icon, name, subtitle, and status badge.
         float headH = 62f * s;
         var headR = new UiRect(wellR.X + pad, wellR.Y + pad, wellR.Width - pad * 2f, headH);
-        DrawDetailHeader(canvas, player, entry, headR, s);
+        DrawDetailHeader(canvas, player, entry, headR, s, onServer);
 
         // Scrollable body holding Details, Lease, and Remote Actions.
         var bodyArea = new UiRect(wellR.X, headR.Y + headH + 10f * s, wellR.Width,
@@ -522,7 +657,7 @@ internal sealed class OverviewPlotsTab
         canvas.Renderer.PushClip(innerR);
         float y = innerR.Y - scroll;
 
-        y = DrawDetailsSection(canvas, entry, innerR.X, y, innerR.Width, s);
+        y = DrawDetailsSection(canvas, entry, raids, snapshot.Rules.OutpostUpkeep, innerR.X, y, innerR.Width, s);
 
         if (entry.Role is FactionPropertyRole.Rented or FactionPropertyRole.RentedOut)
             y = DrawLeaseSection(canvas, player, entry, innerR.X, y + 8f * s, innerR.Width, s);
@@ -536,7 +671,7 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Draws the worn-parchment header card for the selected property.
     /// </summary>
-    static void DrawDetailHeader(KitCanvas canvas, PlayerInterface player, FactionPropertyEntry entry, UiRect headR, float s)
+    static void DrawDetailHeader(KitCanvas canvas, PlayerInterface player, FactionPropertyEntry entry, UiRect headR, float s, bool onServer)
     {
         canvas.PaperCard(headR, 4f, dropShadow: false);
 
@@ -545,15 +680,20 @@ internal sealed class OverviewPlotsTab
         var iconR = new UiRect(headR.X + pad, headR.Y + (headR.Height - iconSz) * 0.5f, iconSz, iconSz);
         DrawPropertyIcon(canvas, player, entry, iconR, s, onPaper: true);
 
-        var (statusLabel, tone) = PlotsTab.StatusBadge(entry);
-        var (badgeInk, badgeFill, badgeRim) = StatusPaletteOnPaper(canvas.Tokens, tone);
-        float badgeW = MathF.Max(68f * s, canvas.Renderer.MeasureText(statusLabel, 10f * s, 0.5f * s, uppercase: true) + 18f * s);
-        float badgeH = 22f * s;
-        var badgeR = new UiRect(headR.X + headR.Width - pad - badgeW, headR.Y + (headR.Height - badgeH) * 0.5f, badgeW, badgeH);
-        DrawPill(canvas, badgeR, statusLabel, badgeInk, badgeFill, badgeRim, s, uppercase: true);
+        float textRight = headR.X + headR.Width - pad;
+        if (onServer)
+        {
+            var (statusLabel, tone) = PlotsTab.StatusBadge(entry);
+            var (badgeInk, badgeFill, badgeRim) = StatusPaletteOnPaper(canvas.Tokens, tone);
+            float badgeW = MathF.Max(68f * s, canvas.Renderer.MeasureText(statusLabel, 10f * s, 0.5f * s, uppercase: true) + 18f * s);
+            float badgeH = 22f * s;
+            var badgeR = new UiRect(headR.X + headR.Width - pad - badgeW, headR.Y + (headR.Height - badgeH) * 0.5f, badgeW, badgeH);
+            DrawPill(canvas, badgeR, statusLabel, badgeInk, badgeFill, badgeRim, s, uppercase: true);
+            textRight = badgeR.X - 8f * s;
+        }
 
         float textX = iconR.X + iconSz + 10f * s;
-        float textW = MathF.Max(40f, badgeR.X - textX - 8f * s);
+        float textW = MathF.Max(40f, textRight - textX);
         float titlePx = 15.5f * s;
         float subPx = 11f * s;
         float titleY = headR.Y + 11f * s;
@@ -569,7 +709,8 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Draws the DETAILS key-value section and returns the Y below it.
     /// </summary>
-    static float DrawDetailsSection(KitCanvas canvas, FactionPropertyEntry entry, float x, float y, float w, float s)
+    static float DrawDetailsSection(KitCanvas canvas, FactionPropertyEntry entry, PlotRaids? raids, OutpostPrices? prices,
+        float x, float y, float w, float s)
     {
         float headH = 18f * s;
         float rowH = 21f * s;
@@ -603,17 +744,45 @@ internal sealed class OverviewPlotsTab
         y += rowH;
 
         if (entry.Kind == FactionPropertyKind.Outpost)
-        {
-            canvas.KeyValueRow(new UiRect(x, y, w, rowH), Loc.Tr("Status"), Loc.Tr("Tier {1}", entry.TownLevel),
-                canvas.Tokens.BrassLight, fontSize: 12f);
-            y += rowH;
+            y = DrawOutpostDetails(canvas, entry, raids, prices, new UiRect(x, y, w, rowH));
 
-            string power = string.Format(CultureInfo.InvariantCulture, "{0}/{1}", (int)entry.PowerGenerated, (int)entry.PowerDemand);
-            var powCol = entry.PowerDemand > entry.PowerGenerated ? canvas.Tokens.BadBright : canvas.Tokens.Good;
-            canvas.KeyValueRow(new UiRect(x, y, w, rowH), Loc.Tr("Power"), power, powCol, fontSize: 12f);
-            y += rowH;
+        return DrawPropertyTerms(canvas, entry, x, y, w, rowH);
+    }
+
+    /// <summary>
+    /// Shows the selected outpost's own raid strength even when the summary spans several tiers.
+    /// </summary>
+    static float DrawOutpostDetails(KitCanvas canvas, FactionPropertyEntry entry, PlotRaids? raids, OutpostPrices? prices, UiRect row)
+    {
+        canvas.KeyValueRow(row, Loc.Tr("Status"), Loc.Tr("Tier {1}", entry.TownLevel), canvas.Tokens.BrassLight, fontSize: 12f);
+        row = row with { Y = row.Y + row.Height };
+
+        if (raids is { } clan)
+        {
+            canvas.KeyValueRow(row, PlotRaids.Label, clan.AtTier(entry.TownLevel), canvas.Tokens.BrassLight, fontSize: 12f);
+            if (canvas.Input.Hovers(row)) canvas.Input.SetTooltip(row, clan.Hint);
+
+            row = row with { Y = row.Y + row.Height };
         }
 
+        if (prices is not null)
+        {
+            canvas.KeyValueRow(row, Loc.Tr("Est. daily upkeep"), Loc.Tr("c.{1,num}", prices.Daily(entry.TownLevel)), fontSize: 12f);
+            row = row with { Y = row.Y + row.Height };
+        }
+
+        string power = string.Format(CultureInfo.InvariantCulture, "{0}/{1}", (int)entry.PowerGenerated, (int)entry.PowerDemand);
+        var powCol = entry.PowerDemand > entry.PowerGenerated ? canvas.Tokens.BadBright : canvas.Tokens.Good;
+        canvas.KeyValueRow(row, Loc.Tr("Power"), power, powCol, fontSize: 12f);
+
+        return row.Y + row.Height;
+    }
+
+    /// <summary>
+    /// Property contents, listing, daily finances and reclaim notice.
+    /// </summary>
+    static float DrawPropertyTerms(KitCanvas canvas, FactionPropertyEntry entry, float x, float y, float w, float rowH)
+    {
         if (entry.SubCount > 0)
         {
             string subLabel = entry.Kind switch
@@ -720,7 +889,7 @@ internal sealed class OverviewPlotsTab
                     PlotsTab.ToggleOutpostPublic(player, entry);
                 y += tickRowH + 8f * s;
             }
-            else
+            else if (PlotsTab.ClansMode(player, snapshot))
             {
                 float ddRowH = 26f * s;
                 float ddW = 132f * s;
@@ -730,6 +899,17 @@ internal sealed class OverviewPlotsTab
                     BuildingSelection.AccessTierOptions(), (int)entry.EntryAccess,
                     picked => PlotsTab.SetAccess(player, entry, (AccessTier)picked), fontSize: 11f);
                 y += ddRowH + 8f * s;
+            }
+            else
+            {
+                float tickRowH = 24f * s;
+                float tickW = 22f * s, tickH = 21f * s;
+                bool isPublic = entry.EntryAccess == AccessTier.Public;
+                canvas.Renderer.DrawText(Loc.Tr("Open to public"), x, y + (tickRowH - canvas.Renderer.LineHeight(12f * s)) * 0.5f,
+                    12f * s, canvas.Tokens.Main);
+                if (canvas.TickBox(KitMotion.Id(BaseId + 0x301u), new UiRect(x + w - tickW, y + 1f * s, tickW, tickH), isPublic))
+                    PlotsTab.SetAccess(player, entry, isPublic ? AccessTier.Private : AccessTier.Public);
+                y += tickRowH + 8f * s;
             }
         }
 
@@ -917,11 +1097,22 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Computes proportional column bounds inside <paramref name="r"/>.
     /// </summary>
-    static PlotColumns ComputeColumns(UiRect r, float s)
+    static PlotColumns ComputeColumns(UiRect r, float s, bool onServer)
     {
         float iconX = r.X + 8f * s;
         float iconSize = 34f * s;
         float nameX = iconX + iconSize + 10f * s;
+
+        if (!onServer)
+        {
+            float rightEdge = r.X + r.Width;
+            float spLocW = MathF.Max(110f * s, (rightEdge - nameX) * 0.34f);
+            float spLocX = rightEdge - spLocW - 8f * s;
+            float spTypeW = 76f * s;
+            float spTypeX = spLocX - spTypeW - 10f * s;
+            return new PlotColumns(iconX, iconSize, nameX, spTypeX, spLocX, rightEdge, rightEdge, 0f);
+        }
+
         float rentW = 86f * s;
         float rentX = r.X + r.Width - rentW - 8f * s;
         float statusW = 92f * s;
@@ -936,15 +1127,15 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Filters properties by the active pill mode and live search text.
     /// </summary>
-    List<FactionPropertyEntry> CollectMatching(PlayerInterface player, IReadOnlyList<FactionPropertyEntry> all)
+    List<FactionPropertyEntry> CollectMatching(PlayerInterface player, IReadOnlyList<FactionPropertyEntry> all, bool onServer)
     {
         string needle = _search.Trim();
         var result = new List<FactionPropertyEntry>(all.Count);
         for (int i = 0; i < all.Count; i++)
         {
             var entry = all[i];
-            string other = entry.OtherFaction >= 0 ? player.ShownFactionName(entry.OtherFaction) ?? "" : "";
-            if (PlotsTab.MatchesFilter(entry, _filterMode, needle, other)) result.Add(entry);
+            string other = onServer && entry.OtherFaction >= 0 ? player.ShownFactionName(entry.OtherFaction) ?? "" : "";
+            if (PlotsTab.MatchesFilter(entry, _filterMode, needle, other, onServer)) result.Add(entry);
         }
 
         return result;
@@ -969,7 +1160,7 @@ internal sealed class OverviewPlotsTab
     /// <summary>
     /// Builds a concise secondary line for a property row.
     /// </summary>
-    static string BuildRowSubtitle(PlayerInterface player, FactionPropertyEntry entry)
+    static string BuildRowSubtitle(PlayerInterface player, FactionPropertyEntry entry, bool clans)
     {
         if (entry.Role == FactionPropertyRole.Rented && entry.OtherFaction >= 0)
             return Loc.Tr("Rented from {1}:", player.ShownFactionName(entry.OtherFaction) ?? "").TrimEnd(':');
@@ -986,7 +1177,12 @@ internal sealed class OverviewPlotsTab
                 : Loc.Tr("For sale") + " · " + Loc.Tr("c.{1,num}", entry.ListedPrice);
 
         if (entry.CanManageAccess)
-            return entry.TypeName + " · " + BuildingSelection.AccessTierLabel(entry.EntryAccess);
+        {
+            string access = clans
+                ? BuildingSelection.AccessTierLabel(entry.EntryAccess)
+                : entry.EntryAccess == AccessTier.Public ? Loc.Tr("Public") : Loc.Tr("Private");
+            return entry.TypeName + " · " + access;
+        }
 
         return entry.TypeName;
     }
@@ -1090,6 +1286,8 @@ internal sealed class OverviewPlotsTab
     static float EstimateDetailHeight(PlayerInterface player, WorldSnapshot snapshot, FactionPropertyEntry entry, float s)
     {
         float h = 210f * s;
+        if (entry.Kind == FactionPropertyKind.Outpost && snapshot.Rules.RaidScaling.HasValue) h += 21f * s;
+        if (entry.Kind == FactionPropertyKind.Outpost && snapshot.Rules.OutpostUpkeep is not null) h += 21f * s;
         if (entry.Finances is not null) h += PlotsTab.FinanceRows(entry).Count() * 21f * s;
         if (entry.Role is FactionPropertyRole.Rented or FactionPropertyRole.RentedOut) h += 115f * s;
         if (entry.CanManageAccess) h += 36f * s;

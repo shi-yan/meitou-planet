@@ -22,10 +22,15 @@ internal sealed class PropertyAccounts
     readonly Dictionary<(int Faction, string Building, int Town), PropertyFinances> _entries = [];
 
     /// <summary>
+    /// Moves whenever daily property account totals change.
+    /// </summary>
+    internal long Revision { get; private set; }
+
+    /// <summary>
     /// Returns only current activity without changing the simulation during publication.
     /// </summary>
     internal PropertyFinances? For(World world, int faction, string building, int town) =>
-        world.Settings.Server is not null && _day == ShoppingList.DayOf(world.GameHours)
+        world.Settings.Server is not null && _day == PropertyUpkeep.CurrentDay(world)
             ? _entries.GetValueOrDefault((faction, building, town))
             : null;
 
@@ -56,13 +61,13 @@ internal sealed class PropertyAccounts
     /// <summary>
     /// Split the amount actually deducted by cumulative weight so whole-cat shares always sum to the payment.
     /// </summary>
-    internal void Allocate(World world, int faction, long paid, decimal total, List<(string Key, decimal Weight)> shares)
+    internal void Allocate(World world, int faction, long paid, decimal total, List<(string Key, int Town, decimal Weight)> shares)
     {
         if (paid <= 0) return;
 
         decimal cumulative = 0;
         long allocated = 0;
-        foreach (var (key, weight) in shares)
+        foreach (var (key, town, weight) in shares)
         {
             cumulative += weight;
             long target = cumulative == total ? paid : (long)decimal.Floor(cumulative / total * paid);
@@ -70,7 +75,7 @@ internal sealed class PropertyAccounts
             if (part <= 0) continue;
 
             allocated = target;
-            Add(world, faction, key, 0, new PropertyFinances(part, 0, 0, 0, 0, 0, 0));
+            Add(world, faction, key, town, new PropertyFinances(part, 0, 0, 0, 0, 0, 0));
         }
     }
 
@@ -79,7 +84,7 @@ internal sealed class PropertyAccounts
     /// </summary>
     void Add(World world, int faction, string building, int town, PropertyFinances amount)
     {
-        int day = ShoppingList.DayOf(world.GameHours);
+        int day = PropertyUpkeep.CurrentDay(world);
         if (day != _day)
         {
             _entries.Clear();
@@ -88,6 +93,7 @@ internal sealed class PropertyAccounts
 
         var key = (faction, building, town);
         _entries[key] = _entries.TryGetValue(key, out var previous) ? Combine(previous, amount) : amount;
+        Revision++;
     }
 
     /// <summary>
@@ -137,6 +143,7 @@ internal sealed class PropertyAccounts
     {
         _entries.Clear();
         _day = saved?.LastDay ?? int.MinValue;
+        Revision++;
         if (saved is null) return;
 
         foreach (var account in saved.Accounts)

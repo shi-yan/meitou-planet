@@ -34,6 +34,11 @@ internal sealed class NpcRecoveryState
 internal sealed class NpcRecovery(PopulationSystem population, PopulationData data)
 {
     /// <summary>
+    /// Base name of The Holy Nation faction, which rejects robotic limbs.
+    /// </summary>
+    const string HolyNationName = "The Holy Nation";
+
+    /// <summary>
     /// Lowest base price replacement for each slot in the active content.
     /// </summary>
     Dictionary<int, string>? _limbs;
@@ -43,7 +48,12 @@ internal sealed class NpcRecovery(PopulationSystem population, PopulationData da
     /// </summary>
     internal void Step(World world)
     {
-        if (world.Settings.Server is not { } rules || rules.NpcProstheticsHours <= 0 && rules.NpcReturnHomeHours <= 0) return;
+        if (world.Settings.Server is not { } rules) return;
+
+        var mode = world.Players.Mode;
+        float prosthetics = rules.NpcProstheticsFor(mode);
+        float returnHome = rules.NpcReturnHomeFor(mode);
+        if (prosthetics <= 0 && returnHome <= 0) return;
 
         var table = world.Characters;
         for (int i = 0; i < table.Next.Length; i++)
@@ -51,8 +61,8 @@ internal sealed class NpcRecovery(PopulationSystem population, PopulationData da
             if (!table.Next[i].Alive || table.Cold(i) is not { Medical.Dead: false, Animal: null } cold) continue;
             if (!NpcRedress.IsNpc(world, cold)) continue;
 
-            bool pending = Prosthetics(world, cold, rules.NpcProstheticsHours);
-            if (Stranded(world, i, cold, rules.NpcReturnHomeHours)) continue;
+            bool pending = Prosthetics(world, cold, prosthetics);
+            if (Stranded(world, i, cold, returnHome)) continue;
             if (!pending) cold.Recovery = null;
             else cold.Recovery!.Stranded = -1;
         }
@@ -64,6 +74,11 @@ internal sealed class NpcRecovery(PopulationSystem population, PopulationData da
     bool Prosthetics(World world, CharacterCold cold, float hours)
     {
         if (hours <= 0) return false;
+        if (IsHolyNation(cold.Faction))
+        {
+            if (cold.Recovery is { } previous) Array.Fill(previous.Missing, -1);
+            return false;
+        }
 
         bool pending = false;
         for (int limb = 0; limb < 4; limb++)
@@ -83,6 +98,12 @@ internal sealed class NpcRecovery(PopulationSystem population, PopulationData da
 
         return pending;
     }
+
+    /// <summary>
+    /// Whether <paramref name="faction"/> is The Holy Nation (matched by untranslated base name).
+    /// </summary>
+    bool IsHolyNation(int faction) =>
+        (uint)faction < (uint)data.Factions.Count && data.Factions[faction].BaseName == HolyNationName;
 
     /// <summary>
     /// Fit through the normal inventory and limb change path, leaving occupied slots alone.

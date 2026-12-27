@@ -126,6 +126,11 @@ public sealed class SavedPlatoon
     /// </summary>
     public const string GuestAnchorKey = "meitou guest anchor";
     /// <summary>
+    /// Set on a platoon that was split off another (<see cref="PopulationSystem.SplitOff"/>), beside its <c>separated</c> hand, which is null once
+    /// the platoon it was split from is gone.
+    /// </summary>
+    public const string SplitOffKey = "meitou split off";
+    /// <summary>
     /// A platoon of an older Meitou save: its <c>basetown</c> is the placement's own id even in a replaced town, so it is taken to fit (the
     /// original's test is not applied).
     /// </summary>
@@ -143,9 +148,10 @@ public sealed class SavedPlatoon
     /// </summary>
     internal Hand Separated => (_separated ??= new StrongBox<Hand>(Hand.Read(Source.Record, "separated"))).Value;
     /// <summary>
-    /// Whether <see cref="Source"/>'s record holds a non-null <c>separated</c> hand.
+    /// Whether <see cref="Source"/>'s record says it was split off another platoon: a non-null <c>separated</c> hand, or our own mark
+    /// (<see cref="SplitOffKey"/>).
     /// </summary>
-    internal bool SplitOff => !Separated.IsNull;
+    internal bool SplitOff => !Separated.IsNull || Source.Record.Bools.GetValueOrDefault(SplitOffKey);
     /// <summary>
     /// <see cref="OwnPersistent"/> as first read (null: not yet), boxed so that threads reading at once see it whole.
     /// </summary>
@@ -796,6 +802,7 @@ internal static class SavedCharacters
         FormerUniqueSave.Read(sc.GameState, cold);
         StrippedGearSave.Read(sc.GameState, cold);
         NpcRecoverySave.Read(sc.GameState, cold);
+        BarRecruitSave.Read(sc.GameState, cold);
         SlaveSave.Read(sc.GameState, cold, data);
         cold.SetHiddenSlots(SavedKit.ReadHiddenSlots(sc.GameState));
         cold.HeadgearHair = SavedKit.ReadHeadgearHair(sc.GameState);
@@ -1083,6 +1090,7 @@ internal static class SavedCharacters
             Town = platoon.Origin,
             PlatoonId = platoon.Id,
             Pinned = sp.Pinned,
+            MovedOut = platoon.MovedOut,
             Wild = sp.Wild is not null,
             Restored = true,
             // Its home was filled when the squad was made, before that save (the squad factory, FUN_140583a10), and is not filled again.

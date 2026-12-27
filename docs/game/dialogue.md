@@ -158,7 +158,7 @@ interior is shown). **Verified** in the Kenshi harness (#930's save, Hub bar): w
 inside, he does, and for about 10 game seconds after Yosuke leaves (the interior's keep-open time). Meitou: `World.ShownInteriors`, which the host
 sets from its interior view; null (headless, tests) lifts the test. No refusal tests a cage (`+0x2f8`): `Task_PickLock` (`FUN_140359160`) fires
 13 (through the cut-in `FUN_140685660`, force set) and 14 at the captive still in its cage, so a picked prisoner thanks from inside it (**Verified**,
-decompile). Meitou (`DialogueSystem.AwakeFor`): 13 and 14 pass a caged owner; every other event still refuses one; the pick's 13 goes through
+decompile). Meitou (`DialogueSystem.AwakeFor`): 11, 13 and 14 pass a caged owner; every other event still refuses one; the pick's 13 goes through
 the cut-in (`LockSystem.Picked`). Event 1 without a pending interrupt is refused when its **target** (the
 talker) is in a campaign (`FUN_1409c4b90` of the target, any phase; **Verified** by disassembly, the target in `rcx`); the owner's campaign is
 not tested, so a campaign member without one talks as any NPC. The owner's campaign has two other readers, neither refusing (**Verified** by
@@ -675,8 +675,8 @@ me, 5 captor, 6 friendly, 7 defeated my squad, 8 I beat his squad, 9 killed my f
   whose game hours since its last write, truncated, exceed 6 (so 7 h) loses all its short tags; the entry stays unless the memory holds more than 40 entries and it is older than 48 h and its character is not a resolving player-faction one (then it is erased, `SquadMemory.Forget`, **Verified**); long tags, time and the player TEMP ALLY bool
   stay (Meitou: `SquadMemory.Age`). Besides that, the perception update (`SensoryData::add`, `FUN_1408580d0`) clears it (`FUN_1406788d0`, bit 4 of the looker's platoon memory) when slot 125
   calls the target an enemy and it is imprisoned (`+0x2f8` 2) or a slave in state 1 owned by the looker's faction (`FUN_14032e2a0`: owner hand set, chained
-  flag `+0x320`, owner faction status `+0xe0` = the looker's), tagging it NEUTRAL instead (**Verified**, decompile). Meitou (`AggroSystem.EnemyUnlessOwnSlave`):
-  the slave arm with its chained test (`LockSystem.Chained`), also for one fighting the looker, and a cached ENEMY on such a slave is worked out again at once (#904); the imprisoned arm is not taken.
+  flag `+0x320`, owner faction status `+0xe0` = the looker's), tagging it NEUTRAL instead (**Verified**, decompile). Meitou (`AggroSystem.EnemyUnlessHeld`):
+  both arms, the slave's with its chained test (`LockSystem.Chained`), also for one fighting the looker, and a cached ENEMY on such a character is worked out again at once (#904, #3838).
   So an own slave out of its shackles keeps a TEMP_ENEMY tag (DA 6 of `Slaver witness slave lockpicking`, the crime victim's) and stays ENEMY: the guards' fight finds it (#1660). Meitou (`DialogueSystem.TagEnemy`): the alert in `RetaliationSystem`, the stealth-KO
   miss, the crime victim (`CrimeSystem.Witnesses`: `AttackTarget`, threats list and tag, and the criminal tag 7), DA 56, the
   failed kidnap ([carry-loot](carry-loot.md#kidnapping)) and the alarm investigators ([economy](economy.md#town-alarms)).
@@ -732,7 +732,7 @@ Talk menu's dry run is picking.
 | 13 NUM_DIALOG_EVENT_REPEATS | Me's counter for the current event | Num3 |
 | 14 IS_IMPRISONED | S is caged | Bool |
 | 16 TARGET_IN_TALKING_RANGE | S on Me's floor (`getFloor`, vfunc `+0x60`, the RootObject's `floorNum` `+0xA4`; outdoors 0) and nearer than 260 (squared distance below 67600, `DAT_1416fdfec`); another floor reads false at any distance (**Verified**, case 0x10 of `FUN_140676950`). Meitou `DialogueSystem.InTalkingRange` (floors `SightMap.FloorOf`) | Bool |
-| 17 IN_MY_BUILDING | S is inside Me's building | Bool |
+| 17 IN_MY_BUILDING | Me's squad's home building (`Ownerships::_homeBuilding` at `+0x40` via `FUN_1407956a0`), falling back to the building Me stands inside (`Character::isIndoors` slot 59) when the squad has none (e.g. bar squads); true when set and `S->isIndoors()` equals it (**Verified**, disassembly of `FUN_140676950` case `0x11`). Meitou `DialogueSystem.InMyBuilding` | Bool |
 | 18 TARGET_LAST_SEEN_X_HOURS_AGO | hours since Me's squad last noted S ([memory](#squad-memory)), 9999.99 never | Num2 |
 | 19 IS_LEADER | S leads its squad | Bool |
 | 20 MET_TARGET_BEFORE | Me's squad memory has an entry for S | Bool |

@@ -77,7 +77,7 @@ sealed class ServerWorkload(bool slowshift = true)
     /// <summary>
     /// Samples a completed frame, changing cadence only after the load has settled. A new world starts at full cadence.
     /// </summary>
-    public void Observe(World world, SimulationClock clock, double dt, double work, double captureSeconds)
+    public void Observe(World world, SimulationClock clock, double dt, double work, double captureSeconds = 0)
     {
         var previous = _last;
         _last = (world.Epoch, world.Tick);
@@ -150,6 +150,11 @@ sealed class ServerWorkload(bool slowshift = true)
         Set(world, clock, !busy);
         _pending = 0;
     }
+
+    /// <summary>
+    /// Whether the dedicated server is currently over its per-tick work budget or in reduced-cadence overload mode.
+    /// </summary>
+    internal bool IsOverloaded(World world, SimulationClock clock) => Busy(world, clock) || _seconds > Budget;
 
     /// <summary>
     /// Both forms of reduced work use the recovery threshold.

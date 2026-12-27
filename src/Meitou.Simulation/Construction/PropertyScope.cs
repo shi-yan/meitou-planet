@@ -148,9 +148,9 @@ internal sealed class PropertyScope
         if (reg.FindTown(property.Town) is not { Twin: false } town || town.Owner != owner) return null;
 
         var scope = new PropertyScope { Property = property, Owner = owner, Name = town.Name, Town = town };
-        foreach (var site in reg.All)
+        foreach (var site in reg.OwnedBy(owner))
         {
-            if (site.Owner == owner && site.LevelPlacement is null && TownOf(reg, site) == town.Number) scope.Sites.Add(site);
+            if (site.LevelPlacement is null && TownOf(reg, site) == town.Number) scope.Sites.Add(site);
         }
 
         if (world.SystemOf<ProductionSystem>() is { } production) scope.Rocks.AddRange(production.RocksOf(town.Number, owner));
@@ -218,10 +218,24 @@ internal sealed class PropertyScope
     /// </summary>
     static void AddSubtree(World world, BuildingRegistry reg, PropertyScope scope, string key, int owner)
     {
-        foreach (var site in reg.All)
+        foreach (var site in reg.OwnedBy(owner))
         {
-            if (site.Owner == owner && reg.TownRoot(site) is var root && InBuilding(world, root, key)) scope.Sites.Add(site);
+            if (InBuilding(world, reg.TownRoot(site), key)) scope.Sites.Add(site);
         }
+    }
+
+    /// <summary>
+    /// The placed sites standing in or on the building <paramref name="key"/>, whoever owns them, without the building's own site.
+    /// </summary>
+    internal static List<BuildSite> ContentsOf(World world, string key)
+    {
+        var contents = new List<BuildSite>();
+        foreach (var site in world.Buildings.All)
+        {
+            if (site.Id != key && site.LevelPlacement is null && InBuilding(world, world.Buildings.TownRoot(site), key)) contents.Add(site);
+        }
+
+        return contents;
     }
 
     /// <summary>

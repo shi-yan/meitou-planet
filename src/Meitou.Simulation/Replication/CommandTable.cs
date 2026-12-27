@@ -130,6 +130,7 @@ public static class CommandTable
         new(62, typeof(Player.SquadAiCommand), CommandAccess.Seat),
         new(63, typeof(Player.SquadFormationCommand), CommandAccess.Seat),
         new(64, typeof(Player.RenameFactionCommand), CommandAccess.Seat),
+        new(299, typeof(Player.SetFactionTagCommand), CommandAccess.Seat),
         new(216, typeof(Player.SetFactionColourCommand), CommandAccess.Seat),
 
         // Items, inventories, trade and conversations
@@ -224,6 +225,8 @@ public static class CommandTable
         new(295, typeof(Factions.OperatorKickCommand), CommandAccess.Host),
         new(296, typeof(Factions.OperatorRenameCommand), CommandAccess.Host),
         new(297, typeof(Factions.OperatorCoalitionCommand), CommandAccess.Host),
+        new(304, typeof(Factions.OperatorRebindCommand), CommandAccess.Host),
+        new(305, typeof(Factions.OperatorAddMemberCommand), CommandAccess.Host),
 
         // War and peace between human factions
         new(204, typeof(Factions.DeclareWarCommand), CommandAccess.Seat),
@@ -331,6 +334,7 @@ public static class CommandTable
         new(244, typeof(DebugDiscoverTowns), CommandAccess.Debug),
         new(246, typeof(DebugFreeBuild), CommandAccess.Debug),
         new(268, typeof(DebugClearCorpses), CommandAccess.Debug),
+        new(301, typeof(DebugClearItems), CommandAccess.Debug),
         new(269, typeof(DebugHideName), CommandAccess.Debug),
         new(270, typeof(DebugControlNpcs), CommandAccess.Debug),
         new(282, typeof(DebugSetWeather), CommandAccess.Debug),
@@ -396,6 +400,9 @@ public static class CommandTable
         new(288, typeof(ChristmasCostume), CommandAccess.Seat),
         new(289, typeof(Ground.SetMapOrigin), CommandAccess.Mod),
         new(290, typeof(Items.SetHeadgearHair), CommandAccess.Seat),
+        new(300, typeof(Construction.DismantleStashCommand), CommandAccess.Seat),
+        new(302, typeof(Production.AdjustCraftBill), CommandAccess.Seat),
+        new(303, typeof(Production.EditCraftBill), CommandAccess.Seat),
     ];
 
     /// <summary>

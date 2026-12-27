@@ -208,6 +208,8 @@ sealed class BenchmarkRunner(ReleaseInstaller installer, BenchmarkSave save)
         if (code == 0 && BenchmarkScenario.ReadList(folder) is { } listed) return listed;
 
         File.Delete(file);
+        if (GameExit.WindowsLacksUpdate(code, exe)) throw new BenchmarkStoppedException(GameExit.WindowsAdvice);
+
         throw new BenchmarkStoppedException(
             Tr("This build did not list its benchmarks (exit code {1}): it may be older than launcher benchmarks.", code));
     }
@@ -266,6 +268,8 @@ sealed class BenchmarkRunner(ReleaseInstaller installer, BenchmarkSave save)
         int code = await RunGameAsync(start, ProbeLimit, ct);
         if (code != 0 || ReadObject(file) is not { } hardware)
         {
+            if (GameExit.WindowsLacksUpdate(code, exe)) throw new BenchmarkStoppedException(GameExit.WindowsAdvice);
+
             throw new BenchmarkStoppedException(
                 Tr("This build did not report the hardware (exit code {1}): it may be older than launcher benchmarks.", code));
         }
@@ -368,8 +372,7 @@ sealed class BenchmarkRunner(ReleaseInstaller installer, BenchmarkSave save)
     /// </summary>
     static ProcessStartInfo Start(BenchmarkJob job, string exe, IEnumerable<string> arguments, string? renderer) =>
         job.Platform.Start(exe, job.Kenshi, arguments, renderer)
-        ?? throw new BenchmarkStoppedException(
-            Tr("The Vulkan loader is not installed: run 'brew install molten-vk vulkan-loader' in a terminal, then try again."));
+        ?? throw new BenchmarkStoppedException(MacSupport.VulkanMissing);
 
     /// <summary>
     /// Runs one launch to its end; kills it (and what it started) when cancelled or when it runs past <paramref name="most"/>.

@@ -410,6 +410,12 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         public bool Frozen;
 
         /// <summary>
+        /// Whether its bodies were found finite since they last changed while frozen (<see cref="IsKnownFinite"/>): what moves a frozen body
+        /// clears it.
+        /// </summary>
+        public bool FoundFinite;
+
+        /// <summary>
         /// Whether it was frozen only because its zone left <see cref="World.ActiveZones"/>, and should thaw once that zone loads.
         /// </summary>
         public bool Unloaded;
@@ -740,10 +746,18 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             if (!table.TryResolveNext(id, out _)) Destroy(_ragdolls[id]);
         _order.RemoveAll(id => !_ragdolls.ContainsKey(id));
 
-        if (_prepared.Length < highWater) _prepared = new Prepared[highWater];
+        MakeRoom(highWater);
         _ragCollectedLifecycle = table.LifecycleVersion;
         _ragCollectedTick = world.Tick;
         return true;
+    }
+
+    /// <summary>
+    /// Leaves room for arriving characters so a rising high water does not allocate another full array each tick.
+    /// </summary>
+    void MakeRoom(int count)
+    {
+        if (_prepared.Length < count) _prepared = new Prepared[Math.Max(count, _prepared.Length * 2)];
     }
 
     /// <summary>
@@ -889,7 +903,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
     /// </summary>
     void PrepareAll(World world, int count)
     {
-        if (_prepared.Length < count) _prepared = new Prepared[count];
+        MakeRoom(count);
         var table = world.Characters;
         bool hasRagdolls = _ragdolls.Count > 0;
         bool hasProxies = _proxies is { Count: > 0 };
@@ -1301,7 +1315,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
         foreach (var id in _order)
         {
             var r = _ragdolls[id];
-            if (r.Bodies.Length == 0 || Finite(r)) continue;
+            if (r.Bodies.Length == 0 || IsKnownFinite(r)) continue;
+
+            if (Finite(r))
+            {
+                r.FoundFinite = r.Frozen;
+                continue;
+            }
 
             if (_unfinite.Add(id))
             {
@@ -1313,6 +1333,12 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             r.BlendLeft = 0;
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="r"/> needs no look: frozen, its bodies are kinematic with no velocity, so a step leaves them as they were last found.
+    /// One frozen onto a moving obstacle is put anew each tick (<see cref="Ride"/>) and is always looked at.
+    /// </summary>
+    static bool IsKnownFinite(Ragdoll r) => r is { Frozen: true, FoundFinite: true, Carrier: 0 };
 
     /// <summary>
     /// Whether every body of <paramref name="r"/> in the scene has a finite pose and velocity.
@@ -2464,7 +2490,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             }
         }
 
-        r.Frozen = true;
+        (r.Frozen, r.FoundFinite) = (true, false);
         r.PinTarget = null;
         if (r.Support != 0 && (r.Mask & RagdollPart.Whole) != 0 && _obstacles?.PoseOf(r.Support) is { } carrier) Mount(r, carrier);
     }
@@ -2669,6 +2695,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
             }
         }
 
+        r.FoundFinite = false;
         ReadBack(r);
     }
 
@@ -2887,6 +2914,7 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
 
         if (r.Anchor is { } anchor) _physics.Simulation.Bodies.GetBodyReference(anchor).Pose.Position += by;
         r.Insert = r.Insert with { Position = r.Insert.Position + by };
+        r.FoundFinite = false;
         ReadBack(r);
     }
 

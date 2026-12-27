@@ -173,7 +173,7 @@ sealed class GameSaves(GameHost host)
 
             _autosaveDue = false;
             host.Config.AutosaveIndex = (host.Config.AutosaveIndex + 1) % QuickSave.AutosaveSlots;
-            host.Config.Save();
+            KeepSaveMarks();
             QuickSaveNow(QuickSave.AutosaveFolder(host.Config.AutosaveIndex));
             return;
         }
@@ -511,9 +511,18 @@ sealed class GameSaves(GameHost host)
             if (notice.Written is not { } folder) continue;
 
             host.Config.ContinueSave = folder;
-            host.Config.Save();
+            KeepSaveMarks();
             host.Modding.TellSaveWritten(folder);
         }
+    }
+
+    /// <summary>
+    /// Writes which save was written last to the settings file; a hosted server writes nothing else there (<see cref="UserConfig.SaveHostedMarks"/>).
+    /// </summary>
+    void KeepSaveMarks()
+    {
+        if (host.GameOptions.StopWithHost) host.Config.SaveHostedMarks();
+        else host.Config.Save();
     }
 
     /// <summary>
@@ -941,12 +950,17 @@ sealed class GameSaves(GameHost host)
     }
 
     /// <summary>
-    /// A save loaded from the menus starts paused with <see cref="UserConfig.PauseOnLoad"/> (a player pause: the speed buttons resume it). A server's
-    /// world does not: its clock is the connected players' (<see cref="ServerClockPolicy"/>), and the players' seats are made by ticks.
+    /// A save loaded from the menus, <c>--load</c> or <c>--continue</c> starts paused with <see cref="UserConfig.PauseOnLoad"/> (a player pause:
+    /// the speed buttons resume it). A server's world does not (its clock is the connected players', <see cref="ServerClockPolicy"/>), nor do
+    /// automated benchmark, sweep or screenshot runs.
     /// </summary>
-    void PauseAfterLoad()
+    internal void PauseAfterLoad()
     {
-        if (host.Config.PauseOnLoad && !host.GameOptions.Server) host.Session.Simulation.Pause();
+        if (!host.Config.PauseOnLoad || host.GameOptions.Server) return;
+        if (host.GameOptions.Benchmark is not null || host.GameOptions.PlayBench is not null || host.GameOptions.Sweep is not null) return;
+        if (host.WorldOptions.Screenshot is not null) return;
+
+        host.Session.Simulation.Pause();
     }
 
     /// <summary>

@@ -136,6 +136,12 @@ public sealed class CharacterAnimation
     public bool WasCrawling;
 
     /// <summary>
+    /// Whether it stood the last tick with its get-up still to start (<see cref="CharacterCold.GetUpWait"/>); on a replica, whether it stayed low,
+    /// whose get-up only the server's clock starts.
+    /// </summary>
+    public bool WaitsToRise;
+
+    /// <summary>
     /// The body's playback factor F = 2 - H (H the skeleton's movement scale; docs/animation.md "Movement"), 0 until a person's first tick sets
     /// it; an animal's is 1 / its live size, rewritten every tick as the original's <c>FUN_14052bad0</c> reads slot 0x390 at each pick.
     /// </summary>
@@ -287,6 +293,7 @@ public sealed class CharacterAnimation
         h.Add(SeenHit);
         h.Add(WasDown);
         h.Add(WasCrawling);
+        if (WaitsToRise) h.Add(0x57745269);
         h.Add(Rate);
         h.Add(SpeedCount);
         foreach (float s in Speeds)
@@ -989,7 +996,8 @@ public sealed class AnimationSystem(
     /// <c>relocates</c> leaves the sitter there. Moved, it left the seat for the ground under the floor, the seat standing in the hole it cuts in
     /// the floor's mesh (#2024).
     /// </summary>
-    static bool OnSeat(CharacterTask task, CharacterCold cold) => task == CharacterTask.Rest && cold.Ai?.SitClip is not null;
+    static bool OnSeat(CharacterTask task, CharacterCold cold) =>
+        task == CharacterTask.Rest && cold.Ai?.SitClip is not null || cold.InSomething == Locks.HeldState.Bed;
 
     /// <summary>
     /// Whether the ground at (x, z) is within a step of <paramref name="y"/>, so that a root-motion step ending off the mesh is not over a drop or
@@ -1249,8 +1257,9 @@ public sealed class AnimationSystem(
         if (!inCage && !inBed && HoldsForRagdoll(a, down, carried, ragdoll)) return Vector2.Zero;
 
         UpdateFallAndGetUp(a, down, carried, crawling, inBed, inCage, ragdoll, FirstAid.FirstAidSystem.AtTreatment(cold, task),
-            cold.Medical is { StayingLow: true }, cold.Medical is { Crawling: true });
-        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, fight);
+            cold.Medical is { StayingLow: true }, cold.Medical is { Crawling: true }, cold.GetUpWait != Combat.GetUpWait.None,
+            CharacterFacts.GettingUp(cold, tick));
+        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, inBed, fight);
         bool fullTechnique = technique >= 0 && Library.Definitions[technique].Area == AnimationArea.All;
 
         var wanted = lower;
@@ -1281,16 +1290,17 @@ public sealed class AnimationSystem(
     /// <summary>
     /// Starts the hit reaction the combat system picked, and ends or advances the action that plays; returns the technique to play (-1 for none).
     /// </summary>
-    int TechniqueAndAction(CharacterAnimation a, CharacterCold cold, float speed, float dt, long tick, bool down, bool carried, in CombatView fight)
+    int TechniqueAndAction(CharacterAnimation a, CharacterCold cold, float speed, float dt, long tick, bool down, bool carried, bool inBed,
+        in CombatView fight)
     {
         // The hit reaction the combat system picked (it holds the character helpless for the clip's length; see ChooseStumble).
-        if (!down && !carried && fight.StumbleClip >= 0 && fight.StumbleStart > a.SeenHit && Plays(a, cold, fight.StumbleClip))
+        if (!down && !carried && !inBed && fight.StumbleClip >= 0 && fight.StumbleStart > a.SeenHit && Plays(a, cold, fight.StumbleClip))
         {
             a.SeenHit = fight.StumbleStart;
             StartAction(a, fight.StumbleClip, true);
         }
 
-        int technique = down || carried ? -1 : fight.Technique;   // a carried body plays nothing but its held pose
+        int technique = down || carried || inBed ? -1 : fight.Technique;   // a carried or bed-held body plays nothing but its held pose
 
         // A blow or block its body has no clip for leaves it in its stance, not the binding pose.
         if (technique >= 0 && !Plays(a, cold, technique)) technique = -1;
@@ -1336,6 +1346,11 @@ public sealed class AnimationSystem(
         else if (pose.Down)
         {
             PickDown(a, cold, pose.InBed, pose.InCage, tick, wanted, remote);
+        }
+
+        // Awake in a bed (sleeping, idle, or attacked while stuck in bed, #3692): always keep the bed's lying clip regardless of task.
+        else if (pose.InBed && PickBed(a, cold, pose.Task, tick, outCold: pose.Task != CharacterTask.Sleep, wanted, remote))
+        {
         }
 
         // Picking its cage's lock from inside: the cage's `animation lockpick`, else `medic` (FUN_140520bc0, Verified: the Prisoner Cage names none),
@@ -1407,18 +1422,8 @@ public sealed class AnimationSystem(
         }
 
         // Down in a bed: its clip (the sleeper's), so it lies where a sleeper lies.
-        if (inBed && HeldClip(CharacterTask.Sleep, cold, tick) is >= 0 and var lain)
-        {
-            wanted.Add((lain, 1));
-            (a.HeldIndex, a.HeldRate, a.HeldFlat) = (lain, BedRate, true);
-            if (cold.LeavingBed) (a.HeldRate, a.HeldFlat) = (-1, false);   // Task_GetOutOfBed plays the bed clip backwards (FUN_140348480)
-            else
-            {
-                var lengths = LengthsOf(a, cold);
-                ModTiming(a, cold, lain, tick, lengths);
-                ApplyFurnitureTiming(a, cold, CharacterTask.Sleep, lain, tick, lengths, outCold: true);
-            }
-        }
+        if (inBed && PickBed(a, cold, CharacterTask.Sleep, tick, outCold: true, wanted))
+            return;
 
         // Out cold in a cage: its `animation KO` (the Cage's foetal; the out-of-combat pick @ 140520500, docs/animation.md "In a bed or a cage").
         else if (inCage && cold.CageClips.Ko is { } ko && SitClipOf(ko) is >= 0 and var foetal)
@@ -1431,6 +1436,45 @@ public sealed class AnimationSystem(
         }
 
         a.Idle = -1;
+    }
+
+    /// <summary>
+    /// Plays the bed's lying clip for a character held in a bed (down or awake, any task, #3692); returns false when no bed clip is available.
+    /// </summary>
+    bool PickBed(CharacterAnimation a, CharacterCold cold, CharacterTask task, long tick, bool outCold, List<(int Index, float Weight)> wanted,
+        AnimationIntent? remote = null)
+    {
+        if (remote is not null)
+        {
+            if (remote.HeldClip < 0) return false;
+
+            wanted.Add((remote.HeldClip, 1));
+            ApplyRemoteHeld(a, remote);
+            a.Idle = -1;
+            return true;
+        }
+
+        if (HeldClip(CharacterTask.Sleep, cold, tick) is not (>= 0 and var lain)) return false;
+
+        wanted.Add((lain, 1));
+        if (cold.LeavingBed) (a.HeldIndex, a.HeldRate, a.HeldFlat) = (lain, -1, false);   // Task_GetOutOfBed plays the bed clip backwards
+        else if (outCold)
+        {
+            (a.HeldIndex, a.HeldRate, a.HeldFlat) = (lain, BedRate, true);
+            var lengths = LengthsOf(a, cold);
+            ModTiming(a, cold, lain, tick, lengths);
+            ApplyFurnitureTiming(a, cold, CharacterTask.Sleep, lain, tick, lengths, outCold: true);
+        }
+        else
+        {
+            (a.HeldIndex, a.HeldRate, a.HeldFlat) = (lain, HeldRateOf(task, cold, lain, tick), false);
+            var lengths = LengthsOf(a, cold);
+            ModTiming(a, cold, lain, tick, lengths);
+            ApplyFurnitureTiming(a, cold, CharacterTask.Sleep, lain, tick, lengths);
+        }
+
+        a.Idle = -1;
+        return true;
     }
 
     /// <summary>
@@ -1478,6 +1522,10 @@ public sealed class AnimationSystem(
         }
         else if (technique < 0 && remote is null && HeldClip(task, cold, tick) is >= 0 and var held)
         {
+            if (task == CharacterTask.Sleep && cold.InSomething == Locks.HeldState.Bed && !Plays(a, cold, held)
+                && LyingClip >= 0 && Plays(a, cold, LyingClip))
+                held = LyingClip;
+
             a.HeldIndex = held;
             a.HeldRate = HeldRateOf(task, cold, held, tick);
             if (held == DismantlingClip && Swinging(cold, tick)) a.HeldTime = SwingTime(cold, Library.Definitions[held].PlaySpeed);
@@ -1686,7 +1734,7 @@ public sealed class AnimationSystem(
         float length = lengths.Of(def.Clip);
         if (length <= 0) return 0;
 
-        double baseSpeed = def.PlaySpeed > 0 ? def.PlaySpeed : def.Technique ? 1 : 0;
+        double baseSpeed = def.PlaySpeed > 0 ? def.PlaySpeed : def.Technique || def.IsAction ? 1 : 0;
         double effectiveRate = flat ? rate : baseSpeed * rate;
         if (!double.IsFinite(effectiveRate) || effectiveRate <= 0) return 0;
 
@@ -1708,6 +1756,7 @@ public sealed class AnimationSystem(
     /// </summary>
     float HeldRateOf(CharacterTask task, CharacterCold cold, int held, long tick)
     {
+        if (cold.LeavingBed && task == CharacterTask.Sleep) return -1;
         if (cold.StandingUp && held == SquatClip) return -1;
         if (held == SquatClip && CrouchGoal(cold) != 0) return CrouchGoal(cold);
         if (Picking(cold, tick)) return cold.PickWork.Rate;
@@ -1719,15 +1768,16 @@ public sealed class AnimationSystem(
     /// <summary>
     /// Starts or ends the character's fall and getting-up action, from its posture and ragdoll this tick, and records the posture for the next one.
     /// <paramref name="atTreatment"/>: kneeling at a treatment, which a leg coming back up does not interrupt
-    /// (<see cref="FirstAid.FirstAidSystem.AtTreatment"/>).
+    /// (<see cref="FirstAid.FirstAidSystem.AtTreatment"/>). <paramref name="waits"/>: it stands but its get-up has not started
+    /// (<see cref="CharacterCold.GetUpWait"/>); then only <paramref name="gettingUp"/> starts the clip.
     /// </summary>
     void UpdateFallAndGetUp(CharacterAnimation a, bool down, bool carried, bool crawling, bool inBed,
-        bool inCage, RagdollView ragdoll, bool atTreatment, bool stayingLow, bool medicalCrawling)
+        bool inCage, RagdollView ragdoll, bool atTreatment, bool stayingLow, bool medicalCrawling, bool waits, bool gettingUp)
     {
         // Held in a cage or on a pole, it plays the fixture's own pose whatever it was doing: a fall left over from before it was put in, or a
         // get-up, would show over it (docs/game/locks.md "Cages and beds": a captive lies in a cage or stands on a pole, and an awake one stands at
         // once).
-        if (inCage) a.Action = -1;
+        if (inCage || inBed) a.Action = -1;
 
         // A ragdoll falls instead; one in a bed lies on; one already held in a cage takes the cage's own out-cold pose (its `animation KO`) at once.
         if (down && !a.WasDown && !carried && !ragdoll.Has && !inBed && !inCage) StartAction(a, _fall, false);
@@ -1742,14 +1792,21 @@ public sealed class AnimationSystem(
             StartAction(a, _getUp, false);
 
             // Out of a ragdoll the clip waits at its first key while the bones blend into it (docs/game/ragdolls.md "Getting up").
-            if (ragdoll.WasWhole) a.ActionTime = -Meitou.Simulation.Ragdolls.RagdollSystem.GetUpBlend;
+            // ActionTime is in clip seconds (advanced by dt * playSpeed), so scale the blend wait by the clip's play speed.
+            if (ragdoll.WasWhole && _getUp >= 0)
+            {
+                var d = Library.Definitions[_getUp];
+                a.ActionTime = -Meitou.Simulation.Ragdolls.RagdollSystem.GetUpBlend * (d.PlaySpeed > 0 ? d.PlaySpeed : 1);
+            }
         }
 
         // The leg back up or Stand Up from staying low: posture 2 or 1 ends in 0 and the posture setter queues the get-up task 65 (FUN_1405c7e20),
-        // which plays `standing up 3`.
-        else if (a.WasCrawling && !down && !carried && !inBed && !inCage && !atTreatment && !medicalCrawling && !crawling)
+        // which plays `standing up 3` once it starts: at once, but after a standing order at the character's next AI update, if no order cleared it.
+        else if ((a.WaitsToRise ? gettingUp : a.WasCrawling) && !waits && !down && !carried && !inBed && !inCage && !atTreatment
+                 && !medicalCrawling && !crawling)
             StartAction(a, _getUp, false);
 
+        a.WaitsToRise = waits;
         a.WasDown = down;
         a.WasCrawling = medicalCrawling || stayingLow;
     }
@@ -2020,7 +2077,7 @@ public sealed class AnimationSystem(
             else if (layer.Definition == a.HeldIndex && a.HeldTime >= 0) layer.Time = a.HeldTime;
             else if (layer.Target <= 0 && !RunsFading(d, synched)) layer.Time = FadingTime(d, layer, dt);
             else if (layer.Definition == a.HeldIndex && a.HeldFlat) layer.Time += dt * a.HeldRate;
-            else if (IsStrafe(d))
+            else if (d.IsStrafe)
             {
                 // signed: a step the other way plays it backwards
                 layer.Time = Wrap(layer.Time + dt * a.Rate * d.PlaySpeed * a.StrafeSpeed, length);
@@ -2028,11 +2085,11 @@ public sealed class AnimationSystem(
             else if (synched) layer.Time = (a.Phase + d.SynchOffset - MathF.Floor(a.Phase + d.SynchOffset)) * length;
             else if (d.MoveSpeed != 0) layer.Time += dt * a.Rate * d.PlaySpeed * speed;
             else if (layer.Definition == BreathClip) layer.Time += dt * RateOf(BreathClip, d.PlaySpeed);
-            else layer.Time += dt * (d.PlaySpeed > 0 ? d.PlaySpeed : d.Technique ? 1 : 0) * (layer.Definition == a.HeldIndex ? a.HeldRate : 1);
+            else layer.Time += dt * (d.PlaySpeed > 0 ? d.PlaySpeed : d.Technique || d.IsAction ? 1 : 0) * (layer.Definition == a.HeldIndex ? a.HeldRate : 1);
 
             // a one-shot clip (or a held clip played backwards to exit a posture) holds its end
             bool backwardsHeld = layer.Definition == a.HeldIndex && a.HeldRate < 0;
-            bool freeTimed = heldTimed || !synched && !IsStrafe(d);
+            bool freeTimed = heldTimed || !synched && !d.IsStrafe;
             if ((!d.Loop || backwardsHeld) && freeTimed)
                 layer.Time = Math.Clamp(layer.Time, 0, length * 0.999f);
             if (layer.Time > before && dt > 0) layer.Rate = (layer.Time - before) / dt;
@@ -2119,7 +2176,7 @@ public sealed class AnimationSystem(
     /// Whether a layer fading out goes on playing (<c>FUN_1405b5c30</c>, the fading list: only a looping layer, +0x5d, advances; <b>Verified</b>).
     /// Synched and side-step clips are the looping movement clips.
     /// </summary>
-    static bool RunsFading(AnimationDefinition d, bool synched) => d.Loop || synched || IsStrafe(d) || d.MoveSpeed != 0;
+    static bool RunsFading(AnimationDefinition d, bool synched) => d.Loop || synched || d.IsStrafe || d.MoveSpeed != 0;
 
     /// <summary>
     /// A non-looping layer's time while it fades out: frozen, except a block (+0x62, set by <c>FUN_1405b7600</c> for a block technique), which plays
@@ -2127,12 +2184,6 @@ public sealed class AnimationSystem(
     /// </summary>
     static float FadingTime(AnimationDefinition d, in CharacterAnimation.Layer layer, float dt) =>
         d.Technique && d.Area == AnimationArea.Upper ? MathF.Max(0, layer.Time - layer.Rate * dt) : layer.Time;
-
-    /// <summary>
-    /// A side-step clip (<see cref="AnimationLibrary.Strafe"/>): its time follows the side speed.
-    /// </summary>
-    static bool IsStrafe(AnimationDefinition d) =>
-        d.Area == AnimationArea.Lower && d.MoveSpeed == 0 && d.StrafeSpeedMax > 0 && !d.Technique;
 
     /// <summary>
     /// <paramref name="time"/> wrapped into 0..<paramref name="length"/>; 0 for a clip without length.
@@ -2682,10 +2733,11 @@ public sealed class AnimationSystem(
         }
 
         UpdateFallAndGetUp(a, down, carried, crawling, inBed, inCage, ragdoll, atTreatment,
-            cold.Medical is { StayingLow: true }, cold.Medical is { Crawling: true });
+            cold.Medical is { StayingLow: true }, cold.Medical is { Crawling: true }, cold.GetUpWait != Combat.GetUpWait.None,
+            CharacterFacts.GettingUp(cold, tick));
         int prevAction = a.Action;
         float prevActionTime = a.ActionTime;
-        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, fight);
+        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, inBed, fight);
         float actionBefore = a.Action == prevAction ? MathF.Max(prevActionTime, 0) : 0;
 
         float liftTime = !down && !carried && cold.LiftTime >= 0 && task is CharacterTask.PickUp or CharacterTask.PutDown or CharacterTask.StealthKo
@@ -2760,6 +2812,20 @@ public sealed class AnimationSystem(
         }
 
         if (technique >= 0) return (-1, 1, false, -1);
+
+        if (inBed && HeldClip(CharacterTask.Sleep, cold, tick) is >= 0 and var bedClip && (Rigs is null || Plays(a, cold, bedClip)))
+        {
+            bool flat = task != CharacterTask.Sleep;
+            (a.HeldIndex, a.HeldRate, a.HeldFlat, a.HeldTime) = (bedClip, flat ? BedRate : HeldRateOf(task, cold, bedClip, tick), flat, -1);
+            if (cold.LeavingBed) (a.HeldRate, a.HeldFlat) = (-1, false);
+            else
+            {
+                ModTiming(a, cold, bedClip, tick, lengths);
+                ApplyFurnitureTiming(a, cold, CharacterTask.Sleep, bedClip, tick, lengths, outCold: flat);
+            }
+
+            return (a.HeldIndex, a.HeldRate, a.HeldFlat, a.HeldTime);
+        }
 
         if (inCage)
         {
@@ -3132,8 +3198,10 @@ public sealed class AnimationSystem(
         if (!inCage && !inBed && HoldsForRagdoll(a, down, carried, ragdoll)) return;
 
         UpdateFallAndGetUp(a, down, carried, crawling, inBed, inCage, ragdoll, intent.Has(AnimationIntentFlags.AtTreatment),
-            (intent.LegState & AnimationIntent.LegStayingLow) != 0, (intent.LegState & AnimationIntent.LegCrawling) != 0);
-        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, fight);
+            (intent.LegState & AnimationIntent.LegStayingLow) != 0, (intent.LegState & AnimationIntent.LegCrawling) != 0, a.WaitsToRise,
+            gettingUp: false);
+        a.WaitsToRise = (intent.LegState & AnimationIntent.LegStayingLow) != 0;
+        int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, inBed, fight);
         SyncRemoteGetUp(a, intent);
         bool fullTechnique = technique >= 0 && Library.Definitions[technique].Area == AnimationArea.All;
 
@@ -3266,7 +3334,7 @@ public sealed class AnimationSystem(
                 AnimationArea.Overlay => 1,
                 _ => wanted ? upperWantedScale : upperFadingScale,
             };
-            bool loops = d.Loop || d.Synchs || IsStrafe(d);
+            bool loops = d.Loop || d.Synchs || d.IsStrafe;
             into.Add(new AnimationLayer(d.Name, layer.Time, layer.Weight * scale)
             {
                 Length = layer.Length,

@@ -113,6 +113,10 @@ hour, brightest against a dark night; the inventory icons (`rtticons.hlsl`) have
 bone masks have none (**Verified**, the shaders read and the masks' green decoded). Meitou: `eyeGlow` in `CharacterShaders.Fragment`, every lit view
 but the icons (Vulkan and Metal share the shader). **Observed** (a Scorchlander at 23:05 in the rain on the open sand at 84987, -25482, frontal at 5
 and 30 units): glowing yellow eyes as in the original's frame of the same scene, dull grey before.
+**Emissive items.** A worn item or carried attachment (`CHARACTER_PHYSICS_ATTACHMENT` `material`) using a `MATERIAL_SPEC` with `material type` 4
+(`EMISSIVE`) adds `albedo × (1 − normal map alpha) × 3.2` after lighting (matching buildings' `EMISSIVE` parts,
+[lights](formats/lights.md#emissive-parts)) and disables worn `ClipOnNormalAlpha` so the glow mask is not discarded. Icons do not glow.
+Flag bit 21 of `CharacterMaterialRecord.Flags` (`CharacterShaders.Emissive`, set only when the normal map is resident). Shared by Vulkan and Metal.
 Bone/positional sizes and face morph deltas apply before skinning; meshes with their own LOD or
 manual linked LOD need compatible remaps/bone weights. Skin/head/hair colour-space assumptions
 remain scoped to tested shader/screenshots, not every asset.
@@ -286,6 +290,10 @@ texture or part mesh; `items` resolves each worn ARMOUR/CONTAINER's material (7,
 `specs` counts the paint factors of coloured materials; `record <name|id>[|...]` prints a record. **Observed** (owner's mods): the only people/animals failing were the 4 all-0-chance
 animals (animals.md). Samurai Clothpants' `color samurai armour nopaint faction painted` has `dont colorise` false, so a worn pair takes the wearer's faction scheme (a
 white second colour for Bounty Hunters), which paints the colour map's second region white over the light texture. **Verified** (decompile `FUN_140536210`): the original reads `paint factor 1/2` from the item's record (`+0x78`, 0 for every item) and the colour map from the material (`+0xb0`); the colours come from the colour record at `+0xb8`, so the inputs are ours. **Observed** (controlled scene at 13:00, four people side by side in Bloodraiders): the pants draw textured and tinted red, so the white pair of Trak is his stored white scheme, not a render fault.
+
+A worn or carried item whose mesh file is not found is left out of the look, though its `hide parts` still hide the body under it, so the wearer seems
+to have a hole there; the log names it once per item and mesh field with the mods that define or change it (`warning   '...' is not drawn: its mesh
+female file ... is not found (from, in load order: ...)`). The usual cause is a mod with an old copy of another mod's items, which has renamed its files since.
 
 ### Characters that cannot be drawn
 
@@ -478,9 +486,11 @@ exe decompile unless marked; Meitou: `CharacterDraft` (data), `EditCharacter` / 
   `meitou metal shine` on the look record (the original ignores it; RESET and a new race's look drop it), 65 without it, the metal share of the
   body's bare parts, seen only with the Advanced materials metal part on, so not in the Faithful look ([character
   renderer](character-renderer.md), "Metal"); HAIR = a Hair (attach slot 2) and a Beard (13) list, each made when the race lists a `playable` hair of
-  that slot and enabled, as the head list is, only with more than one entry (**Verified**), then the hair colour multi-slider `Hair Colour` /
-  `Hair Saturation` / `Hair Brightness` 0..100. Meitou: both lists start with "None" and hold the hairs that are not `playable` too, and a list with
-  "None" alone is left out. No Personality tab, no Age. Plain ranges store the integer as the float key; target ranges store value x 0.01 in `target`,
+  that slot and enabled, as the head list is, only with more than one entry (**Verified**; **Observed**, 1.0.68: 40 hairs from "Bald" and 32 beards
+  with "No beard" among them for a Greenlander, a Shek's one hair "Bald" as "1/1" and dimmed), then the hair colour multi-slider `Hair Colour` /
+  `Hair Saturation` / `Hair Brightness` 0..100. A race with no hair (Skeletons, hives) has neither list nor colours, and its HAIR button is disabled
+  (`FUN_1405ee0c0`), an open HAIR tab going back to BODY (**Observed**). Meitou: a hair or beard worn that is not `playable`, or none at all, is kept and
+  listed while it is worn, as a head is, and the tab stays open for a race without hair when a code mod has rows on it. No Personality tab, no Age. Plain ranges store the integer as the float key; target ranges store value x 0.01 in `target`,
   a negative value x -0.01 in `target_opposite` (the editor shows the reverse). Meitou: women get no beard list (generator rule).
 - **Idle stance**: slider 1..n over a list built once (`FUN_14007d480`, from the idle list of `FUN_1405bbd40`): ANIMATION records in the
   original's list order (`FUN_1406c0420`: the per-type map by string id, [boost-unordered](formats/boost-unordered.md)), not data order, that
@@ -495,8 +505,9 @@ exe decompile unless marked; Meitou: `CharacterDraft` (data), `EditCharacter` / 
   world a character stands in its stance whenever it fits ([animation.md](animation.md#idle-stance)).
 - **Buttons** (randomisers **Verified** by decompilation, `FUN_1405efa50`, `FUN_1405ef930`): RANDOMISE rolls the current tab: FACE = head and face
   sliders, then face poses; BODY = body sliders and colours, no skin re-roll; HAIR = hair, no faction limits. RANDOMISE ALL = hair, face, body
-  (`FUN_14007f040`), then face poses; the rest stays. Draws as in [Original random sequence](#assembly-and-generation). RESET ALL = the appearance template's defaults (hair, beard,
-  colours, `Posture`, idle stance `idle_stand_normal`; Meitou: XML mid, poses 0, Posture 20); CLOTHES toggles worn
+  (`FUN_14007f040`), then face poses; the rest stays. Draws as in [Original random sequence](#assembly-and-generation). RESET = the appearance template's defaults (first head,
+  colours, `Posture`, idle stance `idle_stand_normal`; Meitou: XML mid, poses 0, Posture 20), the hair, beard and hair colour kept on every tab
+  (**Observed**, 1.0.68); CLOTHES toggles worn
   clothing in the preview; IMPORT/EXPORT: see [below](#import-and-export). CONFIRM asks first when some
   characters were never shown, closes, unpauses and sets the speed to Normal (`FUN_1405e9f40`, **Verified**; the generic editor confirm, so surgery too); it charges nothing. No cancel widget; Esc opens the game menu over the editor
   (**Observed**, vanilla play; Meitou does so in both modes).

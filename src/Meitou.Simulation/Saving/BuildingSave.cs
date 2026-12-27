@@ -66,6 +66,11 @@ public static class BuildingSave
     const string FormerExpiryKey = "meitou campfire expiry";
 
     /// <summary>
+    /// In-game hour deadline (<see cref="BuildSite.ExpiryGameHours"/>) stored as invariant decimal text to keep full double precision.
+    /// </summary>
+    const string ExpiryHoursKey = "meitou site expiry hours";
+
+    /// <summary>
     /// A hibernated building (<see cref="BuildSite.Hibernated"/>), written only when hibernated so normal saves add no keys.
     /// </summary>
     public const string HibernatedKey = "meitou hibernated";
@@ -120,6 +125,12 @@ public static class BuildingSave
     /// Meitou's key on a <see cref="BuildSite.TownBuilt"/> GAMESTATE_BUILDING naming the static town site it expands.
     /// </summary>
     const string TownSiteKey = "meitou town site";
+
+    /// <summary>
+    /// Meitou's key on a GAMESTATE_BUILDING naming the faction no player plays that owns the site (what stands in a house sold back to its city),
+    /// whose <c>owner faction ID</c> is the player's as every site's is.
+    /// </summary>
+    const string SiteOwnerKey = "meitou site owner";
 
     /// <summary>
     /// Whether a building instance is a saved non-level site: a registry id, a state that is not a town's construction and either owned by the
@@ -210,7 +221,7 @@ public static class BuildingSave
                     links = new SiteLinks(parent, mount, town, live ? townHand : null, live && foreign[(townHand.C, townHand.Cs)]);
                 }
 
-                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown);
+                var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown, db);
                 foundations?.Add(site, state);
                 if (townBuilt) site.TownSiteIndex = townSiteIndex;
 
@@ -230,12 +241,16 @@ public static class BuildingSave
     internal readonly record struct SiteLinks(string? Parent, string? MountedOn, int Town, Hand? ForeignTown, bool InNoTown);
 
     /// <summary>
-    /// Resolves the live owner faction index for a loaded site: <paramref name="playerIndex"/> for normal player sites, or the saved
-    /// <c>owner faction ID</c> resolved through <paramref name="population"/> (-1 when unknown) for <see cref="BuildSite.TownBuilt"/> sites.
+    /// Resolves the live owner faction index for a loaded site: <paramref name="playerIndex"/> for normal player sites (the faction of
+    /// <see cref="SiteOwnerKey"/> when it names one), or the saved <c>owner faction ID</c> resolved through <paramref name="population"/> (-1 when
+    /// unknown) for <see cref="BuildSite.TownBuilt"/> sites.
     /// </summary>
     static int ResolveOwner(FcsRecord state, string playerFactionId, int playerIndex, PopulationData? population, bool townBuilt)
     {
-        if (!townBuilt) return playerIndex;
+        if (!townBuilt)
+            return state.Strings.GetValueOrDefault(SiteOwnerKey) is { Length: > 0 } npc && population?.FactionIndex(npc) is >= 0 and var index
+                ? index
+                : playerIndex;
 
         string ownerId = state.Strings.GetValueOrDefault("owner faction ID", "");
         if (ownerId.Length == 0) return -1;
@@ -279,7 +294,7 @@ public static class BuildingSave
     /// <paramref name="rotation"/> (its Y is the state's <c>world Y pos</c> when it has one) for <paramref name="owner"/>.
     /// </summary>
     internal static BuildSite SiteFrom(string id, GameRecord record, Vector3 position, Quaternion rotation, FcsRecord state, int owner,
-        SiteLinks links, TownData? levelTown = null, Data.World.PlanetTerrain? terrain = null)
+        SiteLinks links, TownData? levelTown = null, GameDatabase? db = null, Data.World.PlanetTerrain? terrain = null)
     {
         var data = BuildingBuildData.From(record);
         var materials = new MaterialSlot[data.Materials.Count];
@@ -293,6 +308,7 @@ public static class BuildingSave
         bool complete = state.Bools.GetValueOrDefault("is complete", true);   // absent means complete
         bool townBuilt = state.Bools.GetValueOrDefault(TownBuiltKey);
         string? deadline = state.Strings.GetValueOrDefault(ExpiryKey) ?? state.Strings.GetValueOrDefault(FormerExpiryKey);
+        string? deadlineHours = state.Strings.GetValueOrDefault(ExpiryHoursKey);
         bool hibernated = state.Bools.GetValueOrDefault(HibernatedKey);
         float y = hibernated && state.Floats.TryGetValue(HibernatedYKey, out float hibY)
             ? hibY
@@ -315,6 +331,10 @@ public static class BuildingSave
             MountedOn = links.MountedOn,
             Hibernated = hibernated,
             ExpiryUnixSeconds = long.TryParse(deadline, out long expiry) && expiry > 0 ? expiry : 0,
+            ExpiryGameHours = double.TryParse(deadlineHours, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double expiryHours) && double.IsFinite(expiryHours) && expiryHours > 0
+                ? expiryHours
+                : 0,
             Town = townBuilt ? 0 : links.Town,
             ForeignTown = townBuilt ? Hand.NoTown : links.ForeignTown,
             InNoTown = townBuilt || links.InNoTown,
@@ -333,7 +353,7 @@ public static class BuildingSave
             CustomName = Construction.RenameSite.Clean(state.Strings.GetValueOrDefault(CustomNameKey)),
             PublicUse = state.Bools.GetValueOrDefault(PublicUseKey),
             UseAccess = ReadAccessTier(state, "meitou use access", state.Bools.GetValueOrDefault(PublicUseKey)
-                ? Data.Gameplay.AccessTier.Public : Data.Gameplay.AccessTier.Private),
+                ? Data.Gameplay.AccessTier.Public : ConstructionSystem.DefaultUseAccess(db, record)),
             TradeAccess = ReadAccessTier(state, "meitou trade access", Data.Gameplay.AccessTier.Public),
             ShopSign = state.Strings.GetValueOrDefault(ShopSignKey) is { Length: > 0 } sign ? sign : null,
             ShopOrderTimes = state.Strings.GetValueOrDefault(ShopOrderTimesKey) is { Length: > 0 } orderTimes ? orderTimes : null,
@@ -864,8 +884,9 @@ public static class BuildingSave
 
         var hand = WriteSlot(records.Zone.File, records.Zone, state, site, seed);
         string ownerId = OwnerFactionId(world, site, playerFactionId);
-        WriteSiteKeys(state, site, ownerId, hand, town, world);
+        WriteSiteKeys(state, site, ownerId, hand, town, world, db);
         WriteTownSiteKey(world, site, state);
+        WriteSiteOwnerKey(world, site, state);
         WriteDoors(state, site, world.Fixtures, db);
     }
 
@@ -894,6 +915,16 @@ public static class BuildingSave
 
         var townSite = data.Sites[site.TownSiteIndex];
         state.Strings[TownSiteKey] = townSite.InstanceId is { Length: > 0 } inst ? inst : townSite.Record.Id;
+    }
+
+    /// <summary>
+    /// Writes <see cref="SiteOwnerKey"/> for a normal site of a faction no player plays; the record is patched, so another's loses it.
+    /// </summary>
+    static void WriteSiteOwnerKey(World world, BuildSite site, FcsRecord state)
+    {
+        state.Strings.Remove(SiteOwnerKey);
+        if (site.TownBuilt || site.Owner < 0 || world.Players.Of(site.Owner) is not null) return;
+        if (world.SystemOf<PopulationSystem>()?.Data.FactionId(site.Owner) is { Length: > 0 } id) state.Strings[SiteOwnerKey] = id;
     }
 
     /// <summary>
@@ -1013,7 +1044,7 @@ public static class BuildingSave
     /// <summary>
     /// Writes a site's keys into its state record.
     /// </summary>
-    internal static void WriteSiteKeys(FcsRecord state, BuildSite site, string playerFactionId, Hand hand, Hand town, World? world = null)
+    internal static void WriteSiteKeys(FcsRecord state, BuildSite site, string playerFactionId, Hand hand, Hand town, World? world = null, GameDatabase? db = null)
     {
         if (world is not null) PlanetSave.WriteGround(world, state, new(site.Face, site.Position.X, site.Position.Z));
         PlanetSave.WriteFace(state, site.Face);
@@ -1050,7 +1081,8 @@ public static class BuildingSave
         if (site.EntryAccess is Data.Gameplay.AccessTier.Ally or Data.Gameplay.AccessTier.Coalition)
             state.Ints["meitou entry access"] = (int)site.EntryAccess;
         else state.Ints.Remove("meitou entry access");
-        if (site.UseAccess is Data.Gameplay.AccessTier.Ally or Data.Gameplay.AccessTier.Coalition)
+        var defaultUse = ConstructionSystem.DefaultUseAccess(db, db?.Find(site.Record));
+        if (site.UseAccess != defaultUse && site.UseAccess != Data.Gameplay.AccessTier.Public)
             state.Ints["meitou use access"] = (int)site.UseAccess;
         else state.Ints.Remove("meitou use access");
         if (site.TradeAccess != Data.Gameplay.AccessTier.Public) state.Ints["meitou trade access"] = (int)site.TradeAccess;
@@ -1062,6 +1094,9 @@ public static class BuildingSave
         state.Strings.Remove(FormerExpiryKey);
         if (site.ExpiryUnixSeconds > 0) state.Strings[ExpiryKey] = site.ExpiryUnixSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         else state.Strings.Remove(ExpiryKey);
+        if (site.ExpiryGameHours > 0 && double.IsFinite(site.ExpiryGameHours))
+            state.Strings[ExpiryHoursKey] = site.ExpiryGameHours.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        else state.Strings.Remove(ExpiryHoursKey);
 
         if (site.Hibernated)
         {

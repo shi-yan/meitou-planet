@@ -26,12 +26,14 @@ static class SettingsLink
         menu.AudioDeviceChanged = host.Sound.AudioDeviceChanged;
         menu.AudioInputDevices = host.Sound.AudioInputDevices;
         menu.AudioInputDeviceChanged = host.Sound.AudioInputDeviceChanged;
+        menu.VoiceOutputDeviceChanged = host.Sound.VoiceOutputDeviceChanged;
         menu.SkinRaceList = host.Scene.Database is { } raceDb ? CharacterRenderer.PersonRaces(raceDb) : [];
         menu.SkinRacesChanged = () => { if (host.ActiveCharacters is { } chars) chars.SkinRaces = host.Config.SkinRaces; };
         menu.CameraRotateSpeedChanged = speed => ApplyCameraRotateSpeed(host, speed);
         menu.CameraChanged = () => host.Config.ApplyCamera(host.Session.Camera.Settings);
         menu.TutorialsChanged = on => { if (host.Saves.Tutorials is { } t) t.Enabled = on; };
         menu.ResetTutorials = () => host.Saves.Tutorials?.Reset();
+        menu.DebugMenuChanged = on => { if (!on) host.DebugMenu.DebugMenuOpen = false; };
 
         if (host.Scene.Database is { } data) menu.LoadedAttackSlots = Simulation.Combat.CombatSystem.LoadedAttackSlots(data);
 
@@ -58,6 +60,8 @@ static class SettingsLink
         [nameof(UserConfig.SquadSkillXp)] = ApplyGameplay,
         [nameof(UserConfig.OthersXp)] = ApplyGameplay,
         [nameof(UserConfig.HealingRate)] = ApplyGameplay,
+        [nameof(UserConfig.BedHealRate)] = ApplyGameplay,
+        [nameof(UserConfig.BedrollHealRate)] = ApplyGameplay,
         [nameof(UserConfig.AttackSlots)] = Combat((combat, config) => combat.UseAttackSlots(config.AttackSlotsOption)),
         [nameof(UserConfig.FixGunnerFacing)] = Combat((combat, config) => combat.GunnerFacesBarrel = config.FixGunnerFacing),
         [nameof(UserConfig.FixPunchReach)] = Combat((combat, config) => combat.PunchReachFix = config.FixPunchReach),
@@ -83,6 +87,10 @@ static class SettingsLink
         [nameof(UserConfig.AnimalsPickUp)] = host =>
             EachSystem<Simulation.Player.PlayerSystem>(host, players => players.AnimalsPickUp = host.Config.AnimalsPickUp),
         [nameof(UserConfig.GroundItemLimit)] = host => host.Session.GroundItemLimit = host.Config.GroundItemLimit,   // from the next drop on
+        [nameof(UserConfig.GroupTravel)] = host =>
+        {
+            if (host.LocalWorld is { } world) world.GroupTravel = host.Config.GroupTravel;
+        },
     };
 
     /// <summary>
@@ -176,6 +184,7 @@ static class SettingsLink
         ApplyCameraRotateSpeed(host, host.Config.CameraRotateSpeed);
         host.Config.EdgeScroll ??= Audio.AudioSystem.Setting(host.Install, "Edge scrolling", 1) != 0;
         host.Config.Tutorials ??= Audio.AudioSystem.Setting(host.Install, "tutorials", 1) != 0;
+        host.Config.Blood ??= Audio.AudioSystem.Setting(host.Install, "Blood", 1) != 0;
         host.Config.SeedCamera(host.Install);
         host.Config.ApplyCamera(host.Session.Camera.Settings);
         KeyMap.SwapButtons = host.Config.SwapMouseButtons == true;

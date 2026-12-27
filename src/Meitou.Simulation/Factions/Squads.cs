@@ -222,7 +222,8 @@ public sealed class Squad
     public bool HomeFilled { get; set; }
     /// <summary>
     /// The squad moved out of a house the player bought and was given no other (<see cref="Ai.AiSystem.Evict"/>): a save writes its platoon not
-    /// persistent, as the original's purchase leaves one (docs/formats/save.md "NPC platoons"). Not saved or hashed: only the save writer reads it.
+    /// persistent, as the original's purchase leaves one (docs/formats/save.md "NPC platoons"), and it never takes another building of the town
+    /// (<see cref="Platoon.MovedOut"/> keeps it while the squad is away). Not hashed here: the platoon's is.
     /// </summary>
     public bool MovedOut { get; set; }
     /// <summary>
@@ -280,6 +281,11 @@ public sealed class Squad
     /// The game hour the squad came into <see cref="StayTown"/>; kept on leaving it, as the original's +0x140 is.
     /// </summary>
     public double StaySince { get; set; }
+    /// <summary>
+    /// The town (site index) a wild squad's bar package was taking it to when it left the world (<see cref="Ai.TownStay.Mission"/>), from its return
+    /// to its board; hashed while set.
+    /// </summary>
+    internal int? StayMission { get; set; }
     /// <summary>
     /// The town and arrival hour a player platoon's save record held (<see cref="Saving.CurrentTownSave"/>), until the AI first looks at the squad
     /// and applies them (then null); hashed while held.
@@ -593,9 +599,15 @@ public sealed class SquadRegistry
     Dictionary<int, Squad[]>? _byFaction;
 
     /// <summary>
-    /// The last <see cref="_byFaction"/> before the changes noted since (<see cref="_changedFactions"/>, <see cref="_joined"/>).
+    /// The index behind <see cref="_byFaction"/>. Only the first reader after a serial change updates it, under its lock. No reader keeps
+    /// the dictionary across phases. The arrays a reader may keep are immutable.
     /// </summary>
-    Dictionary<int, Squad[]> _grouped = [];
+    readonly Dictionary<int, Squad[]> _grouped = [];
+
+    /// <summary>
+    /// Serializes the first readers that see a change.
+    /// </summary>
+    readonly Lock _groupGate = new();
 
     /// <summary>
     /// The factions whose squads changed since <see cref="_grouped"/> was made.
@@ -614,22 +626,28 @@ public sealed class SquadRegistry
         (Volatile.Read(ref _byFaction) ?? GroupByFaction()).TryGetValue(faction, out var own) ? own : [];
 
     /// <summary>
-    /// Makes <see cref="_byFaction"/>, again only for the factions that changed, and publishes it whole. Changes nothing else, so readers may race.
+    /// Refreshes the factions that changed and publishes the index for the other readers.
     /// </summary>
     Dictionary<int, Squad[]> GroupByFaction()
     {
-        var groups = new Dictionary<int, Squad[]>(_grouped);
-        foreach (int faction in _changedFactions)
+        lock (_groupGate)
         {
-            var own = new SortedDictionary<int, Squad>();
-            foreach (var squad in groups.GetValueOrDefault(faction, [])) AddOwn(own, squad, faction);
-            foreach (var squad in _joined) AddOwn(own, squad, faction);
+            if (_byFaction is not null) return _byFaction;
 
-            groups[faction] = [.. own.Values];
+            foreach (int faction in _changedFactions)
+            {
+                var own = new SortedDictionary<int, Squad>();
+                foreach (var squad in _grouped.GetValueOrDefault(faction, [])) AddOwn(own, squad, faction);
+                foreach (var squad in _joined) AddOwn(own, squad, faction);
+
+                _grouped[faction] = [.. own.Values];
+            }
+
+            _changedFactions.Clear();
+            _joined.Clear();
+            Volatile.Write(ref _byFaction, _grouped);
+            return _grouped;
         }
-
-        Volatile.Write(ref _byFaction, groups);
-        return groups;
     }
 
     /// <summary>
@@ -645,13 +663,6 @@ public sealed class SquadRegistry
     /// </summary>
     void FactionChanged(int faction, Squad? joined)
     {
-        if (_byFaction is { } last)
-        {
-            _grouped = last;
-            _changedFactions.Clear();
-            _joined.Clear();
-        }
-
         _changedFactions.Add(faction);
         if (joined is not null) _joined.Add(joined);
         Volatile.Write(ref _byFaction, null);
@@ -929,6 +940,7 @@ public sealed class SquadRegistry
             hasher.Add(s.StaySince);
         }
 
+        if (s.StayMission is { } mission) hasher.Add(mission + 0x4D69);
         s.SavedTown?.Hash(ref hasher);
     }
 

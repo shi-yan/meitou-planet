@@ -2,9 +2,9 @@ namespace Meitou.Game.Settings;
 
 /// <summary>
 /// The settings rows a server decides for everyone who plays on it (docs/native-ui.md "Overridden by host"): the rows that set the world. While the
-/// game plays on a server they show the server's own settings (<see cref="SettingsMenu.WorldConfig"/>). The host changes them there and then
-/// (<see cref="Multiplayer.ServerWorldSettings"/>), but for the few a running server cannot take; everyone else sees them greyed and tagged. Rows
-/// are named by their labels, as the settings' other tables name them.
+/// game plays on a server they show the server's own settings (<see cref="SettingsMenu.WorldConfig"/>). Its host and admins change them there and
+/// then (<see cref="Multiplayer.ServerWorldSettings"/>), but for the few a running server cannot take; everyone else sees them greyed and tagged.
+/// Rows are named by their labels, as the settings' other tables name them.
 /// </summary>
 static class HostRuledRows
 {
@@ -39,7 +39,7 @@ static class HostRuledRows
     [
         "Squad size multiplier", "Global population multiplier", "Town raid events: size", "Town raid events: frequency",
         "Town attacks frequency", "Dismemberment", "Auto save", "Auto save time (minutes)", "Fast zone hopping",
-        "Raids as written", "Raids keep their progress", "Guards stop passing bodies", "Guards give up lost suspects",
+        "Raids as written", "Raids keep their progress", "Prisoners don't lead raids", "Guards stop passing bodies", "Guards give up lost suspects",
         "Release outside locked jails", "Turret gunners turn",
         "Weak punch reach", "Kick with an arm out", "Shots into buildings", "Gates stop shots", "Swamp turtle attacks", "Turret fire is a crime",
         "Bench facing", "Beds used as seats", "Sleepers lie along mod beds", "Carried squad mates are put down", "Kidnappers are fought",
@@ -47,14 +47,16 @@ static class HostRuledRows
         "Builders name missing materials", "Builders fetch all they need", "Builders keep what they fetch", "Builders finish free upgrades",
         "Freed slaves stay free", "Sleepers stay in bed", "Repair beds for skeletons", "Reorder research freely",
         "Animal bodyguards keep following", "Animals get out of bed to fight", "Squads relax with their leader", "Talk past ambient speech",
-        "Freed prisoners always thank you", "Steady slave hunger",
+        "Hide robot replies from organics", "Freed prisoners always thank you", "Steady slave hunger",
         "Shop restock clears all containers", "Slavers pay for slaves", "Failed stealth KO provokes retaliation", "Hive Queens can eat",
-        "Eat from a food store with a full bag",
+        "Eat from a food store with a full bag", "Prosthetic unarmed damage bonus",
+        "Player dogs play near their squad and obey Hold", "Workers skip leftovers that don't fit",
         "Guards spare their own",
         "Attackers per target", "Harpoon limit", "Keep group speed in combat",
         "Squads keep their people", "Fights far away", "Healing far away", "Wild squads stay", "Knocked out stay", "Towns keep their schedule",
         "Towns change far away", "Production far away",
-        "Decapitation", "Squad XP", "Others' XP", "Healing rate", "Animals pick up items", "Animals eat severed limbs",
+        "Decapitation", "Squad XP", "Others' XP", "Healing rate", GamePages.BedHealRateLabel, GamePages.BedrollHealRateLabel,
+        "Animals pick up items", "Animals eat severed limbs",
         "Haulers carry full loads", "Workers carry what no storage takes", "Copper drills", "Research town buildings",
         "Talk across shop counters", "Drop from loot", "Item rotation", "Loot into backpack", "Dropped items kept", "luckyren Mode",
     ];

@@ -707,7 +707,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         var table = world.Characters;
         if (!table.SameFace(talker, target)) return false;
 
-        bool stopped = (table.Next[talker].Flags & (ushort)MoveFlags.AnyPath) == 0;
+        bool stopped = (table.Next[talker].Flags & (ushort)MoveFlags.OnItsWay) == 0;
         return InTalkRange(world, table.Next[talker].Position, target, stopped);
     }
 
@@ -790,12 +790,12 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     }
 
     /// <summary>
-    /// Whether <paramref name="who"/> is either side of an open player conversation, in any seat's window.
+    /// Whether <paramref name="who"/> is either side of an active (non-ended) open player conversation, in any seat's window.
     /// </summary>
     bool InOpenTalk(CharacterId who)
     {
         foreach (var o in _openList)
-            if (o.Npc == who || o.Player == who) return true;
+            if (!o.Ended && (o.Npc == who || o.Player == who)) return true;
 
         return false;
     }
@@ -1049,6 +1049,12 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         _data.Db.Find(recordId)?.GetBool("is trader") == true || _dialogue.SetFor(recordId, templateId, leader, false, false).Trades;
 
     /// <summary>
+    /// Whether a character of CHARACTER record <paramref name="recordId"/> in a squad of template <paramref name="templateId"/>, leading it or not,
+    /// would serve players without a shop's stock (<see cref="DialogueSet.Serves"/>): slaves, animals or a new look.
+    /// </summary>
+    internal bool WouldServe(string recordId, string templateId, bool leader) => _dialogue.SetFor(recordId, templateId, leader, false, false).Serves;
+
+    /// <summary>
     /// Whether this resident post offers bounty payments or prisoner bail.
     /// </summary>
     internal bool BountyDesk(string recordId, string templateId, bool leader)
@@ -1224,6 +1230,14 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         c.Choices.Clear();
         foreach (var child in line.Children)
         {
+            if (child.Interjection)
+            {
+                if (FindInterjector(world, c, child) is null) continue;
+
+                c.Choices.Clear();
+                c.Choices.Add((null, "[...]", null));
+                return;
+            }
             if (!SpeakerOf(world, c, child, out var speaker)) continue;
             var me = IsNpcSide(child.Speaker) ? speaker : c.Npc;
             if (!Check(world, c, child, me, c.Player)) continue;
@@ -1233,6 +1247,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
                 c.Choices.Add((null, "[...]", null));
                 return;
             }
+            if (world.RobotReplyFix && RobotOnlyReply(line, Cold(world, speaker))) continue;
             var (said, shown) = Line(world, c, child, c.Player, c.Player, c.Npc);
             string cost = MoneySuffix(child);
             // a choice with no text and no cost is never offered (FUN_140680130); the button shows the mods' text
@@ -1240,6 +1255,15 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         }
         if (c.Choices.Count == 0) c.Choices.Add((null, LeaveChoice, null));
     }
+
+    /// <summary>
+    /// Whether <paramref name="line"/> targets only robot races and <paramref name="speaker"/> is neither a robot nor fitted with a robot limb
+    /// (<see cref="HasRobotLimbs"/>; <see cref="World.RobotReplyFix"/>, #1468).
+    /// </summary>
+    bool RobotOnlyReply(DialogueNode line, CharacterCold? speaker) =>
+        line.TargetRace.Count > 0
+        && !HasRobotLimbs(speaker)
+        && line.TargetRace.All(id => _data.Db.Find(id)?.GetBool("is robot") == true);
 
     /// <summary>
     /// Answers choice <paramref name="index"/> of <paramref name="c"/>: a bail list's pick, a reply said and its next line, or <c>[...]</c>
@@ -1393,15 +1417,10 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     internal void SetLastUse(string id, double hours) => _lastUse[id] = hours;
 
     /// <summary>
-    /// The game hour each line, root and word swap was last used for clan <paramref name="ordinal"/> (&gt; 0; saved in the clans' sidecar).
+    /// The game hour each line, root and word swap was last used for a clan, by the clan's ordinal (&gt; 0; saved in the clans' sidecar).
     /// </summary>
-    internal IEnumerable<(string Id, double Hours)> ClanLastUses(int ordinal)
-    {
-        foreach (var ((faction, line), hours) in _clanLastUse)
-        {
-            if (faction == ordinal) yield return (line, hours);
-        }
-    }
+    internal ILookup<int, (string Id, double Hours)> ClanLastUses() =>
+        _clanLastUse.ToLookup(use => use.Key.Faction, use => (use.Key.Line, use.Value));
 
     /// <summary>
     /// Sets the game hour <paramref name="id"/> was last used for clan <paramref name="ordinal"/> (a clans sidecar load).

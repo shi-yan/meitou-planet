@@ -165,30 +165,62 @@ sealed class PlotsTab(PlayerInterface player)
 
         var rows = snapshot.PropertyLedger;
         int perPage = Math.Max(1, ((int)(host.Bounds.Height * 0.96f / row) - 6) / 3);
-        int pages = Math.Max(1, (rows.Count + perPage - 1) / perPage);
+        var estimate = new UpkeepEstimate(snapshot);
+        int assessments = Math.Max(1, (estimate.Properties.Length + perPage - 1) / perPage);
+        int pages = assessments + Math.Max(1, (rows.Count + perPage - 1) / perPage);
         _ledgerPage = Math.Clamp(_ledgerPage, 0, pages - 1);
         var lines = new List<PlayerInterface.HudLine>
         {
             new(Loc.Tr("Fee ledger"), string.Create(CultureInfo.InvariantCulture, $"{_ledgerPage + 1}/{pages}")),
         };
 
-        if (rows.Count == 0) lines.Add(new(Loc.Tr("No transactions yet"), ""));
-        else
-        {
-            foreach (var (label, cats) in PropertyReceipts.Totals(rows)) lines.Add(CashLine(label, cats));
-        }
-
         if (_ledgerPage > 0) lines.Add(new("", Loc.Tr("Previous"), Action: NewerAction, ButtonWidth: 0.95f));
         if (_ledgerPage + 1 < pages) lines.Add(new("", Loc.Tr("Next"), Action: OlderAction, ButtonWidth: 0.95f));
 
-        foreach (var item in rows.Skip(_ledgerPage * perPage).Take(perPage))
+        if (_ledgerPage < assessments) AddAssessments(lines, estimate, _ledgerPage * perPage, perPage);
+        else AddTransactions(lines, rows, (_ledgerPage - assessments) * perPage, perPage);
+
+        AddLines(controls, DetailPanel, lines, row);
+    }
+
+    /// <summary>
+    /// Keep a house's name, location and both figures together across page breaks.
+    /// </summary>
+    static void AddAssessments(List<PlayerInterface.HudLine> lines, UpkeepEstimate estimate, int start, int count)
+    {
+        lines.Add(new(Loc.Tr("Property upkeep"), estimate.Rate, Tooltip: estimate.OutpostRule));
+        lines.Add(new(Loc.Tr("Assessed value"), Loc.Tr("c.{1,num}", estimate.Total)));
+        lines.Add(new(Loc.Tr("Est. daily upkeep"), estimate.DailyTotal));
+
+        if (estimate.Properties.Length == 0) lines.Add(new(Loc.Tr("No properties subject to upkeep"), ""));
+
+        foreach (var house in estimate.Properties.Skip(start).Take(count))
+        {
+            lines.Add(new(house.Name, UpkeepEstimate.Location(house), PlayerInterface.GreyColour));
+            lines.Add(new(Loc.Tr("Value or tier"), UpkeepEstimate.Basis(house)));
+            lines.Add(new(Loc.Tr("Est. daily upkeep"), estimate.Daily(house)));
+        }
+    }
+
+    /// <summary>
+    /// Past settlements follow the current estimate.
+    /// </summary>
+    static void AddTransactions(List<PlayerInterface.HudLine> lines, IReadOnlyList<Data.Save.PropertyTransaction> rows, int start, int count)
+    {
+        if (rows.Count == 0)
+        {
+            lines.Add(new(Loc.Tr("No transactions yet"), ""));
+            return;
+        }
+
+        foreach (var (label, cats) in PropertyReceipts.Totals(rows)) lines.Add(CashLine(label, cats));
+
+        foreach (var item in rows.Skip(start).Take(count))
         {
             lines.Add(new(PropertyReceipts.Time(item), item.Name, PlayerInterface.GreyColour));
             lines.Add(CashLine(PropertyReceipts.Label(item), item.Amount));
             if (item.Withheld > 0) lines.Add(CashLine(PropertyReceipts.Charge(item), -item.Withheld));
         }
-
-        AddLines(controls, DetailPanel, lines, row);
     }
 
     /// <summary>
@@ -210,9 +242,11 @@ sealed class PlotsTab(PlayerInterface player)
         var selected = KeepSelected(properties);
         float row = 26 * player.UiScale;
 
-        AddLines(controls, ListPanel, BuildListLines(properties, selected), row);
-        if (_ledgerPage >= 0 && player.Chat.OnServer) AddLedger(controls, snapshot, row);
-        else AddLines(controls, DetailPanel, BuildDetailLines(snapshot, selected), row);
+        var summary = Summarize(snapshot);
+        bool clans = ClansMode(player, snapshot);
+        AddLines(controls, ListPanel, BuildListLines(properties, selected, summary, clans), row);
+        if (_ledgerPage >= 0 && clans) AddLedger(controls, snapshot, row);
+        else AddLines(controls, DetailPanel, BuildDetailLines(snapshot, selected, summary.Raids), row);
     }
 
     /// <summary>
@@ -284,36 +318,62 @@ sealed class PlotsTab(PlayerInterface player)
     /// Builds the list lines for the left faithful panel.
     /// </summary>
     List<PlayerInterface.HudLine> BuildListLines(IReadOnlyList<FactionPropertyEntry> properties,
-        FactionPropertyEntry? selected)
+        FactionPropertyEntry? selected, Summary summary, bool clans)
     {
-        var summary = Summarize(properties);
         var lines = new List<PlayerInterface.HudLine>
         {
             new("---" + Loc.Tr("Properties") + "---", "", PlayerInterface.GreyColour),
             new(Loc.Tr("Owned"), summary.OwnedCount.ToString(CultureInfo.InvariantCulture)),
-            new(Loc.Tr("Rented"), summary.RentedCount.ToString(CultureInfo.InvariantCulture)),
         };
 
-        if (player.Chat.OnServer)
+        if (clans)
+        {
+            lines.Add(new(Loc.Tr("Rented"), summary.RentedCount.ToString(CultureInfo.InvariantCulture)));
+            if (summary.Raids is { } raids)
+            {
+                lines.Add(new(Loc.Tr("Outposts"), raids.Count.ToString(CultureInfo.InvariantCulture)));
+                lines.Add(new(PlotRaids.Label, raids.Range, Tooltip: raids.Hint));
+            }
+
             lines.Add(new("", Loc.Tr("Fee ledger"), Action: LedgerAction, ButtonWidth: 0.95f) { Switched = _ledgerPage >= 0 });
 
-        if (summary.DailyRentOut > 0)
-        {
-            string rentCol = summary.OverdueCount > 0 ? PlayerInterface.BadBrightColour : PlayerInterface.MainColour;
-            lines.Add(new(Loc.Tr("Rent / day"), Loc.Tr("c.{1,num}/d", summary.DailyRentOut), PlayerInterface.MainColour, rentCol));
-        }
+            if (summary.DailyRentOut > 0)
+            {
+                string rentCol = summary.OverdueCount > 0 ? PlayerInterface.BadBrightColour : PlayerInterface.MainColour;
+                lines.Add(new(Loc.Tr("Rent / day"), Loc.Tr("c.{1,num}/d", summary.DailyRentOut), PlayerInterface.MainColour, rentCol));
+            }
 
-        if (summary.DailyIncome > 0)
-            lines.Add(new(Loc.Tr("Income / day"), Loc.Tr("+c.{1,num}/d", summary.DailyIncome), PlayerInterface.MainColour, PlayerInterface.GoodColour));
+            if (summary.DailyIncome > 0)
+            {
+                lines.Add(new(Loc.Tr("Income / day"), Loc.Tr("+c.{1,num}/d", summary.DailyIncome),
+                    PlayerInterface.MainColour, PlayerInterface.GoodColour));
+            }
+        }
+        else
+        {
+            lines.Add(new(Loc.Tr("Outposts"), summary.OutpostCount.ToString(CultureInfo.InvariantCulture)));
+            lines.Add(new(Loc.Tr("Houses"), summary.HouseCount.ToString(CultureInfo.InvariantCulture)));
+        }
 
         if (properties.Count == 0)
         {
+            string hint = clans
+                ? Loc.Tr("Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here.")
+                : Loc.Tr("Buy a town house or build an outpost to manage it here.");
             lines.Add(new(Loc.Tr("No properties yet"), "", PlayerInterface.GreyColour));
-            lines.Add(new(Loc.Tr("Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here."),
-                "", PlayerInterface.GreyColour));
+            lines.Add(new(hint, "", PlayerInterface.GreyColour));
             return lines;
         }
 
+        AddPropertyRows(lines, properties, selected);
+        return lines;
+    }
+
+    /// <summary>
+    /// Add each selectable property with its lease or ownership status.
+    /// </summary>
+    void AddPropertyRows(List<PlayerInterface.HudLine> lines, IReadOnlyList<FactionPropertyEntry> properties, FactionPropertyEntry? selected)
+    {
         string selectedKey = selected is not null ? KeyOf(selected) : "";
         for (int i = 0; i < properties.Count; i++)
         {
@@ -337,8 +397,6 @@ sealed class PlotsTab(PlayerInterface player)
                 Switched = key == selectedKey,
             });
         }
-
-        return lines;
     }
 
     /// <summary>
@@ -361,7 +419,7 @@ sealed class PlotsTab(PlayerInterface player)
     /// <summary>
     /// Builds the detail and remote action lines for the right faithful panel.
     /// </summary>
-    List<PlayerInterface.HudLine> BuildDetailLines(WorldSnapshot snapshot, FactionPropertyEntry? entry)
+    List<PlayerInterface.HudLine> BuildDetailLines(WorldSnapshot snapshot, FactionPropertyEntry? entry, PlotRaids? raids)
     {
         var lines = new List<PlayerInterface.HudLine>
         {
@@ -373,6 +431,17 @@ sealed class PlotsTab(PlayerInterface player)
             return lines;
         }
 
+        AddPropertyDetails(lines, entry, raids, snapshot.Rules.OutpostUpkeep);
+        AddLeaseDetails(lines, entry);
+        AddPropertyActions(lines, snapshot, entry);
+        return lines;
+    }
+
+    /// <summary>
+    /// The selected property's location, condition, outpost figures and daily finances.
+    /// </summary>
+    static void AddPropertyDetails(List<PlayerInterface.HudLine> lines, FactionPropertyEntry entry, PlotRaids? raids, OutpostPrices? prices)
+    {
         var (status, tone) = StatusBadge(entry);
         string statusCol = tone switch
         {
@@ -389,6 +458,10 @@ sealed class PlotsTab(PlayerInterface player)
         {
             lines.Add(new(Loc.Tr("Tier {1}", entry.TownLevel),
                 Loc.Tr("{1,num}/{2,num}", (int)entry.PowerGenerated, (int)entry.PowerDemand)));
+
+            if (raids is { } clan) lines.Add(new(PlotRaids.Label, clan.AtTier(entry.TownLevel), Tooltip: clan.Hint));
+            if (prices is not null)
+                lines.Add(new(Loc.Tr("Est. daily upkeep"), Loc.Tr("c.{1,num}", prices.Daily(entry.TownLevel))));
         }
 
         if (entry.SubCount > 0)
@@ -409,7 +482,13 @@ sealed class PlotsTab(PlayerInterface player)
             int left = (int)Math.Ceiling(entry.ReclaimHoursLeft);
             lines.Add(new(Loc.Tr("Reclaim notice"), Loc.Tr("Reclaimed in {1,num} h", left), PlayerInterface.MainColour, PlayerInterface.BadBrightColour));
         }
+    }
 
+    /// <summary>
+    /// The other party and rent for an active lease, or the asking price of a listing.
+    /// </summary>
+    void AddLeaseDetails(List<PlayerInterface.HudLine> lines, FactionPropertyEntry entry)
+    {
         if (entry.Role is FactionPropertyRole.Rented or FactionPropertyRole.RentedOut)
         {
             lines.Add(new("---" + Loc.Tr("Lease") + "---", "", PlayerInterface.GreyColour));
@@ -426,7 +505,13 @@ sealed class PlotsTab(PlayerInterface player)
             string price = entry.ListedForRent ? Loc.Tr("c.{1,num} a day", entry.ListedPrice) : Loc.Tr("c.{1,num}", entry.ListedPrice);
             lines.Add(new(Loc.Tr("Market listing"), kind + ": " + price));
         }
+    }
 
+    /// <summary>
+    /// The actions available remotely for the selected property.
+    /// </summary>
+    void AddPropertyActions(List<PlayerInterface.HudLine> lines, WorldSnapshot snapshot, FactionPropertyEntry entry)
+    {
         lines.Add(new("---" + Loc.Tr("Actions") + "---", "", PlayerInterface.GreyColour));
         if (CanReturn(snapshot, entry)) lines.Add(new("", ReturnLabel(entry), Action: ReturnAction));
 
@@ -437,10 +522,16 @@ sealed class PlotsTab(PlayerInterface player)
                 lines.Add(new(Loc.Tr("Open to public"), entry.Public ? Loc.Tr("Public") : Loc.Tr("Private"),
                     Action: TogglePublicAction, ButtonWidth: 0.36f) { Switched = entry.Public });
             }
-            else
+            else if (ClansMode(player, snapshot))
             {
                 lines.Add(new(Loc.Tr("Access"), BuildingSelection.AccessTierLabel(entry.EntryAccess),
                     Action: CycleAccessAction, ButtonWidth: 0.36f));
+            }
+            else
+            {
+                bool isPublic = entry.EntryAccess == AccessTier.Public;
+                lines.Add(new(Loc.Tr("Open to public"), isPublic ? Loc.Tr("Public") : Loc.Tr("Private"),
+                    Action: CycleAccessAction, ButtonWidth: 0.36f) { Switched = isPublic });
             }
         }
 
@@ -477,8 +568,6 @@ sealed class PlotsTab(PlayerInterface player)
             int left = (int)Math.Ceiling(entry.EndsIn);
             lines.Add(new(Loc.Tr("Ending in {1,num} h on your notice.", left), "", PlayerInterface.BadBrightColour));
         }
-
-        return lines;
     }
 
     /// <summary>
@@ -562,20 +651,33 @@ sealed class PlotsTab(PlayerInterface player)
     /// <summary>
     /// Summary counters displayed across the Plots tab header.
     /// </summary>
-    internal readonly record struct Summary(int OwnedCount, int RentedCount, int RentedOutCount, long DailyRentOut, long DailyIncome,
-        int OverdueCount, int EndingCount);
+    internal readonly record struct Summary(int OwnedCount, int OutpostCount, int HouseCount, int RentedCount, int RentedOutCount,
+        long DailyRentOut, long DailyIncome, int OverdueCount, int EndingCount, PlotRaids? Raids);
 
     /// <summary>
-    /// Computes aggregate counts and daily rent totals from <paramref name="properties"/>.
+    /// Computes aggregate counts, raid strength and daily rent totals from the unfiltered faction snapshot.
     /// </summary>
-    internal static Summary Summarize(IReadOnlyList<FactionPropertyEntry> properties)
+    internal static Summary Summarize(WorldSnapshot snapshot)
     {
+        var properties = snapshot.FactionProperties;
+        int outposts = 0, houses = 0, lowestTier = int.MaxValue, highestTier = 0;
         int owned = 0, rented = 0, rentedOut = 0, overdue = 0, ending = 0;
         long rentOut = 0, income = 0;
 
         for (int i = 0; i < properties.Count; i++)
         {
             var entry = properties[i];
+            if (entry.Kind == FactionPropertyKind.Outpost)
+            {
+                outposts++;
+                lowestTier = Math.Min(lowestTier, entry.TownLevel);
+                highestTier = Math.Max(highestTier, entry.TownLevel);
+            }
+            else if (entry.Kind == FactionPropertyKind.TownHouse)
+            {
+                houses++;
+            }
+
             switch (entry.Role)
             {
                 case FactionPropertyRole.Rented:
@@ -596,7 +698,9 @@ sealed class PlotsTab(PlayerInterface player)
             }
         }
 
-        return new Summary(owned, rented, rentedOut, rentOut, income, overdue, ending);
+        PlotRaids? raids = snapshot.Rules.RaidScaling is { } rule ? new PlotRaids(rule, outposts, lowestTier, highestTier) : null;
+
+        return new Summary(owned, outposts, houses, rented, rentedOut, rentOut, income, overdue, ending, raids);
     }
 
     /// <summary>
@@ -623,20 +727,29 @@ sealed class PlotsTab(PlayerInterface player)
     }
 
     /// <summary>
-    /// Whether <paramref name="entry"/> matches the active filter mode (0 = All, 1 = Owned, 2 = Rented, 3 = Rented out) and search text.
+    /// Whether <paramref name="entry"/> matches the active filter mode (MP: 0 = All, 1 = Owned, 2 = Rented, 3 = Rented out; SP: 0 = All,
+    /// 1 = Outposts, 2 = Houses) and search text.
     /// </summary>
-    internal static bool MatchesFilter(FactionPropertyEntry entry, int filterMode, string needle, string otherFactionName)
+    internal static bool MatchesFilter(FactionPropertyEntry entry, int filterMode, string needle, string otherFactionName, bool onServer)
     {
-        if (filterMode == 1 && entry.Role != FactionPropertyRole.Owned) return false;
-        if (filterMode == 2 && entry.Role != FactionPropertyRole.Rented) return false;
-        if (filterMode == 3 && entry.Role != FactionPropertyRole.RentedOut) return false;
+        if (onServer)
+        {
+            if (filterMode == 1 && entry.Role != FactionPropertyRole.Owned) return false;
+            if (filterMode == 2 && entry.Role != FactionPropertyRole.Rented) return false;
+            if (filterMode == 3 && entry.Role != FactionPropertyRole.RentedOut) return false;
+        }
+        else
+        {
+            if (filterMode == 1 && entry.Kind != FactionPropertyKind.Outpost) return false;
+            if (filterMode == 2 && entry.Kind != FactionPropertyKind.TownHouse) return false;
+        }
 
         if (needle.Length == 0) return true;
 
         return entry.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)
             || entry.TypeName.Contains(needle, StringComparison.OrdinalIgnoreCase)
             || entry.LocationName.Contains(needle, StringComparison.OrdinalIgnoreCase)
-            || otherFactionName.Contains(needle, StringComparison.OrdinalIgnoreCase);
+            || (onServer && otherFactionName.Contains(needle, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -709,16 +822,22 @@ sealed class PlotsTab(PlayerInterface player)
         && (entry.IsListed || ClanSection.LeadsFaction(snapshot) || snapshot.Rules.Landlords);
 
     /// <summary>
+    /// Whether the session is running in Clans multiplayer mode (shows renting, fee ledger, market visibility and four-tier access).
+    /// </summary>
+    internal static bool ClansMode(PlayerInterface player, WorldSnapshot snapshot) =>
+        player.Chat.OnServer && snapshot.Viewer.Mode == PlayerMode.FreeClans;
+
+    /// <summary>
     /// Whether outpost ally-building controls apply to <paramref name="entry"/>.
     /// </summary>
     internal static bool ShowOutpostAllyBuild(PlayerInterface player, WorldSnapshot snapshot, FactionPropertyEntry entry) =>
-        entry.Kind == FactionPropertyKind.Outpost && player.Chat.OnServer && snapshot.Viewer.Mode == PlayerMode.FreeClans;
+        entry.Kind == FactionPropertyKind.Outpost && ClansMode(player, snapshot);
 
     /// <summary>
     /// Whether outpost market-visibility controls apply to <paramref name="entry"/>.
     /// </summary>
     internal static bool ShowOutpostTradeVis(PlayerInterface player, WorldSnapshot snapshot, FactionPropertyEntry entry) =>
-        entry.Kind == FactionPropertyKind.Outpost && player.Chat.OnServer && !snapshot.Viewer.NoPlayerShops;
+        entry.Kind == FactionPropertyKind.Outpost && ClansMode(player, snapshot) && !snapshot.Viewer.NoPlayerShops;
 
     /// <summary>
     /// Opens the remote rename dialog for an outpost or building/plot.
@@ -765,17 +884,19 @@ sealed class PlotsTab(PlayerInterface player)
     }
 
     /// <summary>
-    /// Cycles a house or plot's four-tier entry access (used by the faithful UI button).
+    /// Cycles a house or plot's entry access (four tiers in Clans mode; Public/Private toggle in single player and Co-op).
     /// </summary>
     static void CycleAccess(PlayerInterface player, FactionPropertyEntry entry)
     {
-        var next = entry.EntryAccess switch
-        {
-            AccessTier.Private => AccessTier.Ally,
-            AccessTier.Ally => AccessTier.Coalition,
-            AccessTier.Coalition => AccessTier.Public,
-            _ => AccessTier.Private,
-        };
+        var next = ClansMode(player, player.Session.CurrentSnapshot)
+            ? entry.EntryAccess switch
+            {
+                AccessTier.Private => AccessTier.Ally,
+                AccessTier.Ally => AccessTier.Coalition,
+                AccessTier.Coalition => AccessTier.Public,
+                _ => AccessTier.Private,
+            }
+            : entry.EntryAccess == AccessTier.Public ? AccessTier.Private : AccessTier.Public;
         SetAccess(player, entry, next);
     }
 

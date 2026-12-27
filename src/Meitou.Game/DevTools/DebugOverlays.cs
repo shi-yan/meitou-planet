@@ -213,8 +213,8 @@ sealed class DebugOverlays(GameHost host)
     readonly ConcurrentDictionary<ZoneCoordinate, OriginalNavMesh?> _originalTiles = new();
 
     /// <summary>
-    /// Steps the navmesh view (off, Meitou's + roads, the original's, both + roads, roads alone) and says which on the console; nothing without a
-    /// navmesh.
+    /// Steps the navmesh view (off, Meitou's + roads, the original's, both + roads, roads alone) and says which on screen and on the console;
+    /// nothing without a navmesh.
     /// </summary>
     internal void ToggleNavOverlay()
     {
@@ -232,14 +232,16 @@ sealed class DebugOverlays(GameHost host)
             NavOverlayShown = null;
         }
 
-        Console.WriteLine(NavViewMode switch
+        string shown = NavViewMode switch
         {
-            NavView.Meitou => "navmesh   Meitou's + roads (Shift+F11: the original's)",
-            NavView.Original => "navmesh   the original's cached tiles (Shift+F11: both)",
-            NavView.Both => "navmesh   both + roads: Meitou's cyan, original magenta, roads amber (Shift+F11: roads only)",
-            NavView.Roads => "navmesh   roads only (Shift+F11 hides them)",
-            _ => "navmesh   hidden",
-        });
+            NavView.Meitou => "Meitou's + roads (Shift+F11: the original's)",
+            NavView.Original => "the original's cached tiles (Shift+F11: both)",
+            NavView.Both => "both + roads: Meitou's cyan, original magenta, roads amber (Shift+F11: roads only)",
+            NavView.Roads => "roads only (Shift+F11 hides them)",
+            _ => "hidden",
+        };
+        Console.WriteLine($"navmesh   {shown}");
+        host.Player.Notice($"Navmesh view: {shown}");
     }
 
     /// <summary>
@@ -544,6 +546,43 @@ sealed class DebugOverlays(GameHost host)
                 overlay.Rect(at.X - half, at.Y - half, at.X + half, at.Y + half, mark);
             from = to;
         }
+    }
+
+    /// <summary>
+    /// The colour of the places a group's way is tested at.
+    /// </summary>
+    static readonly Vector4 RouteCheckColour = new(0.3f, 0.8f, 1f, 0.95f);
+
+    /// <summary>
+    /// Where the ways of the player's groups are being tested, each a ring of the size tested for (docs/game/group-travel.md "Checking ahead").
+    /// </summary>
+    internal bool RouteChecks;
+
+    /// <summary>
+    /// The rings of <paramref name="world"/>'s groups, seen through the world camera at the display size.
+    /// </summary>
+    internal static void DrawRouteChecks(DebugOverlay overlay, Simulation.World world, WorldCamera camera, int width, int height)
+    {
+        const int sides = 16;
+        var viewProjection = camera.View * camera.Projection(width / (float)Math.Max(height, 1), camera.Near, camera.ViewDistance);
+        foreach (var movement in world.Systems.OfType<Simulation.Movement.MovementSystem>())
+        {
+            foreach (var (at, radius) in movement.GroupRoutes.GhostsSnapshot)
+            {
+                for (int i = 0; i < sides; i++)
+                {
+                    if (Clip(OnRing(i), OnRing(i + 1), viewProjection, width, height) is var (a, b))
+                        overlay.Line(a.X, a.Y, b.X, b.Y, 2.5f, RouteCheckColour);
+                }
+
+                Vector3 OnRing(int side)
+                {
+                    var (sin, cos) = MathF.SinCos(side * MathF.Tau / sides);
+                    return at + new Vector3(cos * radius, PathLift, sin * radius);
+                }
+            }
+        }
+        overlay.Flush(width, height);
     }
 
     /// <summary>

@@ -27,6 +27,7 @@ uses actual byte sizes. Preserve trailers and unknown records/fields/instances l
 outside 8..17 ([fcs-mod](fcs-mod.md#files-that-fail-to-load)); the load goes on (**Verified**, decompile 1.0.68):
 - Platoon file: activation's slot 9 (`FUN_140795b30`) calls slot 6 (`FUN_14036d7e0`), which loads the file (slot 1 `FUN_14036b660` →
   `FUN_14036b5d0` → `FUN_1406c29a0`) and on a failure makes nothing from it: the squad is loaded with no characters, its loaded flag (+8) left clear.
+  The members are made in that call, and a save writes the whole member list (`FUN_1404ff5a0`, **Verified**, decompile): a squad that just came in is saved with everyone.
 - Zone file: `FUN_1409ffad0` stores the failure in ZoneMapContent +0xA8, as for a zone with no file, and makes the zone with that flag.
 
 Both are read only when the platoon or zone is made in the session, and a save rewrites neither file otherwise (**Verified**, decompile 1.0.68):
@@ -110,6 +111,8 @@ GAMESTATE_BUILDING `<id>-S23` carrying `name`, `owner faction ID`, `floornum`, `
 The list is not always the position's zone: a vanilla save listed a building in the zone of its id (20.32) while it stood in 20.33 (**Observed**,
 #493). Meitou writes each site in its position's zone and drops its entry from any other; on load a copy outside the position's zone loses
 to one inside it.
+A site of a faction no player plays (what stands in a house sold back to its city) keeps the player's `owner faction ID` and names its owner in
+the string `meitou site owner`; without the key it is the player's.
 **Observed**, native 1.0.68 authored-fixture load/save: an outdoor player placement's raw instance Y is a terrain offset (0 places it on
 the ground), while `world Y pos` is absolute; supplying the terrain height in both fields doubles its loaded height.
 Indoors, `player furniture Y offset` is child world Y minus the parent's origin Y (**Verified**, native writer; **Observed**, 185 saved
@@ -159,6 +162,8 @@ the 166 player buildings whose BUILDING the data lacks, as the original does ([p
 **Platoon mission town** (Meitou key `meitou mission town` on a roaming or stored platoon record: the TOWN id of the town its package was taking it to when it left the world, absent: none; read back as `Platoon.Target`, which a TRAVEL_TARGET stand-in heads for).
 
 **Roaming mark** (Meitou key `meitou roams`, a bool on a platoon record, absent on a town's own platoon): the platoon roamed when Meitou saved it, and the load makes it a roaming platoon again whatever `currentPackage` says (`SaveLoader.Travels`). A loaded platoon's `currentPackage` is the package it runs, which for a caravan stopped in a town is a bar package whose off-screen job is to stay home; without the mark the load would take such a platoon for its base town's own squad. It is written for every platoon that is not a town's own when saved, a wild one and a captive squad split off its town's squad included. A save of the original has no mark and is classified by the engine rule as before; the original ignores the key.
+
+**Split mark** (Meitou key `meitou split off`, a bool on a platoon record, absent: none): the platoon was split off another. The `separated` hand says so too, but is written null once the platoon it names is gone; with the mark such a platoon still counts as split off after a load (`PopulationSystem.SplitOff`), so a freed slave with no squad to go back to leaves with the area ([simulation](../simulation.md) "Knocked out stay"). A save from before the mark has only the hand. The original ignores the key.
 
 **Guest mark** (Meitou key `meitou guest`, a bool on a platoon record, absent: none): a code mod moved the platoon to another town as a guest
 (`PopulationSystem.RehomePlatoon`, [modding](../modding.md) "Town overrides"); its `basetown` and `hometown` name the host town (with `meitou basetown`
@@ -253,7 +258,7 @@ a loaded record; `bluff`, `climbing`, `doctor` and `tracking` are not written fo
 | --- | --- |
 | `.save`, `.platoon`, `.zone` all parse with `FcsReader` as file type 15 | **Verified** (70/70 files of the sample, to the exact end of records; `.zone` and `quick.save` have a trailer, below) |
 | `portraits_texture.png` | **Verified** 2048 x 2048, 8-bit RGBA (PNG header). **Observed** (`FUN_140414380`): cells of 128 px, 16 x 16 portraits, class `PortraitImage`; written with the save. GAMESTATE_CHARACTER `portrait_serial` / `portrait_index` select the cell  |
-| Platoon file name | **Verified** (56/56): `<faction name>_<n>.platoon` where `<n>` is a per-faction counter; the PLATOON record's `content file` is `platoon/<platoon stringID>.platoon`. **Verified** (`FUN_140372ef0` through `FUN_1409b4610`): of the name only the text after its last `/` or `\` is used, so a faction name with a slash (pt_BR's gender token, "Escolhid/OA3/ de Kral") names the file ` de Kral_<n>.platoon` and no folder, while `platoon stringID` keeps the whole name |
+| Platoon file name | **Verified** (56/56): `<faction name>_<n>.platoon` where `<n>` is a per-faction counter; the PLATOON record's `content file` is `platoon/<platoon stringID>.platoon`. **Verified** (`FUN_140372ef0` through `FUN_1409b4610`): of the name only the text after its last `/` or `\` is used, so a faction name with a slash (pt_BR's gender token, "Escolhid/OA3/ de Kral") names the file ` de Kral_<n>.platoon` and no folder, while `platoon stringID` keeps the whole name. Meitou: a new platoon's `<n>` skips every name a platoon already has with case ignored (`SaveBuilder.IsPlatoonNameTaken`), as names that differ only by case are one file on Windows and macOS (clans `Sand` and `sand`, #3872); `SaveFolder` finds a file as spelled, else with case ignored |
 | Zone file name | **Verified** (13/13 and by `FUN_14036c070`): `zone.<X>.<Y>.zone`, X and Y the zone grid indices ([terrain.md](terrain.md#world-coordinates)) |
 
 ### Folder layout - layout/example
@@ -322,6 +327,14 @@ the id's UTF-8 byte count (int32, 1..1024) and bytes, a biome patch's BIOMES str
 (int32 each, inside the map's grid), whether every sample applies (byte 1 or 0), the samples (uint32 each, row-major), and when not every one
 applies a bit per sample (row-major, lowest bit first) marking those that do. Missing reads as no patches; unreadable or another format loads
 none, with a note.
+
+### Dead ends
+
+Meitou only ([group travel](../game/group-travel.md#dead-ends)): `meitou-dead-ends.dat` at the save folder's root, written with the other files
+(`SaveDeadEnds`, `SaveGame.DeadEnds`) only when there are any; a clone keeps it. Little-endian: magic `MTDE`, format (int32 1), the terrain grid's
+cells per side, step count (at most 200000) and road count (at most 2000) (int32 each), then the steps: the grid cell times 4 plus the direction (int32) and the
+smallest radius stopped (float32); then the roads: the end reached and the point it should lead to (3 float32 each) and the radius (float32).
+Missing reads as none; unreadable, another format or another grid loads none.
 
 ### Character ids
 
@@ -798,7 +811,8 @@ PLATOON keys (**Verified**):
 - `persistent` (platoon +0x115, [persistent platoons](../game/factions-squads-towns.md#1-object-model)) is true on every `sqt` 1 platoon (census of nine
   saves: residents, bar squads and the player's, 0 exceptions) and false on most `sqt` 2 ones (some `sqt` 2
   town platoons are persistent; an occupation sets it, [ai.md](../game/ai.md#package-classes)). Meitou writes true with `sqt` 1 and false
-  with 2 but while the platoon's package is an occupation; written false, the original would delete a resident squad when it leaves the loaded area.
+  with 2 but while the platoon's package is an occupation, or for a platoon persistent on its own (a dismissed character's), which stays so
+  in every later save; written false, the original would delete a resident squad when it leaves the loaded area.
 - `is resident` (platoon +0x116, written by `FUN_140372ef0` from the object) is set exactly on the platoons with a `homebuilding` in the census of four base-game saves
   (0 exceptions); whether those saves hold never-activated platoons was not checked, so the rule is known for made platoons only. Meitou writes both for a squad with a home.
   **Observed** exception on one save (a new game saved at once, unmodded; not a rule of fresh saves in general): `sqt` 1, `persistent` platoons with a `homebuilding`,
@@ -847,7 +861,8 @@ PLATOON keys (**Verified**):
   `owned stuff count` 1 and `persistent` true in a new Rebirth game, and in the same game once it is bought, a null `homebuilding`, `owned stuff count`
   0 and no `owned0`, `persistent` false, `is resident` true, `sqt` 1 and the same `hometown`). Meitou writes a save's platoon so when its saved home
   is a house bought since (`SaveCapture.WriteMovedOut`; it moves out again at each load, `AiSystem.Evict`), and a platoon it made itself with the
-  home `Evict` gave it and not persistent when it got none (`Squad.MovedOut`). That an old `homebuilding` kept in the save made the original's
+  home `Evict` gave it and not persistent when it got none (`Squad.MovedOut`). A platoon with `is resident`, `sqt` 1, `persistent` false, a null `homebuilding`
+  and no `dead` loads as moved out (`Platoon.MovedOut`, [purchases](../simulation.md#town-house-purchases)). That an old `homebuilding` kept in the save made the original's
   former residents shoo the player out of a house bought in MeitouClient is an inference from the saves and the shoo goal's rules, not tested.
 - `inventory refresh time` (float) is a trader platoon's next restock in absolute game hours (day x 24 + hour) (**Observed**: one game's 107 and its next save's 117
   trader platoons; the largest is 200.3 at clock 177.4 and 207.7 at 186.6, about the clock + a 24 h `vendors refresh time`; three or four are 0). Meitou writes it for every
@@ -943,6 +958,12 @@ has an override world state (its lists are then replaced) or `0-buildinglist` ho
   BUILDING's `hardness` (3093 of 3093, 614 of 614) and `pause<i>` false; `internalbuildings-<k>` naming the generated furniture (43010 of the level states' 43031 such handles
   name no level building); `town` the town the building belongs to (3726 of 6743 name another town than the level state; the town states keep the level `hand`, 304 of 304 in
   two of them). Record flags 0, name "0".
+- Meitou: a replaced town's buildings are written with the targets its faction's swaps gave them ([town overrides](../game/factions-squads-towns.md#town-overrides)),
+  "" for one not made, each changed one with a state made from its level state; the town's state then has `meitou building swaps` (bool). A load takes the
+  targets of a town with it as they are. Without it the buildings that still have the first faction's target are swapped at the load: the own zone's in the
+  original's save, every zone's in an older Meitou one (`meitou seed`), which kept the first faction's buildings everywhere. Zones without a file, and
+  buildings whose target the data lacks (a removed mod's; their entries stay), are swapped from the level files' targets. A house a human faction owns has
+  its file's target, in an imported game's file too.
 - `serialised interior` = 1 stops the building factory (`FUN_14057cc70`) from generating the interior (**Verified** by code); absent or another value, it is generated.
 - A serialised interior's entries (**Verified**, `meitou-tools probe <save> interiors` on one game: Meitou's written states against the save's, 14660 furniture
   entries and 5627 item groups of 283 houses, every key of each; only live state differs: lock rolls, `batterycharge`, a lit campfire, a farm's keys).
@@ -1068,7 +1089,8 @@ same files.
 
 Key types **Verified** by a census of the owner's five saves (every platoon and zone file): building `lock lvl` int, `locked` / `broken` bool, `hardness`
 float; door i `state<i>` int (0/1), `doa<i>` float, `broken<i>` / `locked<i>` / `wants lock<i>` bool, `gatecode<i>` int (-1..6), `lock lvl<i>` int,
-`hardness<i>` float; character `in something` int (0 8135, 1 1159, 2 218), `in what` handle (type 0 BUILDING when set, else 11; prisoners' point at
+`hardness<i>` float; Meitou-only `meitou shut behind<i>` int, written only while a door still has to shut (1) or shut and lock (2) behind somebody
+it was [opened for](../replication.md#server-rules); character `in something` int (0 8135, 1 1159, 2 218), `in what` handle (type 0 BUILDING when set, else 11; prisoners' point at
 generated interior buildings, e.g. `19765-zone39.16-INGAME-S23`), `sentence` int and `psts` float (0 in every sample); platoon `imprisoned` bool (+0x1f1: whether a member was caged when the platoon last unloaded, read
 back at load; **Verified**, `FUN_1407ef4b0`, `FUN_140372ef0`, `FUN_1407ed0f0`; so a platoon loaded when the game saved keeps it clear with its member caged, `in something` 2: **Observed**, the #1271 save's `Slave Traders_256` and `Southern Hive_458`; Meitou's loader keeps the flag as read and marks such a platoon captive, `Platoon.CagedAtLoad`, not saved, when every saved member's held state is a cage); platoon `dead` bool (+0x1f0, declared dead: all members dead, `FUN_140797090`) and `intact` bool (+0x100, the
 squad-intact flag) are written by `FUN_140372ef0` and read by `FUN_1407ed0f0` (**Verified**). Meitou reads and writes both (`Platoon.Dead`, `Platoon.IntactFlag`).
@@ -1118,7 +1140,9 @@ the shop's `interior layout name`, the next cage 27.8 away. A sleeper's generate
 of the record 33 away). A building of the player's is known by its zone and instance in the zones' states but by its instance alone in Meitou, so an
 `in what` naming one resolves to the cage or bed of that instance (`FixtureRegistry.PlayerBuildingFixture`, #1271). Two prisoners naming one cage
 (only a Meitou save whose load left the original's prisoner out, its keys kept as read, while Meitou caged another there): the one held by Meitou's keys
-takes it and the other is let go where it stands (**engine choice**, `FixtureRegistry.Claims`). Meitou-only keys `meitou in something` (int) /
+takes it and the other is let go where it stands (**engine choice**, `FixtureRegistry.Claims`). A nest's buildings are in no save and are numbered in the order
+they were kept when it was laid, so after another load or visit a number can name another piece: the prisoners of a nest take the cages they stand at, then the others the one their
+number names, where they are put; one for whom the standing nest has neither free goes free (**engine choice**, `FixtureRegistry.BindByPlace`, #3970). Meitou-only keys `meitou in something` (int) /
 `meitou in what` (fixture id) carry the rest and win on load. A prisoner in a layout cage is written with `in what` naming the cage's
 entry when the save holds it (the house's saved interior, else the one `InteriorSave` writes, [Zone files](#zone-files)), the entry's
 `locked` and `lock lvl` as the cage's lock is now; a prisoner of a platoon the save leaves as read gets it too. The held characters are bound (`FixtureRegistry.Bind`) when a town registers
@@ -1186,7 +1210,8 @@ Meitou-only crime keys (`Saving/CrimeSave`, `LockSystem`, `FixtureRegistry`), ea
   hours), written only while the server's [NPC redress](../simulation.md#npc-redress-meitou-only) waits.
 - [Town recovery](../simulation.md#town-recovery) saves active clocks as absolute game hours (float). GAMESTATE_CHARACTER uses
   `meitou missing la`, `meitou missing ra`, `meitou missing ll`, `meitou missing rl` and `meitou stranded` with anchor floats
-  `meitou stranded x` and `meitou stranded z`. Town states use `meitou guard shortage`, `meitou police shortage` and `meitou civilian shortage`.
+  `meitou stranded x` and `meitou stranded z`. Town states use `meitou guard shortage`, `meitou police shortage`, `meitou civilian shortage` and
+  `meitou shop shortage`.
 - GAMESTATE_BUILDING `meitou house locked` (bool, a lock-up round locked this home and nothing unlocked it since; the residents' platoons also carry it
   as the original's `homelok`, [platoon blackboard](#platoon-blackboard)).
 - GAMESTATE_BUILDING `meitou lock <layout index>` (int level x 4 + broken x 2 + locked) for each interior cage or container whose lock is locked or broken (their ids are not mapped, see above).
@@ -1238,6 +1263,7 @@ reads its own keys. Keys are looked up by name: **Observed**, two saves hold eac
 | `currentPackage` | string | `+0x48` | the running package's AI_PACKAGE id, "" none | written ([NPC platoons](#npc-platoons-meitou-mapping)) |
 | `target town` | handle | `+0xf0` | the null handle for none | `AiSave`, with a contract; a clan's outpost: [clans](#clans) |
 | `towntime` | float | `+0x140` | the game hour (day x 24 + hour) the squad came into `currenttown` (`FUN_1402688d0`) | `CurrentTownSave`, below |
+| `mission town` | handle | the package's `+0x8` | the running package's mission town (`FUN_140269640`), the null handle for none; read over what the package's start chose (`FUN_140269790`) | `AiSave` with a contract; `CurrentTownSave` for a homeless squad's bar package, below |
 | `mission data` | string | `+0x100` | a record id (looked up as type 71), "" none | kept as read |
 | `currenttown` | handle | `+0x138` | the town the squad is in (`FUN_1402688d0`, [ai](../game/ai.md#package-classes)), the null handle for none | `CurrentTownSave`, below; a clan's outpost: [clans](#clans) |
 | `jobhr` | float | `+0x218` | the contract's end hour | `AiSave` |
@@ -1252,6 +1278,11 @@ reads its own keys. Keys are looked up by name: **Observed**, two saves hold eac
   load reads pairs until a `target <i>` is missing; the writer numbers them from 0 again. **Observed**: none in the 1933 platoons of seven original saves.
   Meitou writes the loaded record back, so the keys keep their values (**Observed**:
   one of them given a pair or two on each of its 538 platoons, loaded headless and saved: every platoon written back keeps them).
+- **Mission town of a bar package**: a homeless caravan on its way to a town keeps it across a save (`Blackboard.BarMission`, `HeldMission`) and
+  while its squad is out of the world (`TownStay.Mission`), so one saved in a nest on its way goes on to its town (#3673). A record with the null handle
+  (Meitou's before it wrote the key) names none: a homeless squad in a nest then takes the nearest town of a faction not hostile to it
+  (engine choice), elsewhere what its start finds. A platoon first read from an original save keeps the town the original wrote until Meitou
+  writes the key, so its squad may set off once for a town it had already been to.
 - **Current town**: the update `FUN_1402688d0` stamps `towntime` and says ENTER_TOWN only when `currenttown` was none, so a loaded squad still in its
   saved town keeps its saved hour. Meitou (`Saving/CurrentTownSave`, `Blackboard.InTown` / `InTownSince`) writes both for a squad in the world,
   the wild squads the population made too, and for a wild or travelling squad kept out of the world (`TownStay`).

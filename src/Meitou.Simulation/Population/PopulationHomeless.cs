@@ -622,10 +622,11 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
-    /// Whether the leader acts a PATROL goal, or runs order 22 (a squad that moved out of a bought building, <see cref="Ai.EngineOrders"/>).
+    /// Whether the leader acts a PATROL goal, or has order 22 first in its queue, running or waiting for its first point (a squad that moved out of a
+    /// bought building, <see cref="Ai.EngineOrders"/>).
     /// </summary>
     static bool Patrols(CharacterCold? leader) =>
-        leader?.Ai is { Goal.Task.Type: TaskType.Patrol } || leader?.Running is { Source: TaskSource.Order, Row: TaskType.Patrol };
+        leader?.Ai is { Goal.Task.Type: TaskType.Patrol } || leader?.OrderQueue.Front is { Row: TaskType.Patrol };
 
     /// <summary>
     /// Resolves the living effective leader of <paramref name="squad"/> for patrol tracking, falling back to <see cref="ActingLeader"/> when
@@ -944,6 +945,19 @@ public sealed partial class PopulationSystem
 
         _homelessHomes[squad.Id] = home;
         return home;
+    }
+
+    /// <summary>
+    /// The home town of a squad with no town of its own, as already known (it works nothing out, so a window may ask): the nest it was made for,
+    /// else its home as first worked out (<see cref="HomeFor"/>); null when that home is a nest, none without one or before the squad first
+    /// asked for it.
+    /// </summary>
+    internal CampaignTown? KeptHomeTown(int squad)
+    {
+        if (NestSiteOf(squad) is >= 0 and var nest) return CampaignTown.OfNest(nest);
+        if (!_homelessHomes.TryGetValue(squad, out var home) || home.Site == -1) return CampaignTown.None;
+
+        return home.Site >= 0 ? CampaignTown.OfSite(home.Site) : null;
     }
 
     /// <summary>

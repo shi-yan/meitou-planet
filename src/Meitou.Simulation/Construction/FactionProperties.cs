@@ -130,6 +130,11 @@ public sealed record FactionPropertyEntry(
     public PropertyFinances? Finances { get; init; }
 
     /// <summary>
+    /// Reference value subject to daily upkeep for this viewer, zero for exempt properties.
+    /// </summary>
+    public long UpkeepValue { get; init; }
+
+    /// <summary>
     /// Current city offer or free return to the owning player town.
     /// </summary>
     public HouseReturnTerms? ReturnTerms { get; init; }
@@ -146,12 +151,20 @@ internal static class FactionProperties
 
     /// <summary>
     /// Collects all properties owned, rented, or rented out by <paramref name="faction"/>, deterministically ordered by role then name.
+    /// Reuses the previous list reference while no property inputs or entries changed (<see cref="FactionPropertyCache"/>).
     /// </summary>
-    public static IReadOnlyList<FactionPropertyEntry> ForFaction(World world, PopulationData? data, int faction)
+    public static IReadOnlyList<FactionPropertyEntry> ForFaction(World world, PopulationData? data, int faction) =>
+        world.PropertyViews.For(world, data, faction);
+
+    /// <summary>
+    /// Builds <paramref name="faction"/>'s property list from scratch against <paramref name="outposts"/> (or the live outpost view when null).
+    /// </summary>
+    internal static IReadOnlyList<FactionPropertyEntry> BuildForFaction(World world, PopulationData? data, int faction,
+        IReadOnlyList<OutpostSnapshot>? outposts = null)
     {
         if (faction < 0) return [];
 
-        var outposts = world.SystemOf<ProductionSystem>()?.OutpostView(world) ?? [];
+        outposts ??= world.SystemOf<ProductionSystem>()?.OutpostView(world) ?? [];
         var ownedTowns = world.Buildings.Towns;
         var ownedHouseKeys = world.Fixtures.OwnedPropertyKeys(faction);
         var ownedSites = world.Buildings.OwnedBy(faction);
@@ -216,7 +229,13 @@ internal static class FactionProperties
                 && entry.Kind is FactionPropertyKind.TownHouse or FactionPropertyKind.OutpostPlot)
                 terms = HouseReturns.Quote(world, data, faction, entry.Id);
 
-            if (terms is not null || amounts is not null) entries[i] = entry with { Finances = amounts, ReturnTerms = terms };
+            long value = 0;
+            if (world.Settings.Server?.TownPropertyUpkeepFor(world.Players.Mode) > 0 && data is not null
+                && entry.Kind == FactionPropertyKind.TownHouse)
+                value = PropertyUpkeep.Assessment(world, data, faction, entry.Id);
+
+            if (terms is not null || amounts is not null || value > 0)
+                entries[i] = entry with { Finances = amounts, ReturnTerms = terms, UpkeepValue = value };
         }
 
         entries.Sort(CompareEntries);
@@ -236,7 +255,7 @@ internal static class FactionProperties
         for (int i = 0; i < towns.Count; i++)
         {
             var town = towns[i];
-            if (town.Twin || town.Owner != faction || world.Buildings.IsTownHibernated(town.Number)) continue;
+            if (!TownLookup.IsOwnedOutpost(world, town, faction)) continue;
 
             OutpostSnapshot? snap = null;
             for (int j = 0; j < snapshots.Count; j++)

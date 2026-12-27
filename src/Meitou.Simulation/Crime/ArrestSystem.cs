@@ -671,11 +671,6 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
     }
 
     /// <summary>
-    /// A target a booking witness goes after: a <see cref="Spottable"/> one that is awake.
-    /// </summary>
-    bool Suspect(World world, int slot) => Spottable(world, slot) && world.Characters.Cold(slot)!.Medical is not { Incapacitated: true };
-
-    /// <summary>
     /// A target of the bounty spotting and the disguise pass: a player character in the world, not carried or in a cage, not already being arrested
     /// or left to a spotting's dialogue. Down or dead counts: <c>FUN_140856f00</c>, called for every sensed character (<c>FUN_1408580d0</c>, before
     /// it tags a dead one and returns; the sense gather holds the dead), skips only a carried (<c>+0x3d4</c>) or caged (<c>+0x2f8</c> 2) target, and
@@ -688,18 +683,24 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
             && !_spottings.Exists(p => p.Target == world.Characters.IdOf(slot));
 
     /// <summary>
-    /// A police-like witness booked a crime (the original's witnessed-crime dialogues): he deals with the culprit at once.
+    /// A police-like witness booked a crime (the original's witnessed-crime dialogues): he deals with the culprit at once. A culprit knocked out
+    /// before the crime sweep runs is still arrested here rather than left on the ground (the fight has ended and the witness line does not arrest a
+    /// downed culprit).
     /// </summary>
     void Booked(World world, Booking b)
     {
         var table = world.Characters;
-        if (!table.TryResolveNext(b.Witness, out int g) || !table.TryResolveNext(b.Culprit, out int t) || !Suspect(world, t)) return;
+        if (!table.TryResolveNext(b.Witness, out int g) || !table.TryResolveNext(b.Culprit, out int t) || !Spottable(world, t)) return;
         if (!table.SameFace(g, t)) return;
+        var tc = table.Cold(t)!;
+        if (tc.Medical is { Dead: true }) return;
+
         var gc = table.Cold(g)!;
+        bool down = tc.Medical is { Incapacitated: true };
         bool fighting = table.Next[g].Task == (byte)CharacterTask.Attack || gc.InCombat;
-        if (!fighting && Talks) return;   // the witness's dialogue event (CrimeSystem) decides, as the spotting's does
+        if (!fighting && !down && Talks) return;   // the witness's dialogue event (CrimeSystem) decides, as the spotting's does
         if (fighting ? !Crimes.IsPoliceLike(world, gc) || Busy(b.Witness) || gc.Medical is { Incapacitated: true } : !FreeGuard(world, g)) return;
-        OrderArrest(world, g, t, CapturesInTown(world, b.Witness, table.Cold(t)!));
+        OrderArrest(world, g, t, CapturesInTown(world, b.Witness, tc));
     }
 
     #endregion
@@ -1611,7 +1612,7 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
     Kidnap.TownDutySystem? TownDuties(World world) => _townDuties ??= world.SystemOf<Kidnap.TownDutySystem>();
 
     /// <summary>
-    /// Readies a server's arrest look round on the tick thread (<see cref="ArrestGoals"/>): what its finders resolve or make on first use, the town
+    /// Readies the arrest look round on the tick thread (<see cref="ArrestGoals"/>): what its finders resolve or make on first use, the town
     /// duties, the senses and the cage list.
     /// </summary>
     internal void PrepareLookRound(World world)
@@ -1629,6 +1630,17 @@ public sealed partial class ArrestSystem(CrimeSystem crimes, GameConstants const
     {
         foreach (var a in _arrests) if (a.Cage == cage && InSquad(world, a.Guard, squad)) return true;
         return false;
+    }
+
+    /// <summary>
+    /// Adds every cage <see cref="CageReserved"/> holds for <paramref name="squad"/> to <paramref name="cages"/>.
+    /// </summary>
+    internal void AddReservedCages(World world, int squad, HashSet<string> cages)
+    {
+        foreach (var a in _arrests)
+        {
+            if (a.Cage is { } cage && InSquad(world, a.Guard, squad)) cages.Add(cage);
+        }
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Meitou.Data;
 using Meitou.Data.Characters;
 using Meitou.Data.Fcs;
+using Meitou.Data.Gameplay;
 using Meitou.Data.World;
 using Meitou.Game.Editor;
 using Meitou.Game.Host.Photo;
@@ -89,6 +90,22 @@ sealed class CharacterFeed(GameHost host)
         c.Carry is null && c.DrawnPose is { } pose ? pose.Position : c.Position;
 
     /// <summary>
+    /// Position of the nearest bed within 30 units of <paramref name="at"/> (the bed a sleeping character occupies); null when none is nearby.
+    /// </summary>
+    internal static Vector3? BedPositionNear(IReadOnlyList<Simulation.Locks.BedSpot> beds, Vector3 at)
+    {
+        Vector3? best = null;
+        float bestD2 = 30f * 30f;
+        for (int i = 0; i < beds.Count; i++)
+        {
+            float d2 = Vector3.DistanceSquared(beds[i].Position, at);
+            if (d2 < bestD2) (best, bestD2) = (beds[i].Position, d2);
+        }
+
+        return best;
+    }
+
+    /// <summary>
     /// Where a character is drawn: between the last two snapshots, by the simulation's alpha (a carried body on its carrier's left shoulder, or at
     /// its display-only <see cref="CharacterSnapshot.DrawnPose"/> when active).
     /// </summary>
@@ -118,11 +135,12 @@ sealed class CharacterFeed(GameHost host)
     /// a carrier a mod draws in motion, moved and turned with it (<see cref="CarrierMotions"/>); in the water, lifted by the open waves
     /// (<see cref="WaveLift"/>).
     /// </summary>
-    (Vector3 Position, Quaternion? Turn) Afloat(CharacterSnapshot c, Vector3 at)
+    (Vector3 Position, Quaternion? Turn, float WaveLift) Afloat(CharacterSnapshot c, Vector3 at)
     {
-        if (Motions.Of(host.Session.CurrentSnapshot, c, at) is { } motion) return (motion.Moved(at), motion.Turn);
+        if (Motions.Of(host.Session.CurrentSnapshot, c, at) is { } motion) return (motion.Moved(at), motion.Turn, 0);
 
-        return (at with { Y = at.Y + WaveLift(c, at) }, null);
+        float lift = WaveLift(c, at);
+        return (at with { Y = at.Y + lift }, null, lift);
     }
 
     /// <summary>
@@ -239,10 +257,17 @@ sealed class CharacterFeed(GameHost host)
     }
 
     /// <summary>
-    /// Where the camera looks for <paramref name="c"/>: <see cref="Tracked"/>'s drawn position, with no carry offset (a carried body is looked at
+    /// Where the camera looks for <paramref name="c"/>: <see cref="Tracked"/>'s bed position while lying in a bed (matching the original's
+    /// <c>FUN_1405ce680</c> instead of the side use-node position, #3731), else its drawn position with no carry offset (a carried body is looked at
     /// where its carrier stands).
     /// </summary>
-    internal Vector3 TrackedPosition(CharacterSnapshot c) => DrawnPosition(Tracked(c));
+    internal Vector3 TrackedPosition(CharacterSnapshot c)
+    {
+        var tracked = Tracked(c);
+        if (tracked.InBed && BedPositionNear(host.Session.CurrentSnapshot.Beds, tracked.Position) is { } bedPos) return bedPos;
+
+        return DrawnPosition(tracked);
+    }
 
     /// <summary>
     /// Resolve world cosmetics before tool variants so loading readiness and the draw list request the same appearance.
@@ -267,7 +292,7 @@ sealed class CharacterFeed(GameHost host)
     internal (Vector3 At, Matrix4x4 Turn) HeldPose(CharacterSnapshot c)
     {
         IndexPrevious();
-        var (position, yaw, rotation, _) = DrawnPlace(host.Session.CurrentSnapshot, c, host.Session.SimulationAlpha);
+        var (position, yaw, rotation, _, _, _) = DrawnPlace(host.Session.CurrentSnapshot, c, host.Session.SimulationAlpha);
         var turn = rotation is { } q ? Matrix4x4.CreateFromQuaternion(q) : Matrix4x4.CreateRotationY(yaw);
 
         return (position, turn);
@@ -506,14 +531,15 @@ sealed class CharacterFeed(GameHost host)
         foreach (var c in current.Characters)
         {
             if (c.Appearance is null) continue;
-            var (position, yaw, rotation, before) = DrawnPlace(current, c, alpha);
+            var (position, yaw, rotation, before, onCarrier, waveLift) = DrawnPlace(current, c, alpha);
             var head = HeadPose(c, before, position, yaw, alpha);
             var poses = LayerPoses(c, before, alpha, seconds, head);
             var bones = RagdollOf(c, before, alpha);
             var look = WorldLook(c, out var hatless);
             var anchor = AnchorOf(before, c, alpha);
+            var swim = !onCarrier ? SwimOf(c, look, position, waveLift, poses, anchor) : null;
             var instance = Drawn(c, look, position, yaw, poses, rotation, bones, host.Interiors.HiddenIndoors.Contains(c.Id), c.IsPlayer)
-                with { Anchor = anchor, Ik = IkModeOf(c, anchor, inEditor: false) };
+                with { Anchor = anchor, Ik = IkModeOf(c, anchor, inEditor: false), Swim = swim };
             list.Add(instance);
             if (hatless is not null) HatLooks.ListHidden(list.Items, in instance, hatless);
         }
@@ -628,6 +654,7 @@ sealed class CharacterFeed(GameHost host)
             foreach (var (id, cell) in host.Player.RecordPortraits.Live)
                 characters.PortraitRequests.Add(new PortraitRequest(PortraitKey(id), cell, host.Player.PortraitBar.PortraitSerial(id)));
             RecordLooks.AddRequests(characters);
+            host.ItemIconFiles.CraftPreviews.AddRequest(characters);
             if (host.Player.CharacterEditor.EditorOpen)
             {
                 foreach (var slot in host.Player.CharacterEditor.Previews.GridPreviewSlots)
@@ -822,6 +849,7 @@ sealed class CharacterFeed(GameHost host)
             {
                 RecordLooks.AddInstances(list, fill.Eye);
                 host.FactionDyePreview.AddInstances(list, fill.Eye);
+                host.ItemIconFiles.CraftPreviews.AddInstance(list, fill.Eye);
             }
         }
         else if (host.Player.UiVisible && !host.Player.TitleOpen)
@@ -885,7 +913,7 @@ sealed class CharacterFeed(GameHost host)
     CharacterInstance Shown(in Fill fill, CharacterSnapshot c, (Vector3 Position, float Yaw, string? Clip)? inBar,
         out CharacterAppearance? hatless, out CharacterAppearance? pending)
     {
-        var (position, yaw, rotation, before) = DrawnPlace(fill.Current, c, fill.Alpha);
+        var (position, yaw, rotation, before, onCarrier, waveLift) = DrawnPlace(fill.Current, c, fill.Alpha);
 
         // A character hidden indoors is not drawn (CharacterRenderer: as one out of reach) unless for its portrait: its poses are not read
         // either.
@@ -921,8 +949,10 @@ sealed class CharacterFeed(GameHost host)
         bool fullRated = fill.Editing is not null || _fullRate.Contains(c.Id) || photoPosed && !hidden || picker?.Current is not null;
         var anchor = AnchorOf(before, c, fill.Alpha);
         bool staged = inBar is null ? fill.Editing is not null : inBar is { Clip: not null };
+        bool swimmingAllowed = !staged && !photoPosed && !onCarrier && picker?.Current is null;
+        var swim = swimmingAllowed ? SwimOf(c, look, position, waveLift, poses, anchor) : null;
         var instance = Drawn(c, look, position, yaw, poses, rotation, bones, hidden, fullRated)
-            with { Anchor = anchor, UnitMovement = c.InBed, Ik = IkModeOf(c, anchor, staged), Character = c.Id };
+            with { Anchor = anchor, UnitMovement = c.InBed, Ik = IkModeOf(c, anchor, staged), Character = c.Id, Swim = swim };
 
         if (photoLook.Weapon is { } weaponDrawn) instance = instance with { WeaponDrawn = weaponDrawn };
         if (photoLook.NoWeapon || photoLook.HeadPitch != 0)
@@ -961,16 +991,17 @@ sealed class CharacterFeed(GameHost host)
     }
 
     /// <summary>
-    /// Where character <paramref name="c"/> is drawn between the last tick and this one (on its carrier's shoulder when carried), and its last
-    /// snapshot.
+    /// Where character <paramref name="c"/> is drawn between the last tick and this one (on its carrier's shoulder when carried), its last
+    /// snapshot, whether a mod's carrier motion moved it, and its wave lift above the flat water level.
     /// </summary>
-    (Vector3 Position, float Yaw, Quaternion? Rotation, CharacterSnapshot? Before) DrawnPlace(WorldSnapshot current, CharacterSnapshot c, float alpha)
+    (Vector3 Position, float Yaw, Quaternion? Rotation, CharacterSnapshot? Before, bool OnCarrier, float WaveLift) DrawnPlace(
+        WorldSnapshot current, CharacterSnapshot c, float alpha)
     {
         PreviousById.TryGetValue(c.Id, out var before);
         if (c.Carry is null && c.DrawnPose is { } pose)
         {
             var (posePosition, poseRotation) = CharacterPoseBlending.MixDrawnPose(before?.DrawnPose, pose, alpha);
-            return (posePosition, TownBuildings.YawOf(poseRotation), poseRotation, before);
+            return (posePosition, TownBuildings.YawOf(poseRotation), poseRotation, before, false, 0);
         }
 
         var position = c.Position;
@@ -980,7 +1011,7 @@ sealed class CharacterFeed(GameHost host)
             position = Interp.Lerp(before.Position, c.Position, alpha);
             yaw = Interp.LerpAngle(CharacterPoseBlending.DrawnYaw(before), CharacterPoseBlending.DrawnYaw(c), alpha);
         }
-        (position, var turn) = Afloat(c, position);
+        (position, var turn, float waveLift) = Afloat(c, position);
         Quaternion? rotation = null;
         if (c.Carry is { } carry)
         {
@@ -993,7 +1024,39 @@ sealed class CharacterFeed(GameHost host)
             position += VisualOffset(c);
             rotation = Turned(CharacterPoseBlending.Leaning(c, yaw), yaw, turn);
         }
-        return (position, yaw, rotation, before);
+        return (position, yaw, rotation, before, turn is not null, waveLift);
+    }
+
+    /// <summary>
+    /// Deep-water surface placement for a swimming human (<c>FUN_1405b5590</c>, <c>AnimationClassHuman</c> slot <c>0x38</c>): null when dry,
+    /// shallow/waist-deep, non-swimming, carried, down, in a bed/cage or ragdolled.
+    /// </summary>
+    SwimFloat? SwimOf(CharacterSnapshot c, CharacterAppearance look, Vector3 position, float waveLift,
+        IReadOnlyList<CharacterPose> poses, CharacterAnchor? anchor)
+    {
+        if (c.Animal || c.InBed || c.Imprisoned || c.Down || !c.CarriedBy.IsNone || c.Ragdoll is not null || anchor is not null)
+            return null;
+        if (look.Race is not { } race || !(race.Bools.TryGetValue("swims", out bool swims) ? swims : race.GetInt("swims") != 0))
+            return null;
+        if (host.SimWalkability is not { } ground) return null;
+
+        float baseY = position.Y - waveLift;
+        if (baseY > WorldWater.Height + Speed.WaterSlack) return null;
+
+        float bed = ground.WaterBed(position.X, position.Z, WorldWater.Height);
+        if (Speed.WaterState(bed, 1, swims: true) != 3) return null;
+
+        float weight = 0;
+        if (host.AnimationLibrary is { } library)
+        {
+            for (int i = 0; i < poses.Count; i++)
+            {
+                var pose = poses[i];
+                if (pose.Weight > 0 && library.IsSwimmingClip(pose.RecordId, pose.Animation)) weight += pose.Weight;
+            }
+        }
+
+        return new SwimFloat(WorldWater.Height + waveLift, bed, Math.Clamp(weight, 0, 1));
     }
 
     /// <summary>
@@ -1020,7 +1083,7 @@ sealed class CharacterFeed(GameHost host)
         ref var kept = ref CharacterPoseBlending.Slot(ref _posesBySlot, c.Id.Slot);
         if (kept is null || kept.Length != drawn) kept = new CharacterPose[drawn];
 
-        CharacterPoseBlending.BlendLayers(before, c, alpha, kept, seconds);
+        CharacterPoseBlending.BlendLayers(before, c, alpha, kept, seconds, host.AnimationLibrary);
         if (head is { } turned) kept[layers] = turned;
         return kept;
     }

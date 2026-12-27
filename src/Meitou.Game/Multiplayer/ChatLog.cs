@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Meitou.Game.Host;
 using Meitou.Game.Host.Replica;
 using Meitou.Simulation.Dialogue;
 using Meitou.Simulation.Replication.Hub;
@@ -80,9 +81,34 @@ sealed record ChatEntry(ChatChannel? Channel, string Sender, string SenderTag, s
     public ushort CustomChannelId { get; init; }
 
     /// <summary>
+    /// The server's number of the line (<see cref="ChatLine.Id"/>), which a translation names; 0 none.
+    /// </summary>
+    public uint LineId { get; init; }
+
+    /// <summary>
+    /// The number this game gave the line for the player's own translation service (<see cref="MachineTranslationSetup.Chat"/>); 0 none.
+    /// </summary>
+    public long OwnKey { get; init; }
+
+    /// <summary>
+    /// The text as its sender wrote it, when <see cref="Text"/> is the server's translation of it; null for a line not translated.
+    /// </summary>
+    public string? Original { get; init; }
+
+    /// <summary>
+    /// The service that translated the line (<see cref="Original"/>).
+    /// </summary>
+    public Meitou.Translation.TranslatorKind TranslatedBy { get; init; }
+
+    /// <summary>
     /// The display name of a <see cref="ChatChannel.Custom"/> entry's channel (empty for built-in channels).
     /// </summary>
     public string CustomChannelName { get; init; } = "";
+
+    /// <summary>
+    /// The recipient's seat name on a <see cref="ChatChannel.Whisper"/> entry (empty for other channels).
+    /// </summary>
+    public string Recipient { get; init; } = "";
 
     /// <summary>
     /// Identifies the built-in or custom channel of this entry (null for notices).
@@ -173,6 +199,11 @@ sealed class ChatLog(Action<string> announce)
     internal int Received { get; private set; }
 
     /// <summary>
+    /// The sender of the most recent incoming whisper on this server (used by <c>/r</c>); null before any.
+    /// </summary>
+    public string? LastWhisperFrom { get; private set; }
+
+    /// <summary>
     /// Records that the chat box is sending this player's <c>/quicksave</c> or <c>/quickload</c>, so the server's next answer of that kind is
     /// this command's to be told about (<see cref="TakeQuickAnswer"/>).
     /// </summary>
@@ -197,8 +228,10 @@ sealed class ChatLog(Action<string> announce)
 
         _speech.RemoveAll(static item => SpeechAlphaOf(item.Entry) <= 0);
         while (connection is not null && connection.TryTakeChat(out var arrival)) Arrive(arrival, connection);
+        if (connection is not null) TakeOwnTranslations(connection);
 
         _presence.Compare(connection, Presence);
+        SendChoices(connection);
         TakeQuickAnswer(connection);
         GuideOnJoin();
     }
@@ -310,10 +343,12 @@ sealed class ChatLog(Action<string> announce)
     /// </summary>
     public static string ChannelName(ChatChannel channel) => channel switch
     {
+        ChatChannel.Trade => Loc.Tr("Trade"),
         ChatChannel.Local => Loc.Tr("Local"),
         ChatChannel.Faction => Loc.Tr("Faction"),
         ChatChannel.Coalition => Loc.Tr("Coalition"),
         ChatChannel.Custom => Loc.Tr("Custom"),
+        ChatChannel.Whisper => Loc.Tr("Whisper"),
         _ => Loc.Tr("Global"),
     };
 
@@ -335,6 +370,7 @@ sealed class ChatLog(Action<string> announce)
     /// </summary>
     public static bool MatchesTopic(ChatEntry entry, ChatTopic? view, Func<ChatTopic, bool>? inAll)
     {
+        if (entry.Channel == ChatChannel.Whisper) return true;
         if (view is null)
             return entry.IsNotice || entry.IsServer || entry.Topic is not { } topic || inAll is null || inAll(topic);
 
@@ -354,7 +390,8 @@ sealed class ChatLog(Action<string> announce)
         view is null && inAll is null ? _lines : [.. _lines.Where(e => MatchesTopic(e, view, inAll))];
 
     /// <summary>
-    /// Forgets the lines, the ignores, the players seen and the tip told when the server is another than <paramref name="remote"/>'s.
+    /// Forgets the lines, the ignores, the players seen and the tip told when the server is another than <paramref name="remote"/>'s, and loads the
+    /// persisted ignore list for <paramref name="remote"/>.
     /// </summary>
     void Follow(string? remote)
     {
@@ -363,10 +400,22 @@ sealed class ChatLog(Action<string> announce)
         _remote = remote;
         _lines.Clear();
         _ignored.Clear();
+        _ignoredNames.Clear();
         _presence.Forget();
         _guided = false;
+        _toldTranslation = false;
+        _sentChoices = null;
         _shownAnswer = 0;
         _askedSave = _askedLoad = 0;
+        LastWhisperFrom = null;
+
+        if (remote is { Length: > 0 } && RememberedIgnores is { } read)
+        {
+            foreach (string name in read(remote))
+            {
+                if (name.Trim() is { Length: > 0 } trimmed) _ignoredNames.Add(trimmed);
+            }
+        }
     }
 
     /// <summary>
@@ -375,6 +424,12 @@ sealed class ChatLog(Action<string> announce)
     /// </summary>
     void Arrive(ChatArrival arrival, ReplicaConnection connection)
     {
+        if (arrival.Translated is { } translated)
+        {
+            if (!ChatTranslationChoices.OwnService) Translate(translated, connection);
+            return;
+        }
+
         if (arrival.Line is not { } line)
         {
             // the line was refused as chat, so the quick command it may have been never reached the server's quick pair: the counts cannot say which
@@ -389,10 +444,15 @@ sealed class ChatLog(Action<string> announce)
 
         // This player's quick command back as chat means the server keeps its quick pair off.
         if (own && HubChat.IsQuickCommand(line.Text, out var command)) Unask(command);
-        if (line.SenderTag.Length > 0 && _ignored.ContainsKey(line.SenderTag)) return;
+        if (line.SenderTag.Length > 0 && (_ignored.ContainsKey(line.SenderTag) || _ignoredNames.Contains(line.Sender)))
+        {
+            _ignored[line.SenderTag] = line.Sender;
+            return;
+        }
 
         string[] names = [.. ChatPings.HeldSeats(connection).Select(static s => s.Name)];
-        var entry = Delivered(line, names, ownName, own);
+        var entry = OfferOwn(Delivered(line, names, ownName, own), line);
+        if (entry.Channel == ChatChannel.Whisper && !entry.IsOwn && entry.Sender.Length > 0) LastWhisperFrom = entry.Sender;
 
         Add(entry);
         if (arrival.Epoch == _speechEpoch && entry.IsServer && line.IsAnnouncement) announce(entry.Text);
@@ -411,9 +471,9 @@ sealed class ChatLog(Action<string> announce)
         // Only the server's own announcements have no sender tag.
         bool server = line.SenderTag.Length == 0;
         string sender = server ? Loc.Tr("Server") : line.Sender;
-        bool shout = TryShout(line.Text, out string shouted) && !server;
+        bool shout = TryShout(line.Text, out string shouted, out int shoutStrip) && !server && line.Channel != ChatChannel.Whisper;
         string text = shout ? shouted : line.Text;
-        var mentions = MentionsOf(text, ownName, own, names);
+        var mentions = MentionsOf(text, ownName, own, names, line.Items, shout ? shoutStrip : 0);
         return new ChatEntry(line.Channel, sender, line.SenderTag, text, Stopwatch.GetTimestamp())
         {
             IsAdmin = line.IsAdmin,
@@ -424,6 +484,8 @@ sealed class ChatLog(Action<string> announce)
             Mentions = mentions,
             CustomChannelId = line.CustomChannelId,
             CustomChannelName = line.CustomChannelName,
+            Recipient = line.Recipient,
+            LineId = line.Id,
         };
     }
 
@@ -431,29 +493,67 @@ sealed class ChatLog(Action<string> announce)
     /// Whether <paramref name="text"/> is a shout (starts with <c>#</c> followed by non-whitespace text), returning the stripped, uppercased body in
     /// <paramref name="shouted"/>.
     /// </summary>
-    internal static bool TryShout(string text, out string shouted)
+    internal static bool TryShout(string text, out string shouted) => TryShout(text, out shouted, out _);
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is a shout, also reporting how many leading characters were stripped before <paramref name="shouted"/>.
+    /// </summary>
+    internal static bool TryShout(string text, out string shouted, out int stripped)
     {
         if (text.StartsWith('#'))
         {
             string body = text[1..].TrimStart();
             if (body.Length > 0)
             {
+                stripped = text.Length - body.Length;
                 shouted = body.ToUpper(CultureInfo.CurrentCulture);
                 return true;
             }
         }
 
+        stripped = 0;
         shouted = "";
         return false;
     }
 
     /// <summary>
-    /// Mentions of held seats and shared places in display order.
+    /// Mentions of held seats, shared places, and linked items in display order (non-overlapping, item links taking precedence).
     /// </summary>
-    static IReadOnlyList<ChatMention> MentionsOf(string text, string? ownName, bool ownLine, IReadOnlyCollection<string> names)
+    static IReadOnlyList<ChatMention> MentionsOf(string text, string? ownName, bool ownLine, IReadOnlyCollection<string> names,
+        IReadOnlyList<ChatItemLink> items, int shoutStrip)
     {
+        var itemSpans = new List<ChatMention>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            int start = item.Start - shoutStrip;
+            if (start < 0 || item.Length <= 0 || start + item.Length > text.Length) continue;
+
+            itemSpans.Add(new ChatMention(start, item.Length, false, Item: item with { Start = start }));
+        }
+
         var mentions = ChatPings.FindAll(text, names, ownName, ownLine);
-        return [.. mentions.Concat(ChatLocation.FindAll(text)).OrderBy(static m => m.Start)];
+        var places = ChatLocation.FindAll(text);
+        if (itemSpans.Count == 0) return [.. mentions.Concat(places).OrderBy(static m => m.Start)];
+
+        return [.. itemSpans
+            .Concat(mentions.Where(m => !OverlapsAny(itemSpans, m)))
+            .Concat(places.Where(p => !OverlapsAny(itemSpans, p)))
+            .OrderBy(static m => m.Start)];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="span"/> overlaps any span in <paramref name="spans"/>.
+    /// </summary>
+    static bool OverlapsAny(List<ChatMention> spans, ChatMention span)
+    {
+        int end = span.Start + span.Length;
+        for (int i = 0; i < spans.Count; i++)
+        {
+            if (spans[i].Start < end && spans[i].Start + spans[i].Length > span.Start) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -466,6 +566,8 @@ sealed class ChatLog(Action<string> announce)
         ChatRefusal.TooFast => Loc.Tr("You are sending messages too fast."),
         ChatRefusal.NoCoalition => Loc.Tr("Join a coalition to speak in Coalition chat."),
         ChatRefusal.NotInChannel => Loc.Tr("You are not in that channel."),
+        ChatRefusal.PlayerNotFound => Loc.Tr("That player is not online."),
+        ChatRefusal.CannotWhisperSelf => Loc.Tr("You cannot whisper yourself."),
         _ => Loc.Tr("The message could not be sent."),
     };
 
@@ -477,6 +579,126 @@ sealed class ChatLog(Action<string> announce)
         Received++;
         _lines.Add(entry);
         if (_lines.Count > MaxLines) _lines.RemoveAt(0);
+    }
+
+    #endregion
+
+    #region Translation
+
+    /// <summary>
+    /// Whether this server was said to translate chat (once a server, as <see cref="_guided"/>).
+    /// </summary>
+    bool _toldTranslation;
+
+    /// <summary>
+    /// The chat translation choices this server was told (<see cref="ChatTranslationChoices"/>); null: none yet.
+    /// </summary>
+    (string Language, ChatTranslationChoice Choice)? _sentChoices;
+
+    /// <summary>
+    /// The last number given a line for the player's own translation service.
+    /// </summary>
+    long _ownKeys;
+
+    /// <summary>
+    /// Tells the player's chat translation choices to <paramref name="connection"/>'s server once this game's seat has joined, and again when they
+    /// change.
+    /// </summary>
+    void SendChoices(ReplicaConnection? connection)
+    {
+        if (connection is null || !_presence.OwnJoined) return;
+
+        var choices = (ChatTranslationChoices.Language, ChatTranslationChoices.Sent);
+        if (_sentChoices == choices) return;
+        if (connection.SendChatTranslation(choices.Language, choices.Sent)) _sentChoices = choices;
+    }
+
+    /// <summary>
+    /// Says once a server, when its chat roster first tells it (<paramref name="flags"/>), that the server translates chat and how to keep one's
+    /// lines from its service.
+    /// </summary>
+    public void ServerTranslates(ChatServerFlags flags)
+    {
+        if (_toldTranslation || !flags.HasFlag(ChatServerFlags.Translation)) return;
+
+        _toldTranslation = true;
+        string text = Loc.Tr("This server machine-translates chat between languages. To keep your messages from being sent to its translation "
+            + "service, turn off Translate my chat messages in the Interface settings.");
+        if (flags.HasFlag(ChatServerFlags.TranslationByGoogle)) text += " " + Loc.Tr("Translations by Google Translate.");
+        Guide(text);
+    }
+
+    /// <summary>
+    /// <paramref name="entry"/>, numbered and offered to the player's own translation service (<see cref="MachineTranslationSetup.Chat"/>) when
+    /// there is one, the player shows translations, and the line is another player's whose sender allows it (<see cref="ChatLine.MayTranslate"/>).
+    /// </summary>
+    ChatEntry OfferOwn(ChatEntry entry, ChatLine line)
+    {
+        if (MachineTranslationSetup.Chat is not { Working: true } own || !OwnTranslates(entry, line)) return entry;
+
+        var keyed = entry with { OwnKey = ++_ownKeys };
+        own.Offer(keyed.OwnKey, entry.IsShout ? line.Text[1..].TrimStart() : line.Text);
+        return keyed;
+    }
+
+    /// <summary>
+    /// Whether the player's own service translates <paramref name="line"/>: shown translations, another player's line, the sender allowing it.
+    /// </summary>
+    internal static bool OwnTranslates(ChatEntry entry, ChatLine line) =>
+        ChatTranslationChoices.Choice.HasFlag(ChatTranslationChoice.ShowTranslations) && !entry.IsOwn && !entry.IsServer && line.MayTranslate;
+
+    /// <summary>
+    /// Shows the translations the player's own service made, in place of their lines' text.
+    /// </summary>
+    void TakeOwnTranslations(ReplicaConnection connection)
+    {
+        if (MachineTranslationSetup.Chat is not { } own) return;
+
+        while (own.TryTake(out long key, out string text))
+        {
+            int index = _lines.FindLastIndex(e => e.OwnKey == key && e.Original is null);
+            if (index >= 0) Show(index, new ChatTranslatedLine(0, text, own.Kind), connection);
+        }
+    }
+
+    /// <summary>
+    /// Shows the server's translation <paramref name="translated"/> in place of its line's text (and its speech bubble's), keeping the original;
+    /// nothing when the player turned translations off or the line is gone.
+    /// </summary>
+    void Translate(ChatTranslatedLine translated, ReplicaConnection connection)
+    {
+        if (!ChatTranslationChoices.Choice.HasFlag(ChatTranslationChoice.ShowTranslations)) return;
+
+        int index = _lines.FindLastIndex(e => e.LineId == translated.Id && e.Original is null);
+        if (index >= 0) Show(index, translated, connection);
+    }
+
+    /// <summary>
+    /// Shows <paramref name="translated"/> in place of the text of the line at <paramref name="index"/> and of its speech bubble.
+    /// </summary>
+    void Show(int index, ChatTranslatedLine translated, ReplicaConnection connection)
+    {
+        var entry = _lines[index];
+        var shown = Translated(entry, translated, ChatPings.OwnName(connection), [.. ChatPings.HeldSeats(connection).Select(static s => s.Name)]);
+        _lines[index] = shown;
+        int bubble = _speech.FindIndex(item => ReferenceEquals(item.Entry, entry));
+        if (bubble >= 0) _speech[bubble] = (_speech[bubble].Bubble with { Text = shown.Text }, shown);
+    }
+
+    /// <summary>
+    /// <paramref name="entry"/> showing <paramref name="translated"/>'s text, a shout still a shout, its mentions found again.
+    /// </summary>
+    internal static ChatEntry Translated(ChatEntry entry, ChatTranslatedLine translated, string? ownName, IReadOnlyCollection<string> names)
+    {
+        string text = entry.IsShout && TryShout(translated.Text, out string shouted) ? shouted
+            : entry.IsShout ? translated.Text.ToUpper(CultureInfo.CurrentCulture) : translated.Text;
+        return entry with
+        {
+            Text = text,
+            Original = entry.Text,
+            TranslatedBy = translated.By,
+            Mentions = entry.IsNotice ? [] : MentionsOf(text, ownName, entry.IsOwn, names, [], 0),
+        };
     }
 
     #endregion
@@ -551,33 +773,62 @@ sealed class ChatLog(Action<string> announce)
     readonly Dictionary<string, string> _ignored = [];
 
     /// <summary>
-    /// Ignores every sender named <paramref name="name"/> (any case) among the lines, and drops their lines; tells the player what was done.
+    /// Player names this player ignores on this server (persisted per server so ignores survive reconnects and restarts, and work before the player
+    /// speaks in chat).
+    /// </summary>
+    readonly HashSet<string> _ignoredNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads the persisted ignored player names for a server address.
+    /// </summary>
+    public Func<string, IReadOnlyList<string>>? RememberedIgnores { get; set; }
+
+    /// <summary>
+    /// Persists an add or remove of an ignored player name for a server address.
+    /// </summary>
+    public Action<string, string, bool>? SetRememberedIgnore { get; set; }
+
+    /// <summary>
+    /// Ignores <paramref name="name"/> (any case) on this server, binding any tags already seen in chat, dropping their lines and speech bubbles, and
+    /// persisting the ignore across reconnects and server restarts; tells the player what was done.
     /// </summary>
     public void Ignore(string name)
     {
-        var tags = _lines.Where(e => !e.IsNotice && e.SenderTag.Length > 0 && Named(e.Sender, name)).Select(e => e.SenderTag).ToHashSet();
-        if (tags.Count == 0)
-        {
-            Notice(Loc.Tr("No one named {1} has written in the chat.", name));
-            return;
-        }
+        string trimmed = name.Trim();
+        if (trimmed.Length == 0) return;
 
-        foreach (string tag in tags) _ignored[tag] = name;
+        _ignoredNames.Add(trimmed);
+        if (_remote is { Length: > 0 }) SetRememberedIgnore?.Invoke(_remote, trimmed, true);
 
-        _lines.RemoveAll(e => tags.Contains(e.SenderTag));
-        _speech.RemoveAll(item => tags.Contains(item.Entry.SenderTag));
-        Notice(Loc.Tr("You ignore {1}.", name));
+        var tags = _lines.Where(e => !e.IsNotice && e.SenderTag.Length > 0 && Named(e.Sender, trimmed)).Select(e => e.SenderTag).ToHashSet();
+        foreach (string tag in tags) _ignored[tag] = trimmed;
+
+        _lines.RemoveAll(e => !e.IsNotice && e.SenderTag.Length > 0 && (tags.Contains(e.SenderTag) || Named(e.Sender, trimmed)));
+        _speech.RemoveAll(item => item.Entry.SenderTag.Length > 0
+            && (tags.Contains(item.Entry.SenderTag) || Named(item.Entry.Sender, trimmed)));
+        Notice(Loc.Tr("You ignore {1}.", trimmed));
     }
 
     /// <summary>
-    /// Stops ignoring the senders ignored as <paramref name="name"/>; tells the player what was done.
+    /// Stops ignoring <paramref name="name"/> (both by bound tag and remembered name) and removes them from the persisted list; tells the player
+    /// what was done.
     /// </summary>
     public void Unignore(string name)
     {
-        var tags = _ignored.Where(p => Named(p.Value, name)).Select(p => p.Key).ToList();
+        string trimmed = name.Trim();
+        var tags = _ignored.Where(p => Named(p.Value, trimmed)).Select(p => p.Key).ToList();
         foreach (string tag in tags) _ignored.Remove(tag);
 
-        Notice(tags.Count > 0 ? Loc.Tr("You no longer ignore {1}.", name) : Loc.Tr("You do not ignore {1}.", name));
+        bool removedName = _ignoredNames.Remove(trimmed);
+        if (tags.Count > 0 || removedName)
+        {
+            if (_remote is { Length: > 0 }) SetRememberedIgnore?.Invoke(_remote, trimmed, false);
+
+            Notice(Loc.Tr("You no longer ignore {1}.", trimmed));
+            return;
+        }
+
+        Notice(Loc.Tr("You do not ignore {1}.", trimmed));
     }
 
     /// <summary>
@@ -585,7 +836,7 @@ sealed class ChatLog(Action<string> announce)
     /// </summary>
     public void ListIgnored()
     {
-        var names = _ignored.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var names = _ignored.Values.Concat(_ignoredNames).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         Notice(names.Count > 0 ? Loc.Tr("Ignored: {1}", string.Join(", ", names)) : Loc.Tr("You ignore no one."));
     }
 
@@ -593,6 +844,12 @@ sealed class ChatLog(Action<string> announce)
     /// Whether <paramref name="senderTag"/> is currently ignored by this player.
     /// </summary>
     public bool IsIgnored(string senderTag) => senderTag.Length > 0 && _ignored.ContainsKey(senderTag);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> (any case) is currently ignored by this player.
+    /// </summary>
+    public bool IsIgnoredName(string name) =>
+        name.Length > 0 && (_ignoredNames.Contains(name) || _ignored.Values.Any(v => Named(v, name)));
 
     /// <summary>
     /// Whether <paramref name="sender"/> is the name <paramref name="name"/> (any case).

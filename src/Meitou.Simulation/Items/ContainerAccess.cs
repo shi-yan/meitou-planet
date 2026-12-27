@@ -387,8 +387,8 @@ public static class ContainerAccess
     internal static bool SameFloor(Vector3 a, Vector3 b) => MathF.Abs(a.Y - b.Y) <= ContainerFloorSlack;
 
     /// <summary>
-    /// The container Take/Put address by <paramref name="site"/> (a fixture id) and the character, when it is open and the character is in reach;
-    /// posts "Out of trading range." otherwise (<see cref="TradingRange"/>). Null when <paramref name="site"/> is not a container. Any character with
+    /// The container Take/Put address by <paramref name="site"/> (a fixture id) and the character, when it is open and the character is in reach
+    /// (<see cref="InTradingRange"/>, which posts why not otherwise). Null when <paramref name="site"/> is not a container. Any character with
     /// an inventory: <c>Task_Loot_Order</c>'s start queues the window for whoever runs it, with no faction test (<c>FUN_140354dc0</c> →
     /// <c>FUN_140791830</c> kind 3, <b>Verified</b>), so an NPC opener's window moves items too.
     /// </summary>

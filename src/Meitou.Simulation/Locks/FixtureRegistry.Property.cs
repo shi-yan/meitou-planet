@@ -275,11 +275,20 @@ public sealed partial class FixtureRegistry
     {
         foreach (var (key, p) in _properties)
         {
-            if (!p.Taken || p.Owner < 0 || world.Players.Of(p.Owner) is null) continue;
-
-            into.Add((key, p.Site, p.Owner, p.Building.BuildingId));
+            if (Billable(world, p)) into.Add((key, p.Site, p.Owner, p.Building.BuildingId));
         }
     }
+
+    /// <summary>
+    /// The same static property assessment inputs for a single house in Plots.
+    /// </summary>
+    internal (int Site, int Owner, string Record)? UpkeepHouse(World world, string key) =>
+        _properties.TryGetValue(key, out var p) && Billable(world, p) ? (p.Site, p.Owner, p.Building.BuildingId) : null;
+
+    /// <summary>
+    /// A registered house with a player owner.
+    /// </summary>
+    static bool Billable(World world, Property p) => p.Taken && p.Owner >= 0 && world.Players.Of(p.Owner) is not null;
 
     /// <summary>
     /// Gives house <paramref name="building"/> to <paramref name="faction"/> as it stands (docs/simulation.md "Property transfer"): its owner, its
@@ -563,25 +572,67 @@ public sealed partial class FixtureRegistry
     public string HomeTemplate(PopulationData data, int site, TownBuilding b)
     {
         string carried = ResidentsTemplate(b);
-        if (carried.Length == 0) return carried;
+        return carried.Length == 0 ? carried : HostResidentOf(data, site, b, carried);
+    }
 
-        int faction = data.FactionOfSite(site);
-        var (town, owner) = (data.Sites[site].Town, faction >= 0 ? data.FactionRecord(faction) : null);
-        var residents = ResidentHomes.Entries(town, owner);
-        if (residents.Exists(e => e.Id == carried) || b.Naming?.SquadTemplate == carried
-            || ResidentHomes.DefaultResident(town, owner)?.Id == carried) return carried;
+    /// <summary>
+    /// Resolves <paramref name="templateId"/> on building <paramref name="buildingKey"/> in town <paramref name="site"/> to the town resident
+    /// template that lists it in <c>housemates</c>, or returns <paramref name="templateId"/> unchanged when it is already a direct resident, the
+    /// naming template, the default resident, or has no owning resident template in that town.
+    /// </summary>
+    internal string HostResidentOf(PopulationData data, int site, string buildingKey, string templateId)
+    {
+        if (templateId.Length == 0 || site < 0 || site >= data.Sites.Count) return templateId;
 
-        string? assigned = RecordOf(b.Key)?.Template, first = null;
+        var b = data.Sites[site].Buildings.FirstOrDefault(x => x.Key == buildingKey);
+        return HostResidentOf(data, site, b, templateId);
+    }
+
+    /// <summary>
+    /// <see cref="HostResidentOf(PopulationData, int, string, string)"/> for a known building <paramref name="b"/>.
+    /// </summary>
+    string HostResidentOf(PopulationData data, int site, TownBuilding? b, string templateId)
+    {
+        if (IsDirectResident(data, site, b, templateId, out var residents)) return templateId;
+
+        string? assigned = b is not null ? RecordOf(b.Key)?.Template : null, first = null;
         foreach (var entry in residents)
         {
             if (data.Db.Find(entry.Id) is not { } r || !ResidentHomes.IsTemplate(r)) continue;
-            if (!r.GetReferences("housemates").Any(m => m.TargetStringId == carried)) continue;
-            if (entry.Id == assigned || entry.Id == b.ResidentsTemplate) return entry.Id;
+            if (!r.GetReferences("housemates").Any(m => m.TargetStringId == templateId)) continue;
+            if (entry.Id == assigned || entry.Id == b?.ResidentsTemplate) return entry.Id;
 
             first ??= entry.Id;
         }
 
-        return first ?? carried;
+        return first ?? templateId;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="candidateId"/> is a housemate template (not a direct resident, naming template, or default resident of town
+    /// <paramref name="site"/>) listed in <paramref name="host"/>'s <c>housemates</c>.
+    /// </summary>
+    internal bool IsHousemateOf(PopulationData data, int site, string buildingKey, string candidateId, SquadTemplate host)
+    {
+        if (candidateId.Length == 0 || candidateId == host.Id || site < 0 || site >= data.Sites.Count) return false;
+        if (!host.Housemates.Any(m => m.Id == candidateId)) return false;
+
+        var b = data.Sites[site].Buildings.FirstOrDefault(x => x.Key == buildingKey);
+        return !IsDirectResident(data, site, b, candidateId, out _);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="templateId"/> is listed in town <paramref name="site"/>'s residents, is its default resident, or matches
+    /// <paramref name="b"/>'s naming template.
+    /// </summary>
+    static bool IsDirectResident(PopulationData data, int site, TownBuilding? b, string templateId, out List<RecordLink> residents)
+    {
+        int faction = data.FactionOfSite(site);
+        var (town, owner) = (data.Sites[site].Town, faction >= 0 ? data.FactionRecord(faction) : null);
+        residents = ResidentHomes.Entries(town, owner);
+        return residents.Exists(e => e.Id == templateId)
+            || b?.Naming?.SquadTemplate == templateId
+            || ResidentHomes.DefaultResident(town, owner)?.Id == templateId;
     }
 
     /// <summary>
@@ -752,7 +803,8 @@ public sealed partial class FixtureRegistry
     }
 
     /// <summary>
-    /// Buys a town house at its quoted price (docs/simulation.md "Town house purchases"): it becomes the player's and private, its furniture and
+    /// Buys a town house at its quoted price (docs/simulation.md "Town house purchases"): it becomes the player's and private, with what an earlier
+    /// owner built in it (<see cref="Construction.PropertyTransfers.GiveContents"/>), its own furniture and
     /// loose items go (<see cref="EmptyInterior"/>, <see cref="Meitou.Simulation.Items.ItemSlots.EmptyBuilding"/>), so does its residents' camp
     /// (<see cref="ClearCamp"/>), and the squads living in it move out (<see cref="Meitou.Simulation.Ai.AiSystem.Evict"/>). Also handles buying
     /// admin-placed town-owned house sites (<see cref="BuildSite.TownBuilt"/>).
@@ -805,6 +857,7 @@ public sealed partial class FixtureRegistry
         site.Owner = buyer.Index;
         site.Public = false;
         GiveFixtures(site.Id, buyer.Index);
+        PropertyTransfers.GiveContents(world, site.Id, buyer.Index);
         foreach (var f in OfBuilding(site.Id).ToList()) OpenDoor(f);
 
         world.Buildings.Changed();
@@ -824,11 +877,12 @@ public sealed partial class FixtureRegistry
         _resetBuildings.Remove(key);
         _rebuilt.Remove(key);
         TakeOver(world, p, faction);
+        PropertyTransfers.GiveContents(world, key, faction);
 
         world.ItemSlots.EmptyBuilding(world, p.Building);
         EmptyInterior(world, key, spill: false);
         ClearCamp(world, p, ruin);
-        world.SystemOf<Ai.AiSystem>()?.Evict(world, key);
+        world.SystemOf<Ai.AiSystem>()?.EvictFromBought(world, key);
     }
 
     /// <summary>
@@ -849,6 +903,7 @@ public sealed partial class FixtureRegistry
 
         p.TakenOver = true;
         TakeOver(world, p, faction);
+        PropertyTransfers.GiveContents(world, building, faction);
 
         world.ItemSlots.TransferBuilding(world, p.Building, p.Owner);
         ClearCamp(world, p, ruin: false);
@@ -927,6 +982,7 @@ public sealed partial class FixtureRegistry
             OwnersRevision++;
         }
 
+        if (p.Construction is { } rebuild) rebuild.Owner = faction;   // a house sold back to its city keeps its rebuild site
         bool ruin = IsDestroyed(p.Building);
         GiveFixtures(key, p.Owner);
 
@@ -943,12 +999,13 @@ public sealed partial class FixtureRegistry
     /// A town replaced (docs/game/factions-squads-towns.md "Town overrides"): its buildings that are no human faction's go back to their level owner
     /// under the town's new faction. Those in the town's own zone also lose their saved state, as the original drops it from the zone file
     /// (<c>FUN_1409fe340</c>): they are registered again as the level has them (locks, doors, contents), and a held character is bound to its cage or
-    /// bed again. The replacement's homes in every zone are furnished anew (<see cref="IsRebuilt"/>). A town not registered yet takes all of that
-    /// when it is.
+    /// bed again. Before that its new faction's building swaps are taken (<see cref="SwapBuildings"/>). The replacement's homes in every zone are
+    /// furnished anew (<see cref="IsRebuilt"/>). A town not registered yet takes all of that when it is.
     /// </summary>
     public void TownReplaced(World world, PopulationData data, int site)
     {
         var town = data.Sites[site];
+        var swapped = SwapBuildings(world, data, site, reset: true);
         var reset = town.Buildings
             .Where(b => b.Zone == town.Zone && !HumanOwned(data, site, b, world))
             .Select(b => b.Key)
@@ -957,6 +1014,7 @@ public sealed partial class FixtureRegistry
         foreach (string key in rebuilt) MarkRebuilt(key);
         var relaid = reset
             .Union(rebuilt)
+            .Union(swapped)
             .ToHashSet(StringComparer.Ordinal);
         RelayTown(world, data, site, relaid);
         ApplyTownRuins(world, data, site, reset, housed: true);
@@ -976,14 +1034,8 @@ public sealed partial class FixtureRegistry
     /// </summary>
     HashSet<string> HousedHomes(World world, PopulationData data, int site)
     {
-        var town = data.Sites[site];
-        int factionIndex = data.FactionOfSite(site);
-        var faction = factionIndex >= 0 ? data.FactionRecord(factionIndex) : null;
-        string? playerId = data.PlayerFaction >= 0 ? data.FactionRecord(data.PlayerFaction).Id : null;
-        int player = data.PlayerFactionOf(world);
         var players = data.PlayerOwnedIn(world, site);
-        var homes = ResidentRuins.HomeTemplates(data.Db, town.Town, faction, town.Buildings, playerId, players, data.ResidentAdmit(site, player));
-        return homes.Keys
+        return HomesIn(world, data, site, data.Sites[site].Buildings).Keys
             .Where(key => !players.Contains(key))
             .ToHashSet(StringComparer.Ordinal);
     }
@@ -1354,6 +1406,8 @@ public sealed partial class FixtureRegistry
             Paused = Bool("pause", false),
             CustomName = CustomNameOf(b.Key),
             Public = _publicFlags.GetValueOrDefault(b.Key, Bool("is public day", true)),
+            EntryAccess = AccessOf(b.Key)
+                ?? (Bool("is public day", true) ? Data.Gameplay.AccessTier.Public : Data.Gameplay.AccessTier.Private),
             Materials = data.Materials.Select((m, i) => new MaterialSlot(m.Item, m.Required)
             { Delivered = Math.Clamp(Float($"{i}construction mats", complete ? m.Required : 0), 0, m.Required) }).ToArray(),
         };

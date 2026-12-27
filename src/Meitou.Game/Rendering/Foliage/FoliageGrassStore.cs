@@ -89,17 +89,25 @@ sealed class FoliageGrassStore
     public ReflectedProgram? GpuProgram { get; }
 
     /// <summary>
-    /// <see cref="GpuProgram"/> for this frame's shadow filter (<see cref="LeanLighting.FilterMode"/>), the simple one made on first use.
+    /// <see cref="GpuProgram"/> for this frame's lighting specialization (<see cref="LeanLighting.Mode"/>), each variant made on first use.
     /// </summary>
-    public ReflectedProgram ColourProgram => LeanLighting.FilterMode is var filter && filter == LightingMode.Full
-        ? GpuProgram!
-        : _simpleProgram ??= new ReflectedProgram(_gpu, Frame!, FoliageGrassShaders.GrassVertexGpu(), FoliageGrassShaders.GrassFragmentGpu(filter),
-            "foliage grass gpu simple-filter", FoliageShaders.InstanceLocation);
+    public ReflectedProgram ColourProgram
+    {
+        get
+        {
+            var mode = LeanLighting.Mode;
+            if (mode == LightingMode.Full) return GpuProgram!;
+            if (_colourPrograms.TryGetValue(mode, out var program)) return program;
+
+            return _colourPrograms[mode] = new ReflectedProgram(_gpu, Frame!, FoliageGrassShaders.GrassVertexGpu(),
+                FoliageGrassShaders.GrassFragmentGpu(mode), "foliage grass gpu" + LeanLighting.Suffix(mode), FoliageShaders.InstanceLocation);
+        }
+    }
 
     /// <summary>
-    /// The program behind <see cref="ColourProgram"/> with the simple shadow filter.
+    /// Specialized GPU blade colour programs cached by <see cref="LightingMode"/>.
     /// </summary>
-    ReflectedProgram? _simpleProgram;
+    readonly Dictionary<LightingMode, ReflectedProgram> _colourPrograms = [];
 
     /// <summary>
     /// The GPU path's blade program of the motion pass (null without the kernels).
@@ -167,13 +175,13 @@ sealed class FoliageGrassStore
         ulong budget = guard is { BudgetBytes: > 0 } g ? (ulong)g.BudgetBytes : _gpu.VideoMemoryBudget;
         bool guarded = guard?.Active == true;
         float range = guard is { Active: true } active ? grassRange * active.RangeScale : grassRange;
-        int cap = StoreScale(range, guarded ? 1 : areas, budget);
+        int cap = StoreScale(range, guarded ? 1 : areas, budget), next = Math.Min(_grassStoreScale * 2, cap);
+        CanGrow = _grassStoreScale < cap && !GpuContext.DiagNoGrow && !guarded && next > _grassStoreRefused;
 
         if (Full && _grassStoreScale < cap)
         {
             _shrinkSince = 0;
-            int next = Math.Min(_grassStoreScale * 2, cap);
-            if (GpuContext.DiagNoGrow || guarded || next <= _grassStoreRefused) return;
+            if (!CanGrow) return;
 
             if (guard is { } vram && !vram.AllowsGrowth(GrassArenaBytes * (ulong)next))
             {
@@ -358,6 +366,11 @@ sealed class FoliageGrassStore
     /// The store had no room for the last page tried (<see cref="TryQueuePage"/>).
     /// </summary>
     public bool Full { get; set; }
+
+    /// <summary>
+    /// A full store will be replaced by a larger one (<see cref="Grow"/>, as of its last call).
+    /// </summary>
+    public bool CanGrow { get; private set; }
 
     /// <summary>
     /// A page was tried while the store was full this frame (cleared each frame by the page walk).
@@ -611,7 +624,8 @@ sealed class FoliageGrassStore
     {
         Disposing = true;
         GpuProgram?.Dispose();
-        _simpleProgram?.Dispose();
+        foreach (var program in _colourPrograms.Values) program.Dispose();
+        _colourPrograms.Clear();
         MotionGpuProgram?.Dispose();
         Frame?.Dispose();
         Store.Dispose();

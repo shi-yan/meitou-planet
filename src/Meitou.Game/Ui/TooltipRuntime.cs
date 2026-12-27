@@ -598,7 +598,7 @@ sealed class TooltipRuntime(PlayerInterface player)
     /// </summary>
     UiRect HudTooltipAnchor() =>
         player.FaithfulHud.Find("TooltipPanel") is { } panel
-            ? panel.Position.RelativeTo(new(0, 0, player.Width, player.Height), true)
+            ? player.HudPanelRect(panel)
             : new(0.319792f * player.Width, 0.712963f * player.Height, 0.208333f * player.Width, 0.0666667f * player.Height);
 
     #endregion
@@ -1063,7 +1063,7 @@ sealed class TooltipRuntime(PlayerInterface player)
         public string CrafterPlayers { get; init; } = "";
 
         /// <summary>
-        /// The item's <c>unique</c> flag: the [Unique] marker row.
+        /// The item's <c>unique</c> flag: the [Unique] marker row of a general item.
         /// </summary>
         public bool Unique { get; init; }
 
@@ -1326,12 +1326,7 @@ sealed class TooltipRuntime(PlayerInterface player)
             first = false;
         }
 
-        var unlocks = new[]
-        {
-            ("enable buildings", "New Building:"), ("enable weapon type", "New Weapon Class:"), ("enable weapon model", "New Weapons Grade:"),
-            ("enable armour", "New Armour Type:"), ("enable item", "New Items:"),
-        };
-        foreach (var (field, label) in unlocks)
+        foreach (var (field, label) in UnlockFields)
         {
             foreach (var r in research.GetReferences(field))
             {
@@ -1343,6 +1338,66 @@ sealed class TooltipRuntime(PlayerInterface player)
                     yield return new(Loc.Tr(label), name, TooltipTone.Default, TooltipTone.Good);
             }
         }
+    }
+
+    /// <summary>
+    /// The unlock reference fields of a RESEARCH record in tooltip display order, paired with their row labels.
+    /// </summary>
+    static readonly (string Field, string Label)[] UnlockFields =
+    [
+        ("enable buildings", "New Building:"),
+        ("enable weapon type", "New Weapon Class:"),
+        ("enable weapon model", "New Weapons Grade:"),
+        ("enable armour", "New Armour Type:"),
+        ("enable item", "New Items:"),
+    ];
+
+    /// <summary>
+    /// The snapshot research tree reference last indexed into <see cref="_treeUnlocks"/>.
+    /// </summary>
+    IReadOnlyList<Simulation.Production.ResearchTreeNode>? _cachedTree;
+
+    /// <summary>
+    /// Cached unlock previews by research record id, built from <see cref="_cachedTree"/>.
+    /// </summary>
+    readonly Dictionary<string, IReadOnlyList<Simulation.Production.ResearchUnlockPreview>> _treeUnlocks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Returns the unlock previews for the blueprint item cell registered under <paramref name="itemKey"/> (empty when not a blueprint or when
+    /// it unlocks nothing shown).
+    /// </summary>
+    internal IReadOnlyList<Simulation.Production.ResearchUnlockPreview> ItemUnlockPreviews(string itemKey)
+    {
+        if (!ItemTips.TryGetValue(itemKey, out var tip) || tip.Company.Length == 0) return [];
+        if (ItemRecordOf?.Invoke(tip.Company) is not { Type: Data.Fcs.FcsRecordType.Research } research) return [];
+
+        var tree = player.Session.CurrentSnapshot.Research.Tree;
+        if (!ReferenceEquals(tree, _cachedTree))
+        {
+            _treeUnlocks.Clear();
+            for (int i = 0; i < tree.Count; i++) _treeUnlocks[tree[i].Id] = tree[i].UnlockPreviews;
+            _cachedTree = tree;
+        }
+
+        if (_treeUnlocks.TryGetValue(research.StringId, out var cached) && cached.Count > 0) return cached;
+
+        var rules = player.Session.CurrentSnapshot.Rules;
+        var db = player.GameDb?.Invoke();
+        List<Simulation.Production.ResearchUnlockPreview>? fallback = null;
+        foreach (var (field, _) in UnlockFields)
+        {
+            foreach (var r in research.GetReferences(field))
+            {
+                bool hidden = db is not null
+                    && Data.Gameplay.Construction.BuiltInBuildings.HiddenUnlock(db, field, r.TargetStringId, rules.CopperDrills, rules.StockBuildings);
+                if (hidden) continue;
+
+                if (player.RecordName?.Invoke(r.TargetStringId) is not { Length: > 0 } name) continue;
+                (fallback ??= []).Add(new(field, name, null, r.TargetStringId));
+            }
+        }
+
+        return fallback is not null ? fallback : [];
     }
 
     /// <summary>
@@ -1404,7 +1459,11 @@ sealed class TooltipRuntime(PlayerInterface player)
             : t.Quantity > 0 ? t.Weight / t.Quantity
             : t.Weight;
 
-        AddKindMarkers(lines, t, record, function);
+        // The original prints Unique in the general item class's function alone (FUN_1407ae130, its one use); the classes with a function of their
+        // own (weapon, armour, crossbow, prosthetic, bag, blueprint) never say it, though their items can hold the flag.
+        bool ownTooltip = research is not null || type is Data.Fcs.FcsRecordType.Weapon or Data.Fcs.FcsRecordType.Armour
+            or Data.Fcs.FcsRecordType.Crossbow or Data.Fcs.FcsRecordType.LimbReplacement or Data.Fcs.FcsRecordType.Container;
+        AddKindMarkers(lines, t, record, function, showUnique: t.Unique && !ownTooltip);
         AddStolenRows(lines, t);
         AddAmmunitionRows(lines, t, function);
 
@@ -1529,13 +1588,13 @@ sealed class TooltipRuntime(PlayerInterface player)
     /// <summary>
     /// The kind markers, and a food's nutrition and ingredients.
     /// </summary>
-    void AddKindMarkers(List<TooltipLine> lines, ItemTip t, GameRecord? record, int function)
+    void AddKindMarkers(List<TooltipLine> lines, ItemTip t, GameRecord? record, int function, bool showUnique)
     {
         // The kind markers in the original's order (FUN_1407ae130): Ammunition, Research Artifact (the record's artifact flag), Unique (the item's
         // flag; both Special, #14ffdc), Book, Food.
         if (function == 16) lines.Add(new("[Ammunition]", "", TooltipTone.Main));
         if (record?.GetBool("artifact") == true) lines.Add(new("[Research Artifact]", "", TooltipTone.Cyan));
-        if (t.Unique) lines.Add(new("[Unique]", "", TooltipTone.Cyan));
+        if (showUnique) lines.Add(new("[Unique]", "", TooltipTone.Cyan));
         if (function == 13) lines.Add(new("[Book]", "", TooltipTone.Main));
 
         if (function is 3 or 15)
@@ -2323,6 +2382,24 @@ sealed class TooltipRuntime(PlayerInterface player)
                 ArmourTooltip.GradeOf(tip.Level),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether the item cell registered under <paramref name="itemKey"/> is a map whose locations are already known or a blueprint whose research
+    /// is already known.
+    /// </summary>
+    internal bool ItemAlreadyKnown(string itemKey)
+    {
+        if (!ItemTips.TryGetValue(itemKey, out var tip)) return false;
+
+        var record = ItemRecordOf?.Invoke(tip.Record);
+        if (record?.Type == Data.Fcs.FcsRecordType.MapItem)
+            return tip.MapNote == "[Location already known]" || player.WorldMap.MapItemTowns?.Invoke(tip.Record) is { Count: 0 };
+
+        if (tip.Company.Length > 0 && ItemRecordOf?.Invoke(tip.Company) is { Type: Data.Fcs.FcsRecordType.Research } research)
+            return player.Session.CurrentSnapshot.Research.Known.Contains(research.StringId);
+
+        return false;
     }
 
     /// <summary>

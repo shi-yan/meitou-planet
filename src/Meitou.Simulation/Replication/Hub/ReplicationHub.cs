@@ -113,17 +113,16 @@ public sealed class ReplicationHub : IDisposable
         _listener = listener;
         _settings = settings ?? new HubSettings();
         Stats = new HubStats();
-        Allowlist = new HubAllowlist(_settings.AllowlistFile);
         _moderation = new HubModeration(_settings, _replies);
         var rules = new HubRules(_settings.RulesFile, _replies, _moderation);
-        _host = new HubHost(_settings, _replies, Allowlist, _moderation);
+        _host = new HubHost(_settings, _replies, _moderation);
         var admins = new HubAdmins(_settings, _replies);
-        _chat = new HubChat(_settings, _moderation);
+        _chat = new HubChat(_settings, _moderation, Stats);
         _chatChannels = new HubChatChannels(_settings, _moderation);
         _chat.Channels = _chatChannels;
         admins.ChatChannels = _chatChannels;
         _voice = new HubVoice(_settings, _moderation, _chat);
-        _inbound = new HubInbound(_settings, Stats, new CommandWire(mods), _replies, _host, admins, Allowlist, _moderation, rules, _chat,
+        _inbound = new HubInbound(_settings, Stats, new CommandWire(mods), _replies, _host, admins, _moderation, rules, _chat,
             _chatChannels, _voice);
         _joiner = new SeatJoiner(_settings, _replies, _moderation, rules, _chatChannels);
         int threads = Math.Max(1, Math.Max(_settings.EncodeThreads, _settings.FanOutThreads));
@@ -195,7 +194,13 @@ public sealed class ReplicationHub : IDisposable
     /// One loop frame, on the tick thread, after the world's ticks: the clients' messages and joins, then the send when one is due. Does nothing for
     /// a world that is not a server's.
     /// </summary>
-    public void Frame(World world)
+    public void Frame(World world) => Frame(world, overloaded: false);
+
+    /// <summary>
+    /// One loop frame, on the tick thread, after the world's ticks: the clients' messages and joins (slowed when <paramref name="overloaded"/>),
+    /// then the send when one is due. Does nothing for a world that is not a server's.
+    /// </summary>
+    public void Frame(World world, bool overloaded)
     {
         if (world.Settings.Server is not { } server) return;
 
@@ -208,12 +213,13 @@ public sealed class ReplicationHub : IDisposable
         _inbound.Receive(world, _clients);
         _host.AnswerEndedSaves();
         int sendRate = Math.Max(1, server.SendRate);
-        _joiner.Step(world, _clients, _sender.Epoch, sendRate);
+        _joiner.Step(world, _clients, _sender.Epoch, sendRate, overloaded);
         _host.SendWorldSettings(_clients);
         _inbound.Refresh(world, _clients);
         _voice.Refresh(world, _clients);
         _inbound.Cull(world, _clients);
         foreach (string line in world.TakeAnnouncements()) _chat.AnnounceWorld(_clients, line);
+        _chat.Translation.Deliver();
         Stats.Pump.Add(HubStats.MsSince(start));
 
         _sender.Publish(world, _clients, sendRate);
@@ -259,11 +265,6 @@ public sealed class ReplicationHub : IDisposable
     }
 
     /// <summary>
-    /// The server's allowlist, for its operator (RCON's <c>allow</c>, <c>disallow</c> and <c>allowlist</c>).
-    /// </summary>
-    internal HubAllowlist Allowlist { get; }
-
-    /// <summary>
     /// Gives a faction or recovers an ownership as the server's operator (<see cref="HubHost.Operate"/>), on the tick thread. Busy before the first
     /// frame.
     /// </summary>
@@ -279,6 +280,17 @@ public sealed class ReplicationHub : IDisposable
         if (_world is null) return HostResult.Busy;
 
         return _chat.Announce(_clients, text) ? HostResult.Ok : HostResult.BadText;
+    }
+
+    /// <summary>
+    /// Sends a private operator message (<paramref name="text"/>) to the seated client(s) matching <paramref name="identity"/> (RCON
+    /// <c>tell</c>/<c>whisper</c>), on the tick thread. Busy before the first frame; bad text for none or too long; no such player when offline.
+    /// </summary>
+    public HostResult Tell(string identity, string text)
+    {
+        if (_world is null) return HostResult.Busy;
+
+        return _chat.Tell(_clients, identity, text);
     }
 
     /// <summary>

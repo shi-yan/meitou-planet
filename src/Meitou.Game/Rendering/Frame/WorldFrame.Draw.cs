@@ -437,6 +437,7 @@ static partial class WorldFrame
         LeanLighting.ProbesIdle = LeanLighting.Enabled && probesIdle;
         LeanLighting.Active = LeanLighting.Enabled && probesIdle && gpu.Shadow is not { Enabled: true };
         LeanLighting.ShadowMeitou = LeanLighting.Enabled && gpu.Shadow is { Enabled: true } s ? s.Meitou : null;
+        LeanLighting.TracedSun = LeanLighting.Enabled && gpu.Traced && gpu.Shadow is { Enabled: true, Meitou: true };
         LeanLighting.SimpleShadows = gpu.Shadow is { Enabled: true, Meitou: false, SimpleFilter: true };
         LeanLighting.NoWetWorld = LeanLighting.Enabled && gpu.Surfaces is not { WetWorld: true };
         System.Diagnostics.Debug.Assert(!LeanLighting.NoProbes || (gpu.Probes is null && gpu.ProbeGi is null), "probes in a world built without them");
@@ -592,7 +593,7 @@ static partial class WorldFrame
         StageClock.Part(StageClock.PartHover);
 
         gpu.Characters?.DrawIcons();   // the item icons being made, from the same update
-        gpu.Objects?.DrawBuildingIcons();   // the build window's pictures being made
+        gpu.Objects?.DrawBuildingIcons();   // building icons and dropped-item previews
         StageClock.Part(StageClock.PartIcons);
     }
 
@@ -672,7 +673,7 @@ static partial class WorldFrame
     }
 
     /// <summary>
-    /// The weather at the camera, before the sky's tables are prepared (the colour multiplier feeds them), and the wet surfaces it leaves.
+    /// The weather at the camera's centre, before the sky's tables are prepared (the colour multiplier feeds them), and the wet surfaces it leaves.
     /// A held frame (a screenshot, <paramref name="held"/>) has dt 0; the first frame snaps.
     /// </summary>
     static void UpdateWeather(ref FrameState f, bool held, ref long skyStep)
@@ -681,7 +682,7 @@ static partial class WorldFrame
         if (gpu.Weather is { } weather)
         {
             float scheduleHour = f.WeatherHour ?? f.Hour;
-            weather.Update(f.Eye, scheduleHour, f.Scene.Clock, held);
+            weather.Update(f.Camera, scheduleHour, f.Scene.Clock, held);
             if (gpu.Streamer?.DrawnFace is { } face)
             {
                 if (face == PlanetFace.PositiveY) weather.ApplyCoast(f.Camera.Target);
@@ -1932,6 +1933,7 @@ static partial class WorldFrame
         particles.LitDust = post.Options.LitDust;
         particles.DustNoon = gpu.Sky.NoonLight;
         particles.AmbientFactor = gpu.Sky.ParticleAmbient(particles.Lit);
+        particles.SkyColour = gpu.Sky.ParticleSky;
         particles.InteriorCut = gpu.InteriorMask;
         particles.SunShade = ShaftDarkening(post.Options, f.Light, f.Sun.Y) * ShaftCloudFade(Overcast(gpu));
         float pixelsPerUnit = post.ParticlePixelsPerUnit(f.Camera.Projection(f.Aspect, 1, 10).M22);

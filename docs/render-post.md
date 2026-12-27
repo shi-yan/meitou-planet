@@ -14,7 +14,7 @@ agree across colour/depth/velocity passes. Transparent layers do not overwrite o
 
 Faithful uses the game's FXAA, exposure, haze and flat ambient where selected. Meitou switches
 independently select SSAO, TAA/upscalers, tone/colour/night grading, particle quality and GI.
-Do not clamp before HDR lighting/composite. Texture mip bias log2(render/display)-1 with any temporal method.
+Do not clamp before HDR lighting/composite. Texture mip bias log2(render/display)-1 with any temporal method, but not on the lighting cubes ([lighting](formats/lighting.md)).
 Motion uses previous camera/depth plus moving-object/grass paths; near/far depth reconstruction
 must use the corresponding projection. `sun-motion` adds clock-driven sky motion near the sun.
 Reset temporal histories after cuts, target resize or incompatible setting changes.
@@ -75,7 +75,7 @@ over 60 s.
 ## FSR 4
 
 The FSR upscaler (`--upscaler fsr`) runs FSR 4 or FSR 3.1 by `UpscaleOptions.FsrVersion`: the Display page's "FSR version" (under
-Anti-aliasing/upscaling, shown only while that is FSR; Auto, FSR 4 or FSR 3.1, `UpscaleOptions.FsrVersions`; FSR 3.1 by default; Vulkan only),
+Anti-aliasing/upscaling, shown only while that is FSR; Auto, FSR 4 or FSR 3.1, `UpscaleOptions.FsrVersions`; Auto by default; Vulkan only),
 applied at once. Which of FSR 4's networks runs is `UpscaleOptions.Fsr4Variant`: the Display page's "FSR 4 variant" (shown only while the
 version is not FSR 3.1; Auto, FP8 (RX 9000), INT8 (RX 7000), INT8 (RX 6000), Lite; `UpscaleOptions.Fsr4Variants`; Auto by default; Vulkan
 only), applied at once as the version is. Both are carried in each frame's `UpscaleInputs` as the DLSS preset is and read by
@@ -146,15 +146,14 @@ FSR 3.1 do not.
 
 ## Frame generation
 
-The `FrameGeneration` setting (off by default; the launcher's hardware detection turns DLSS on for an RTX 40 or later, [launcher](launcher.md))
+The `FrameGeneration` setting (off by default; the launcher's hardware detection turns DLSS on for an RTX 40 or later and FSR 4 on for an AMD GPU with FSR 4 ML frame generation, [launcher](launcher.md))
 selects a provider using `FrameGenerationVendor` (FSR 3, DLSS or FSR 4; saved values 0, 1, 2 respectively).
-It is followed while the game runs (`GameLoop.FollowFrameGeneration`, `VulkanDisplay.ApplyFrameGeneration`):
+It is followed while the game runs (`GameLoop.FollowDisplayMode`, `VulkanDisplay.ApplyDisplayMode`):
 both vendors are made ready at start-up where they can be (Streamline with DLSS-G, Reflex and PCL; AMD's library loaded and its queues
-reserved after Streamline's), and a change of the setting, between two frames, drops the generator and the swapchain
-(`VulkanPresenter.DropSwapchain`), makes or destroys AMD's layer, loads or unloads DLSS-G (`Streamline.SetFrameGenerationLoaded`, Reflex on
+reserved after Streamline's), and a change of frame generation or HDR output, between two frames, drops the generator and the swapchain
+(`VulkanPresenter.DropSwapchain`), updates HDR, makes or destroys AMD's layer, loads or unloads DLSS-G (`Streamline.SetFrameGenerationLoaded`, Reflex on
 with it), and the next frame makes the swapchain anew through the right one. An unavailable FSR 4 provider falls back to FSR 3; an unavailable
-FSR 3 or DLSS provider leaves the plain swapchain. HDR output
-(read at start-up) keeps frame generation off. **Verified** (2026-11-17, RTX 4090, a window, console `framegen`): off, FSR 3 and DLSS in every
+FSR 3 or DLSS provider leaves the plain swapchain. **Verified** (2026-11-17, RTX 4090, a window, console `framegen`): off, FSR 3 and DLSS in every
 order, each active at once (x2 shown); the picture with FSR 3 or DLSS against off at the same-state floor; FSR 3 for 96 s with the game running:
 no memory growth, frame time stable. FSR 3 presents through AMD's frame-interpolation swapchain
 (`Upscalers/FfxSwapchain.cs`) and interpolates one frame between each two rendered ones (`Upscalers/FrameGeneration.cs`), on top
@@ -240,9 +239,9 @@ swapchain code needs Vulkan headers 1.3.237+, so the script uses Khronos' 1.3.29
 - Windows releases include AMD's signed SDK 2.4.0 `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll`. The SDK 2.4
   replacement swapchain can use driver-assisted pacing on RX 9000 and later with Adrenalin 26.10.1 or later
   ([AMD swapchain manual](https://gpuopen.com/manuals/fsr_sdk/techniques/frame-interpolation-swap-chain/)).
-- Rendered and presented rates are reported separately. AMD's replacement swapchain supplies the cumulative presentation count
-  (including generated frames) through `pOutGetLastPresentCountFFXAPI`; the play bench records its per-frame delta in
-  `presented_frames`. These are presentations to the window system; the display refresh rate limits scanout.
+- Shift+F9 shows the presented rate as `FPS: <n>` while frame generation is enabled. AMD's replacement swapchain supplies the
+  cumulative presentation count (including generated frames) through `pOutGetLastPresentCountFFXAPI`; the play bench records its
+  per-frame delta in `presented_frames`. These are presentations to the window system; the display refresh rate limits scanout.
 - **Observed** (same RX 9070 XT, three 60-frame timed samples of the native harness with 0.67 render scale): median prepare +
   generate GPU time was 0.889 ms at 1080p and 1.354 ms at 1440p. Windowed Hub spin and Hub-to-Bad-Teeth play benches
   (seed 0, TAA 0.67, Potato graphics, no VSync) counted 1.99–2.00 presentations per rendered frame for FSR 4 at both resolutions.
@@ -340,9 +339,9 @@ halo round the character against the far ground; the rest of the picture is the 
 
 ## HDR output
 
-The Display page's `HDR output` row (the launcher and the in-game menu), `--hdr` or `hdr` in `meitou.user.json` (read at start-up, off by default; Vulkan only, frame generation stays off with it). `HDR white brightness` and `HDR peak brightness` (`hdrPaperNits` 80 to 500, below 80 automatic and the default: the white Windows shows SDR content at on its first display with HDR on, `WindowsHdr.SdrWhiteNits`, asked once a second, 200 where it cannot say; `hdrPeakNits` 200 to 4000) are read every frame. The swapchain takes HDR10
-(10-bit PQ) when the display lists it, else stays SDR. The backbuffer and LDR targets are then RGBA16F, the composite keeps the look's tone curve and lifts its highlights: the shoulder (and the game's clip) become `hdrShoulder` (the per-channel soft shoulder, matching SDR below 0.75, then rolling off to `PostOptions.HdrPeak`), ACES, Hybrid and AgX are multiplied by `hdrGain`, the HDR shoulder over the SDR one (1 below 0.75), and `UiLayer.CompositeHdr` decodes gamma 2.2, places white at
-`hdrPaperNits`, converts to BT.2020 and encodes PQ; `hdrPeakNits` (1000) sets the ceiling. Saved pictures use the SDR composite; save previews read the backbuffer directly, clamping RGBA16F values to RGBA8.
+The Display page's `HDR output` row (the launcher and the in-game menu), `--hdr` or `hdr` in `meitou.user.json` (followed while the game runs, off by default; Vulkan only, `VK_EXT_swapchain_colorspace` always enabled where offered so toggling HDR recreates the swapchain without restarting). `HDR white brightness` and `HDR peak brightness` (`hdrPaperNits` 80 to 500, below 80 automatic and the default: the white Windows shows SDR content at on its first display with HDR on, `WindowsHdr.SdrWhiteNits`, asked once a second, 200 where it cannot say; `hdrPeakNits` 200 to 4000) are read every frame. The swapchain takes HDR10
+(10-bit PQ, preferring `A2B10G10R10`) when the display lists it, else stays SDR (filtering SDR formats by `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR` first). The backbuffer and LDR targets are then RGBA16F, the composite keeps the look's tone curve and lifts its highlights: the shoulder (and the game's clip) become `hdrShoulder` (the per-channel soft shoulder, matching SDR below 0.75, then rolling off to `PostOptions.HdrPeak`), ACES, Hybrid and AgX are multiplied by `hdrGain`, the HDR shoulder over the SDR one (1 below 0.75), and `UiLayer.CompositeHdr` decodes gamma 2.2, places white at
+`hdrPaperNits`, converts to BT.2020 and encodes PQ; `hdrPeakNits` (1000) sets the ceiling. With frame generation active in HDR10, `UiLayer.EncodeHdrWorld` encodes the world alone to top-down `Rgb10A2` PQ and `UiLayer.EncodeHdrUi` encodes the premultiplied interface to top-down `Rgba16F` PQ (keeping full alpha precision): AMD FSR 3 / FSR 4 presents the PQ world alone with `FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM` (17, **Verified** against SDK 1.1.4 `ffx_api_types.h`), `FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE` (`1 << 5`), `SetHdrMetadata` via `VK_EXT_hdr_metadata` where supported, and registers the `Rgba16F` PQ UI layer (`FrameInterpolationSwapChainVK` derives `FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ` from `VK_COLOR_SPACE_HDR10_ST2084_EXT` and composites `Rgba16F` UI directly in swapchain space, **Verified** against SDK 1.1.4 source); DLSS-G tags the PQ world as `BufferHudlessColor`, the `Rgba16F` PQ UI as `BufferUiColorAndAlpha`, and presents `UiLayer.CompositeHdrPreencoded` so real and generated frames blend identically. Saved pictures use the SDR composite; save previews read the backbuffer directly, clamping RGBA16F values to RGBA8.
 Limits: no HDR metadata; pictures presented without the interface layer (the first loading screen) show gamma values as PQ. **Observed** (2026-11-12, AOC CQ27G2S over DisplayPort, Windows HDR on, RTX 4090): the swapchain takes `A2B10G10R10` HDR10 and the picture shows.
 ### GTAO
 

@@ -34,10 +34,9 @@ static class FrameGenerationSetup
     /// <summary>
     /// The active provider and version, or that the requested one is unavailable (the log says why).
     /// </summary>
-    internal static string FrameGenerationState(VulkanDisplay display, IFrameGenerator? generator, FrameGenerationMethod now, bool hdr)
+    internal static string FrameGenerationState(VulkanDisplay display, IFrameGenerator? generator, FrameGenerationMethod now)
     {
         if (now == FrameGenerationMethod.Off) return Loc.Tr("off");
-        if (hdr) return Loc.Tr("off while the HDR output is on");
 
         var actual = display.ActiveFrameGeneration;
         string provider = Loc.Tr(FrameGenerationName(actual));
@@ -67,15 +66,10 @@ static class FrameGenerationSetup
     #region Text
 
     /// <summary>
-    /// The fps counter's first line (Shift+F9), the separate rendered and presented rates.
+    /// The fps counter's first line (Shift+F9): the presented rate when frame generation is enabled, else the rendered rate.
     /// </summary>
-    internal static string FpsCounterText(int frames, uint presented, double seconds, IFrameGenerator? generator)
-    {
-        double rendered = frames / seconds, shown = presented / seconds;
-        if (generator is not { Enabled: true }) return Host.FpsCounter.FpsLine(rendered);
-
-        return Loc.Tr("FPS: {1} rendered / {2} presented", rendered.ToString("0"), shown.ToString("0"));
-    }
+    internal static string FpsCounterText(int frames, uint presented, double seconds, IFrameGenerator? generator) =>
+        Host.FpsCounter.FpsLine(generator is { Enabled: true } ? presented / seconds : frames / seconds);
 
     /// <summary>
     /// The method's name as the settings and the log show it: "FSR 3", "FSR 4", "DLSS" or "off".

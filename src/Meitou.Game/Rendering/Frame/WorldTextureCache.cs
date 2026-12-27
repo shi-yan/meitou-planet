@@ -40,6 +40,11 @@ public sealed class WorldTexture
     }
 
     /// <summary>
+    /// Whether <paramref name="t"/> is absent, resident or known missing: a picture drawn with it now will not change as textures arrive.
+    /// </summary>
+    internal static bool Settled(WorldTexture? t) => t is null || t.Native is not null || t.State == Residency.Missing;
+
+    /// <summary>
     /// Marks the texture used now, and starts loading it again when the cache had unloaded it.
     /// </summary>
     void Touch()
@@ -130,6 +135,11 @@ public sealed class WorldTexture
     /// When the image started being finer than needed, <see cref="Environment.TickCount64"/> (0: it is not).
     /// </summary>
     internal long TooFineSince;
+
+    /// <summary>
+    /// When its sharper image may be asked for again after the guard refused it (<see cref="Environment.TickCount64"/>; 0: never refused).
+    /// </summary>
+    internal long RefineAgainAt;
 
     /// <summary>
     /// The file could not be loaded with the asked number of dropped levels (a format that keeps its top mips): do not ask again.
@@ -701,17 +711,17 @@ public sealed unsafe class WorldTextureCache : IDisposable
     }
 
     /// <summary>
-    /// Whether the guard lets this texture's image be made now: not under pressure, and the file's size (the image is no larger) fits the room left
-    /// (<see cref="VramGuard.Allows"/>).
+    /// Whether the guard lets another image of this resident texture be made now: not under pressure, and the file's size (the image is no larger)
+    /// fits the room left (<see cref="VramGuard.Allows(ulong, ulong)"/>; for a <paramref name="sharper"/> one, <see cref="VramGuard.AllowsSharper"/>).
     /// </summary>
-    internal bool MayStart(WorldTexture t) => MayStart(t, out _, wanted: false);
+    internal bool MayStart(WorldTexture t, bool sharper = false) => MayStart(t, out _, wanted: false, sharper);
 
     /// <summary>
-    /// <see cref="MayStart(WorldTexture)"/> for a texture something reads now: refused the whole image, it may still load <paramref name="lean"/>
+    /// <see cref="MayStart(WorldTexture, bool)"/> for a texture something reads now: refused the whole image, it may still load <paramref name="lean"/>
     /// (top side at most <see cref="LeanSize"/>) while that fits under the guard's <see cref="VramGuard.AllowsLean"/>, so what is drawn is never left
     /// without one.
     /// </summary>
-    bool MayStart(WorldTexture t, out bool lean, bool wanted = true)
+    bool MayStart(WorldTexture t, out bool lean, bool wanted = true, bool sharper = false)
     {
         lean = false;
         if (Guard is not { } guard) return true;
@@ -728,7 +738,7 @@ public sealed unsafe class WorldTextureCache : IDisposable
             }
 
             // What is loading is not in the guard's sample yet (the image is made when its decode lands): it counts against the room too.
-            if (guard.Allows((ulong)bytes, (ulong)_inFlight))
+            if (sharper ? guard.AllowsSharper((ulong)bytes, (ulong)_inFlight) : guard.Allows((ulong)bytes, (ulong)_inFlight))
             {
                 (t.InFlight, _inFlight) = (bytes, _inFlight + bytes);
                 return true;

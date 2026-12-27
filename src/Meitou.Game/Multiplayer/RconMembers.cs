@@ -10,10 +10,9 @@ using Meitou.Simulation.Replication.Protocol;
 namespace Meitou.Game.Multiplayer;
 
 /// <summary>
-/// RCON's commands on who may join and who belongs to which clan and coalition (docs/dedicated-server.md "RCON"): the allowlist, the lists of clans
-/// and coalitions, renaming and kicking, and the host's recovery actions (giving a faction, naming its owner), which a dedicated server without a
-/// host token has no other way to do. Always called on the
-/// frame thread.
+/// RCON's commands on who belongs to which clan and coalition (docs/dedicated-server.md "RCON"): the lists of clans and coalitions, renaming and
+/// kicking, and the host's recovery actions (giving a faction, naming its owner), which a dedicated server without a host token has no other way to
+/// do. Always called on the frame thread.
 /// </summary>
 /// <param name="runningHub">The server's hub; null while none runs.</param>
 /// <param name="scope">The loaded world and its data; null while none is.</param>
@@ -26,16 +25,14 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
     /// </summary>
     public static readonly (string Name, string Usage, string Summary)[] HelpEntries =
     [
-        ("allowlist", "allowlist [--json]", "list the identities that may join (without an allowlist everyone may)"),
-        ("allow", "allow <player|identity> [name...] [--start]",
-            "add a player to the allowlist; --start makes the list when there is none: from then on only listed players join"),
-        ("disallow", "disallow <player|identity>", "take a player off the allowlist: refused at their next join, not disconnected now"),
         ("clans", "clans [text] [--json]", "list player factions, or those whose id or name holds the text: money, characters, members, also offline"),
         ("givefaction", "givefaction <player|identity> <clan id|name|player>",
             "give a connected or seated player a faction no present player plays (a lost key's)"),
+        ("rebind", "rebind <old-player|identity> <new-player|identity> [--drop-new]",
+            "transfer a lost or offline account's faction membership, role, squad control and characters to a new identity"),
         ("recoverowner", "recoverowner <player|identity>", "make a connected player the owner of their faction; the old owner becomes a leader"),
-        ("clan", "clan rename <clan id|name|player> <new name...> | clan kick <player|identity>",
-            "rename a player faction, or remove a member from theirs (the owner too, never the last member)"),
+        ("clan", "clan rename <clan id|name|player> <new name...> | clan add <player|identity> <clan id|name|player> | clan kick <player|identity>",
+            "rename a player faction, add a player to a clan, or remove a member from theirs (the owner too, never the last member)"),
         ("coalitions", "coalitions [--json]", "list coalitions: id, name, member factions and leader"),
         ("coalition", "coalition kick <clan> | leader <clan> | disband <clan>",
             "take a faction out of its coalition, make it the leader, or end its coalition"),
@@ -58,109 +55,18 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
     /// </summary>
     string Run(ReplicationHub hub, string cmd, List<string> args)
     {
-        switch (cmd)
-        {
-            case "allowlist":
-                return Listed(hub.Allowlist, args);
-            case "allow":
-                return Allow(hub, args);
-            case "disallow":
-                return Disallow(hub, args);
-        }
-
         if (scope() is not var (world, data)) return "error: no world is loaded";
 
         return cmd switch
         {
             "clans" => Clans(world, data, args),
             "givefaction" => GiveFaction(hub, world, data, args),
+            "rebind" => Rebind(hub, world, data, args),
             "recoverowner" => RecoverOwner(hub, world, data, args),
             "clan" => Clan(hub, world, data, args),
             "coalitions" => Coalitions(world, data, args),
             _ => Coalition(world, data, args),
         };
-    }
-
-    #endregion
-
-    #region Allowlist
-
-    /// <summary>
-    /// The <c>allowlist</c> command.
-    /// </summary>
-    static string Listed(HubAllowlist allowlist, List<string> args)
-    {
-        bool json = RconTargets.TakeFlag(args, "--json");
-        if (args.Count > 0) return Usage("allowlist");
-        if (allowlist.Entries() is not { } entries) return "error: the allowlist cannot be read";
-
-        if (json) return ListedJson(allowlist.Exists, entries);
-        if (!allowlist.Exists) return "no allowlist: everyone may join";
-        if (entries.Count == 0) return "the allowlist is empty: nobody may join";
-
-        return string.Join('\n', entries.Select(e => e.Name.Length > 0 ? $"{e.Identity}  {e.Name}" : e.Identity));
-    }
-
-    /// <summary>
-    /// JSON representation of <see cref="Listed"/>.
-    /// </summary>
-    static string ListedJson(bool active, IReadOnlyList<(string Identity, string Name)> entries) =>
-        RconCommands.WriteJson(w =>
-        {
-            w.WriteStartObject();
-            w.WriteBoolean("active", active);
-            w.WriteStartArray("players");
-            foreach (var (identity, name) in entries)
-            {
-                w.WriteStartObject();
-                w.WriteString("identity", identity);
-                w.WriteString("name", name);
-                w.WriteEndObject();
-            }
-
-            w.WriteEndArray();
-            w.WriteEndObject();
-        });
-
-    /// <summary>
-    /// The <c>allow</c> command: a seated player by name, or any identity (a refused player is told theirs). Making the list shuts everyone else out,
-    /// so that takes <c>--start</c>.
-    /// </summary>
-    static string Allow(ReplicationHub hub, List<string> args)
-    {
-        bool start = RconTargets.TakeFlag(args, "--start");
-        if (args.Count == 0) return Usage("allow");
-        if (!RconCommands.ResolvePlayer(hub, args[0], out string identity, out string error)) return $"error: {error}";
-        if (!JoinProof.IsIdentity(identity)) return $"error: '{identity}' is not a complete identity";
-
-        var allowlist = hub.Allowlist;
-        if (!allowlist.Exists && !start) return "error: no allowlist, everyone may join; add --start to make one: then only listed players join";
-
-        string typed = string.Join(' ', args.Skip(1));
-        string name = typed.Length > 0 ? typed : hub.Players.FirstOrDefault(p => p.PlayerId == identity)?.Name ?? "";
-        return allowlist.Add(identity, name) ? $"allow: done ({identity})" : "error: the allowlist cannot be written";
-    }
-
-    /// <summary>
-    /// The <c>disallow</c> command: an identity, or a name as the list has it or of a seated player.
-    /// </summary>
-    static string Disallow(ReplicationHub hub, List<string> args)
-    {
-        if (args.Count != 1) return Usage("disallow");
-
-        var allowlist = hub.Allowlist;
-        if (!allowlist.Exists) return "error: no allowlist, everyone may join";
-        if (allowlist.Entries() is not { } entries) return "error: the allowlist cannot be read";
-
-        var seated = hub.Players.Where(p => Same(p.Name, args[0])).Select(p => p.PlayerId);
-        var matches = entries.Where(e => e.Identity == args[0] || Same(e.Name, args[0]) || seated.Contains(e.Identity));
-        if (!RconCommands.PickSingle(args[0], "allowlist entry", [.. matches.Select(e => e.Identity)], out string identity, out string error))
-            return $"error: {error}";
-
-        if (!allowlist.Remove(identity)) return "error: the allowlist cannot be written";
-
-        bool last = entries.All(e => e.Identity == identity);
-        return $"disallow: done ({identity}){(last ? "; the allowlist is now empty: nobody may join" : "")}";
     }
 
     #endregion
@@ -196,16 +102,19 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
     {
         var players = world.Players;
         bool hostPlays = ClanMembership.IsPlayed(world, players.Seats[0]);
+
+        // One pass over the characters for all clans: counting each clan alone walks every player character per clan.
+        var censuses = FactionCensus.Of(world, players.Factions.Where(static f => f is { Exists: true, Dissolved: false }));
+
         foreach (var faction in players.Factions)
         {
-            if (faction is not { Exists: true, Dissolved: false }) continue;
+            if (!censuses.TryGetValue(faction, out var census)) continue;
 
             var members = players.MembersOf(faction, hostPlays);
             if (faction.Ordinal == 0 && members.Count == 0) continue;
 
             string id = data.FactionRecord(faction.Index).Id;
-            int characters = SquadManagement.CappedHeads(world, faction);
-            yield return new ClanRow(faction, id, ClanMembership.FactionLabel(data, faction), members, characters);
+            yield return new ClanRow(faction, id, ClanMembership.FactionLabel(data, faction), members, census.Capped);
         }
     }
 
@@ -264,7 +173,7 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
     /// <summary>
     /// The seat the member <paramref name="key"/> holds, or null for one not seated since the load.
     /// </summary>
-    static PlayerSeat? SeatOf(World world, string key) => world.Players.Seats.FirstOrDefault(s => s.MemberKey == key);
+    static PlayerSeat? SeatOf(World world, string key) => world.Players.Seats.FirstOrDefault(s => !s.Retired && s.MemberKey == key);
 
     /// <summary>
     /// Whether a player is there on <paramref name="seat"/>.
@@ -287,9 +196,32 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
         args.FirstOrDefault()?.ToLowerInvariant() switch
         {
             "rename" when args.Count >= 3 => Rename(world, data, args[1], string.Join(' ', args.Skip(2))),
+            "add" when args.Count == 3 => Add(hub, world, data, args[1], args[2]),
             "kick" when args.Count == 2 => Kick(hub, world, data, args[1]),
             _ => Usage("clan"),
         };
+
+    /// <summary>
+    /// <c>clan add</c>: moves or binds a player into an existing clan even when other members of that clan are online.
+    /// </summary>
+    static string Add(ReplicationHub hub, World world, PopulationData data, string playerQuery, string clanQuery)
+    {
+        if (!RconCommands.ResolvePlayer(hub, playerQuery, out string playerId, out string error)) return $"error: {error}";
+        if (!JoinProof.IsIdentity(playerId)) return $"error: '{playerId}' is not a valid identity";
+        if (!RconTargets.Faction(world, data, clanQuery, out var target, out error)) return $"error: {error} (see 'clans')";
+
+        var players = world.Players;
+        string member = players.Logins.MemberOf(playerId);
+        var seat = SeatOf(world, member);
+        if (seat is { Id: 0 }) return "error: the host's seat keeps its faction";
+
+        string name = ClanMembership.FactionLabel(data, target);
+        if (seat?.Faction == target || players.FactionOfPlayer(member) == target) return $"error: {playerId} is already in {name}";
+
+        Apply(world, new OperatorAddMemberCommand(member, data.FactionRecord(target.Index).Id) { Tick = world.Tick });
+        bool added = players.FactionOfPlayer(member) == target;
+        return added ? $"clan add: {seat?.Name ?? member} is now in {name}" : $"error: could not add {playerId} to {name}";
+    }
 
     /// <summary>
     /// <c>clan rename</c>: refused as the faction tab's rename is (a taken name, one the server does not allow).
@@ -451,6 +383,54 @@ sealed class RconMembers(Func<ReplicationHub?> runningHub, Func<(World World, Po
             HostResult.BadText => $"error: a present player plays {name}",
             _ => $"error: {result}",
         };
+    }
+
+    /// <summary>
+    /// The <c>rebind</c> command: transfers an offline or lost account's faction membership, owner/leader role, squad control lists and character
+    /// return-rights onto a new identity, working even when teammates are online. With <c>--drop-new</c>, also removes the new account's temporary
+    /// solo clan and its characters.
+    /// </summary>
+    static string Rebind(ReplicationHub hub, World world, PopulationData data, List<string> args)
+    {
+        bool dropNew = RconTargets.TakeFlag(args, "--drop-new");
+        if (args.Count != 2) return Usage("rebind");
+        if (!RconCommands.ResolvePlayer(hub, args[0], out string oldId, out string error)) return $"error: {error}";
+        if (!RconCommands.ResolvePlayer(hub, args[1], out string newId, out error)) return $"error: {error}";
+        if (!JoinProof.IsIdentity(oldId)) return $"error: '{oldId}' is not a valid identity";
+        if (!JoinProof.IsIdentity(newId)) return $"error: '{newId}' is not a valid identity";
+
+        var players = world.Players;
+        string oldMember = players.Logins.MemberOf(oldId);
+        string newMember = players.Logins.MemberOf(newId);
+        if (oldMember == newMember) return "error: both arguments resolve to the same account";
+
+        var oldSeat = SeatOf(world, oldMember);
+        if (oldSeat is { Id: 0 }) return "error: the host's seat cannot be rebound";
+        if (oldSeat is { Away: false }
+            || hub.Players.Any(p => p.Connected && (p.PlayerId == oldId || players.Logins.MemberOf(p.PlayerId) == oldMember)))
+        {
+            return $"error: {oldSeat?.Name ?? oldId} is currently connected; disconnect them first";
+        }
+
+        if ((oldSeat?.Faction ?? players.FactionOfPlayer(oldMember)) is not { Exists: true, Dissolved: false } target)
+            return $"error: {oldId} is in no active clan";
+
+        var newSeat = SeatOf(world, newMember);
+        if (newSeat is { Id: 0 }) return "error: the host's seat keeps its faction";
+
+        string name = ClanMembership.FactionLabel(data, target);
+        if (newSeat?.Faction == target || players.FactionOfPlayer(newMember) == target) return $"error: {newId} is already in {name}";
+
+        var previous = newSeat?.Faction ?? players.FactionOfPlayer(newMember);
+        bool hostPlays = ClanMembership.IsPlayed(world, players.Seats[0]);
+        if (dropNew && previous is not null && players.MembersOf(previous, hostPlays).Count > 1)
+            return $"error: cannot use --drop-new because {newSeat?.Name ?? newId} shares {ClanMembership.FactionLabel(data, previous)} with other members";
+
+        Apply(world, new OperatorRebindCommand(oldMember, newMember, dropNew) { Tick = world.Tick });
+        bool moved = players.FactionOfPlayer(newMember) == target && players.FactionOfPlayer(oldMember) is null;
+        return moved
+            ? $"rebind: {oldMember} -> {newMember} in {name} (role: {RoleOf(target, newMember)})"
+            : $"error: could not rebind {oldId} to {newId}";
     }
 
     /// <summary>

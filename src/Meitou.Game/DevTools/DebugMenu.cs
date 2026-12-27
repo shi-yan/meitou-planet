@@ -29,8 +29,7 @@ namespace Meitou.Game.DevTools;
 /// Mods for code mods' rows ([modding](docs/modding.md)), Tools and Overlays, <see cref="DebugTools"/>); Enter or Right opens one as a sub-view,
 /// whose rows are walked by Up and Down, typed into, applied by Enter, and left by Esc. A category whose switches are on shows how many in green
 /// ("Cheats   1 active"). Values sit in one column: typed fields, and on / off for switches. Teleport and spawn use the camera's target (the
-/// middle of the screen); damage the selected characters, else the inspected one; heal the inspected character, else the first selected, as
-/// Recruit. Heal keeps lost limbs; Heal fully gives them back.
+/// middle of the screen); damage and heal the inspected character, else the selected characters. Heal keeps lost limbs; Heal fully gives them back.
 /// Characters closes the menu and opens a window of its own (<see cref="DebugCharactersWindow"/>), whose characters are picked in its list, not
 /// from the selection; Items opens the Items window (<see cref="DebugItemsWindow"/>), Spawn the Spawn window (<see cref="DebugSpawnWindow"/>).
 /// Recruit takes the inspected character (a click on another faction's character shows it in the HUD and keeps the squad's selection), else the
@@ -214,6 +213,11 @@ sealed class DebugMenu(GameHost host)
         /// Forces the world's weather to the picked WEATHER record, or returns to the region schedule.
         /// </summary>
         Weather,
+
+        /// <summary>
+        /// Removes dropped loose items on the ground globally or within a radius around the camera target.
+        /// </summary>
+        ClearItems,
     }
 
     /// <summary>
@@ -226,6 +230,7 @@ sealed class DebugMenu(GameHost host)
             "Move instantly", "One-punch man mode", "No stumbling", "Guard (kill + heal in radius)", "Explosion level", "Explode at target",
             "Explode on click", "Recruit", "Set hunger (1-300)", "Remove limb", "Resuscitate", "1s build", "1s craft", "Discover all towns",
             "Free building", "Clear corpses & limbs", "Hide player name", "Control NPCs", "    Include player corpses", "Weather",
+            "Clear dropped items (radius m)",
     ];
 
     /// <summary>
@@ -244,7 +249,7 @@ sealed class DebugMenu(GameHost host)
         var worldRows = new List<int>
         {
             (int)DebugRow.Teleport, (int)DebugRow.SpawnNpc, (int)DebugRow.DiscoverTowns,
-            (int)DebugRow.ClearCorpses, (int)DebugRow.IncludePlayerCorpses, (int)DebugRow.Weather,
+            (int)DebugRow.ClearCorpses, (int)DebugRow.IncludePlayerCorpses, (int)DebugRow.ClearItems, (int)DebugRow.Weather,
         };
 
         var tools = new List<int>();
@@ -416,10 +421,16 @@ sealed class DebugMenu(GameHost host)
     internal bool ClosePopup() => OnTitle && _titleScenes.CloseDropdown();
 
     /// <summary>
-    /// The debug menu key (F10, rebindable to a key or a mouse button): opens the menu, or closes it.
+    /// The debug menu key (F10, rebindable to a key or a mouse button): opens the menu when enabled in Advanced settings, or closes it.
     /// </summary>
     internal void ToggleMenu()
     {
+        if (!host.Config.DebugMenuEnabled)
+        {
+            DebugMenuOpen = false;
+            return;
+        }
+
         DebugMenuOpen = !DebugMenuOpen;
         DebugParts = null;
     }
@@ -645,6 +656,9 @@ sealed class DebugMenu(GameHost host)
         new("Overlays", "  Walk paths", "", () => OnOff(host.DebugOverlays.WalkPaths),
             () => host.DebugOverlays.WalkPaths = !host.DebugOverlays.WalkPaths)
         { IsSwitch = true, Offered = () => DrawsCharacterOverlays },
+        new("Overlays", "Group route checks", "", () => OnOff(host.DebugOverlays.RouteChecks),
+            () => host.DebugOverlays.RouteChecks = !host.DebugOverlays.RouteChecks)
+        { IsSwitch = true, Offered = () => DrawsCharacterOverlays && host.LocalWorld is not null },
         new("Overlays", "Fps counter", "Shift+F9", () => OnOff(FpsVisible), () => FpsVisible = !FpsVisible) { IsSwitch = true },
         new("Overlays", "VRAM pie", "Ctrl+F12", () => OnOff(Profiler?.ShowVram == true),
             () => { if (Profiler is not null) Profiler.ShowVram = !Profiler.ShowVram; })
@@ -1457,7 +1471,7 @@ sealed class DebugMenu(GameHost host)
     }
 
     /// <summary>
-    /// Hunger, damage, limb removal, resuscitation and max stats: the inspected character (when inspecting another faction's character or a corpse
+    /// Heal, hunger, damage, limb removal, resuscitation and max stats: the inspected character (when inspecting another faction's character or a corpse
     /// while the squad stays selected), else the selected characters.
     /// </summary>
     internal static CharacterId[] DebugTargets(GameHost host)
@@ -1674,7 +1688,7 @@ sealed class DebugMenu(GameHost host)
             case DebugRow.Recruit:
                 return DebugRecruitApply(tick);
             case DebugRow.Heal or DebugRow.HealFully:
-                return DebugHealApply(tick, row == DebugRow.HealFully);
+                return DebugHealApply(tick, targets, row == DebugRow.HealFully);
             case DebugRow.Resuscitate:
                 return DebugResuscitateApply(tick, targets);
             case DebugRow.SetHunger:
@@ -1725,11 +1739,33 @@ sealed class DebugMenu(GameHost host)
                 session.Enqueue(new DebugClearCorpses { Tick = tick, IncludePlayers = _includePlayerCorpses });
                 _includePlayerCorpses = false;
                 return "clearing corpses and severed limbs";
+            case DebugRow.ClearItems:
+                return DebugClearItemsApply(tick, here, field);
             case DebugRow.Weather:
                 return DebugWeatherApply(tick, part);
             default:
                 return DebugSwitchApply(row, field, tick);
         }
+    }
+
+    /// <summary>
+    /// The Clear dropped items row: clears dropped ground items globally when <paramref name="field"/> is blank, or within the typed radius in metres
+    /// around <paramref name="here"/>.
+    /// </summary>
+    string DebugClearItemsApply(long tick, Vector3 here, string field)
+    {
+        string trimmed = field.Trim();
+        if (trimmed.Length == 0)
+        {
+            host.Session.Enqueue(new DebugClearItems { Tick = tick });
+            return "clearing dropped items";
+        }
+
+        if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float radius) || !float.IsFinite(radius) || radius <= 0)
+            return DebugFail("radius: blank for all, or a positive number of metres");
+
+        host.Session.Enqueue(new DebugClearItems(new Vector2(here.X, here.Z), radius) { Tick = tick });
+        return $"clearing dropped items within {radius:0.#} m";
     }
 
     /// <summary>
@@ -1773,15 +1809,17 @@ sealed class DebugMenu(GameHost host)
     }
 
     /// <summary>
-    /// The Heal and Heal fully rows: heals the inspected character, else the first selected (<paramref name="limbs"/>: its limbs given back too).
+    /// The Heal and Heal fully rows: heals the inspected character, else the selected characters (<paramref name="limbs"/>: their limbs given back
+    /// too).
     /// </summary>
-    private string DebugHealApply(long tick, bool limbs)
+    private string DebugHealApply(long tick, CharacterId[] targets, bool limbs)
     {
-        var target = InspectedOrFirstSelected(host);
-        if (target.IsNone) return DebugFail("select or inspect a character first");
+        if (targets.Length == 0) return DebugFail("select or inspect a character first");
 
-        host.Session.Enqueue(new DebugHeal([target], limbs) { Tick = tick });
-        return limbs ? "healed, limbs restored" : "healed";
+        host.Session.Enqueue(new DebugHeal(targets, limbs) { Tick = tick });
+        if (targets.Length == 1) return limbs ? "healed, limbs restored" : "healed";
+
+        return limbs ? $"healed {targets.Length}, limbs restored" : $"healed {targets.Length}";
     }
 
     /// <summary>
@@ -1899,7 +1937,7 @@ sealed class DebugMenu(GameHost host)
     }
 
     /// <summary>
-    /// The Recruit, Heal and Heal fully rows' one target: the inspected character (a click on another faction's character shows it in the HUD and
+    /// The Recruit row's one target: the inspected character (a click on another faction's character shows it in the HUD and
     /// keeps the squad's selection), else the first selected.
     /// </summary>
     static CharacterId InspectedOrFirstSelected(GameHost host)

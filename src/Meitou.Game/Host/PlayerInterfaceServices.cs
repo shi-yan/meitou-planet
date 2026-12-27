@@ -189,6 +189,8 @@ sealed class PlayerInterfaceServices(GameHost host)
     {
         ui.Chat.RememberedOptOuts = remote => GetServerList(host.Config.Multiplayer?.ChannelOptOuts, remote);
         ui.Chat.SetRememberedOptOut = (remote, channel, optedOut) => SetServerList(host.Config.Multiplayer?.ChannelOptOuts, remote, channel, optedOut);
+        ui.Chat.Log.RememberedIgnores = remote => GetServerList(host.Config.Multiplayer?.IgnoredPlayers, remote);
+        ui.Chat.Log.SetRememberedIgnore = (remote, name, ignored) => SetServerList(host.Config.Multiplayer?.IgnoredPlayers, remote, name, ignored);
         ui.Chat.Collapsed = host.Config.ChatCollapsed;
         ui.Chat.SetCollapsed = KeepChatCollapsed;
         ui.ChatPanel.SavedSize = () => (host.Config.FaithfulChatWidth, host.Config.FaithfulChatHeight);
@@ -546,8 +548,11 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.WorldMap.PlanetView = () => host.BootHost.Globe;
         ui.WorldMap.MapTowns = () => host.PopData?.Sites ?? [];
         ui.WorldMap.MapRoads = () => host.PopData?.Roads ?? host.Nav?.Walkability.Roads;
+        ui.WorldMap.MapWeather = () => host.ActiveWeather?.World;
         ui.WorldMap.MapFactionOf = MapFactionOf;
         ui.WorldMap.MapFactionId = MapFactionIdOf;
+        ui.WorldMap.ApplyFilters(host.Config.MapFilters);
+        ui.WorldMap.FiltersChanged = KeepMapFilters;
         ui.WorldMap.MapItemTowns = record =>
         {
             if (host.PopData is not { } d || d.Db.Find(record) is not { Type: FcsRecordType.MapItem } map)
@@ -560,6 +565,15 @@ sealed class PlayerInterfaceServices(GameHost host)
             return [.. revealed.Select(i => ShownText.Record(d.Sites[i].Town.Id, d.Sites[i].Town.Name))];
         };
         ui.WorldMap.IsResearch = record => host.PopData?.Db.Find(record) is { Type: FcsRecordType.Research };
+    }
+
+    /// <summary>
+    /// Writes the world map's filter checkboxes to the config at once, so a closed window or crash keeps them.
+    /// </summary>
+    void KeepMapFilters(MapFilterSettings filters)
+    {
+        host.Config.MapFilters = filters.Copy();
+        host.Config.Save();
     }
 
     /// <summary>

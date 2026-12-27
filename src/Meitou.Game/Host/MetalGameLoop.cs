@@ -233,7 +233,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         if (lacksRayQueries) return BenchmarkSpec.NoRayQueriesExit;
 
         SetUpMemoryAndWindow();
-        _display.HandleEvents("the device's set-up");
+        _display.MacWindow.HandleEvents("the device's set-up");
 
         // The loading screen before the post chain, whose shaders take over a second: the window shows the screen that much sooner.
         StartLoadingScreen();
@@ -282,7 +282,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         {
             Size = new Vector2D<int>(host.WorldOptions.Width, host.WorldOptions.Height),
             Title = "Meitou (metal)",
-            // Made hidden: MetalDisplay.Show puts it on screen, in front or behind, once its layer and black background are set.
+            // Made hidden: MacWindow.Show puts it on screen, in front or behind, once its layer and black background are set.
             IsVisible = false,
             FramesPerSecond = 0,
             UpdatesPerSecond = 0,
@@ -290,9 +290,9 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
 
         _runFullScreen = StartsFullScreen();
         if (_headless) ShowNothing();
-        else _display.Show(host.WorldOptions.Background, _runFullScreen);
+        else _display.MacWindow.Show(host.WorldOptions.Background, _runFullScreen);
         WindowKeepAlive.Use(KeepWindowAlive);
-        if (host.WorldOptions.Screenshot is null && host.GameOptions.Benchmark is null && !_headless) _display.LoadProgress = LoadFraction;
+        if (host.WorldOptions.Screenshot is null && host.GameOptions.Benchmark is null && !_headless) _display.MacWindow.LoadProgress = LoadFraction;
         return _display;
     }
 
@@ -305,7 +305,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     {
         if (!_settleFrameOpen)
         {
-            _display.KeepAlive();
+            _display.MacWindow.KeepAlive();
             return;
         }
         if (Stopwatch.GetElapsedTime(_waitFrameStamp) < WaitFramePeriod) return;
@@ -410,7 +410,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     /// <summary>
     /// Switches native macOS full screen (Alt+Enter).
     /// </summary>
-    void ToggleFullScreen() => _display.SetFullScreen(!_display.FullScreen);
+    void ToggleFullScreen() => _display.MacWindow.SetFullScreen(!_display.MacWindow.FullScreen);
 
     /// <summary>
     /// The upscaler requests and the diagnostic opt-outs of the environment.
@@ -452,7 +452,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         // MetalFX temporal is the default at every preset scale; spatial is an explicit alternative.
         _metalFx = MetalFxUpscaler.TryCreate(_ctx);
         _metalFxSpatial = MetalFxSpatialUpscaler.TryCreate(_ctx);
-        _upscaling = new MetalUpscaling(host.Config, _ctx, _taa, _metalFx, _metalFxSpatial, () => _display.FullScreen, BackingScale,
+        _upscaling = new MetalUpscaling(host.Config, _ctx, _taa, _metalFx, _metalFxSpatial, () => _display.MacWindow.FullScreen, BackingScale,
             () => _display.ScreenPixels);
         _upscaling.Start(ChooseUpscalerMode());
         if (host.GameOptions.Benchmark is not null) MetalBenchmark.UseFixedResolution(_upscaling, host.Config);
@@ -640,7 +640,8 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     }
 
     /// <summary>
-    /// The loading bar's fraction while the start or a scene loads, for the Dock icon (<see cref="MetalDisplay.LoadProgress"/>); null otherwise.
+    /// The loading bar's fraction while the start or a scene loads, for the Dock icon (<see cref="IMacWindow.LoadProgress"/>); null
+    /// otherwise.
     /// </summary>
     double? LoadFraction() =>
         (_startLoading || host.Transitions.ActiveSceneLoad is not null) && host.Loader.Screen is { } screen ? screen.Progress : null;
@@ -1204,11 +1205,24 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     /// </summary>
     bool HostButton(EngineButton button)
     {
-        if (_hud is null || host.Input.ClickButton(button) || host.DevConsoleHost.ConsoleOpen || _settings?.Modal == true) return false;
-        if (host.Sandbox.SandboxPicker is { Open: true }) return false;
+        if (_hud is null || host.Input.ClickButton(button)) return false;
 
         var held = InputBindings.Modifiers(Ctrl(), _shiftDown, Alt());
-        if (host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, button, held))
+        if (host.DevConsoleHost.ConsoleOpen)
+        {
+            if (!host.DevConsoleHost.IsConsoleToggle(button, held)) return false;
+
+            host.DevConsoleHost.ToggleConsole();
+            return true;
+        }
+        if (_settings?.Modal == true || host.Sandbox.SandboxPicker is { Open: true }) return false;
+
+        if (host.DevConsoleHost.IsConsoleToggle(button, held))
+        {
+            host.DevConsoleHost.ToggleConsole();
+            return true;
+        }
+        if (host.Config.DebugMenuEnabled && host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, button, held))
         {
             host.DebugMenu.ToggleMenu();
             return true;
@@ -1305,7 +1319,9 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
             FixFloaterRange = host.Config.FixFloaterRange,
             FixReplaceTargetWindow = host.Config.FixReplaceTargetWindow,
             FeedbackButtonInPlay = host.Config.FeedbackButton,
+            FeedbackCheckActivity = host.Config.FeedbackCheckActivity,
             PlayerTagRange = host.Config.PlayerTagRange,
+            PlayerTagDots = host.Config.PlayerTagDots,
             ItemComparison = host.Config.ItemComparison,
             ItemComparisonDeltas = host.Config.ItemComparisonDeltas,
             ShowWorldRoads = host.Config.ShowWorldRoads,
@@ -1442,7 +1458,9 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         {
             host.Loader.Screen = LoadingScreen.Create(_overlay, host.Assets.Find, host.Install.DataDirectory,
                 (host.GameOptions.UiMode ?? host.Config.UiMode) == Meitou.Data.Ui.UiMode.Faithful, host.Loader.Pictures,
-                host.Config.ShowsLoadingPicture);
+                host.Config.ShowsLoadingPicture, Meitou.Data.LoadOrder.FromInstall(host.Install).Entries, host.Assets.Configured,
+                () => host.Config.ModLoadingScreens);
+            host.Loader.Screen.SetMultiplayerSlides(host.Replica?.Latest?.Current);
         }
         catch (Exception e)
         {
@@ -1495,6 +1513,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
                 host.Transitions.SettleNewWorld();
                 _hud.FollowSelected();
                 host.Saves.FinishLoadNotice(summary);
+                host.Saves.PauseAfterLoad();
                 host.CameraSync.ApplyCamera(host.Session.Camera.Current);
             }
             catch (SceneTransitions.SceneLoadFailed e)
@@ -1523,6 +1542,12 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     /// See <see cref="RunOnly"/>.
     /// </summary>
     HashSet<string>? _runOnly;
+
+    /// <summary>
+    /// Whether this run uses a preset for this run alone (<c>--low-end</c>, <c>--benchmark-baseline</c>, <c>--benchmark</c>), so saved graphics
+    /// values and the saved preset are neither applied nor overwritten.
+    /// </summary>
+    bool SkipSavedGraphics => host.GameOptions.LowEnd || host.GameOptions.BenchmarkBaseline || host.GameOptions.Benchmark is not null;
 
     /// <summary>
     /// The keys this run neither reads from nor writes to meitou.user.json (<see cref="RunOnlySettings.Keys"/>), made the first time they are asked.
@@ -1562,10 +1587,8 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
             SettingsMenu.MetalUiResolutionSlider,
         };
         var args = Environment.GetCommandLineArgs();
-        bool KeepSlider(string label) =>
-            RunOnly.Contains(label) || metalDisplayKeys.Contains(label) || GameLoop.TextureQualityOverridden(label, args);
-        bool skipSaved = host.GameOptions.LowEnd || host.GameOptions.BenchmarkBaseline || host.GameOptions.Benchmark is not null;
-        if (!skipSaved)
+        bool KeepSlider(string label) => RunOnly.Contains(label) || metalDisplayKeys.Contains(label);
+        if (!SkipSavedGraphics)
         {
             foreach (var slider in settingsValues.Sliders)
                 if (!KeepSlider(slider.Label) && !WorldFrame.ChoiceSliders.Contains(slider.Label)
@@ -1659,7 +1682,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         // SettingsMenu itself.
         sliders.Add(new Slider("VSync", 0, 1, () => _display.VSync ? 1 : 0, v => _display.VSync = v >= 0.5f,
             Text: v => v >= 0.5f ? "on" : "off (uncapped)"));
-        sliders.Add(new Slider("Full screen", 0, 1, () => _display.FullScreen ? 1 : 0, v => _display.SetFullScreen(v >= 0.5f),
+        sliders.Add(new Slider("Full screen", 0, 1, () => _display.MacWindow.FullScreen ? 1 : 0, v => _display.MacWindow.SetFullScreen(v >= 0.5f),
             Text: v => v >= 0.5f ? "on" : "window"));
         sliders.Add(new Slider(SettingsMenu.MetalUseUpscalingSlider, 0, 1, () => _upscaling.Enabled ? 1 : 0,
             v => _upscaling.SetEnabled(v >= 0.5f), "0"));
@@ -1696,8 +1719,8 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     {
         "metalUpscaler" or SettingsMenu.MetalRenderScaleSlider => _upscaling.Enabled,
         "metalUiAtScreenResolution" => !_upscaling.Enabled,
-        "metalRetinaResolution" => !_upscaling.Enabled && !_display.FullScreen,
-        "metalRenderDivisor" => !_upscaling.Enabled && _display.FullScreen,
+        "metalRetinaResolution" => !_upscaling.Enabled && !_display.MacWindow.FullScreen,
+        "metalRenderDivisor" => !_upscaling.Enabled && _display.MacWindow.FullScreen,
         _ => true,
     };
 
@@ -1740,6 +1763,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
             toggles.Add(SwitchToggle("range"));
             toggles.Add(WorldFrame.NearTreeFade(_foliage));
             toggles.Add(WorldFrame.GrassCover(_foliage));
+            WorldFrame.AddImpostorGroupToggles(toggles, _foliage);
             toggles.Add(SwitchToggle("grassbend"));
             toggles.Add(SwitchToggle("impostors"));
         }
@@ -1900,13 +1924,13 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         host.Config.FpsLimit = _fpsLimit;
 
         // --windowed is this run's alone, as on Vulkan: the setting is written only when the player changed the state the run started in.
-        if (_display.FullScreenChosen != _runFullScreen) host.Config.FullScreen = _runFullScreen = _display.FullScreenChosen;
+        if (_display.MacWindow.FullScreenChosen != _runFullScreen) host.Config.FullScreen = _runFullScreen = _display.MacWindow.FullScreenChosen;
         if (_upscaling.Enabled) host.Config.MetalRenderScale = _ctx.RenderScale;   // without the upscaler it renders by the division
         if (_hud is not null && (!host.GameOptions.LowEnd || _hud.UiMode != Meitou.Data.Ui.UiMode.Faithful))
             host.Config.UiMode = _hud.UiMode;   // --low-end's Faithful UI is for the run
         host.Config.Bindings = host.Session.Bindings.ToDictionary();
         host.Config.ModBindings = host.Session.Bindings.ModChanges(host.Config.ModBindings);
-        if (_settingsValues is not null)
+        if (_settingsValues is not null && !SkipSavedGraphics)
         {
             foreach (var slider in _settingsValues.Sliders)
             {
@@ -1920,7 +1944,9 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
             foreach (var toggle in _settingsValues.Toggles)
                 if (!RunOnly.Contains(SettingsMenu.SwitchKeyPrefix + toggle.Label))
                     host.Config.Graphics[SettingsMenu.SwitchKeyPrefix + toggle.Label] = toggle.Get() ? 1 : 0;
-            if (!RunOnlySettings.SetsSwitches(LiveSwitches)) _settings?.Tiers.SavePreset();   // switches set for the run would read as another preset
+
+            // Values or switches set for the run would read as another preset.
+            if (!RunOnlySettings.LeavesPresetAlone(LiveSwitches, RunOnly)) _settings?.Tiers.SavePreset();
         }
         host.Config.Save();
     }
@@ -2085,12 +2111,14 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         }
         if (key == SilkKey.Enter && Alt())
         {
+            _hud?.Highlight.CancelHold(stillHeld: true);
             ToggleFullScreen();
             return;
         }
         if (host.Transitions.Covered)
         {
             if (key is SilkKey.Escape or SilkKey.Space) host.Transitions.SkyArrival?.Skip();
+            if (key is SilkKey.Left or SilkKey.Right) host.Loader.Screen?.StepSlide(key == SilkKey.Right ? 1 : -1);
             return;
         }
         // Command is the Mac's editing modifier: in a text field it is Ctrl to everything below, and elsewhere its chords are the system's.
@@ -2131,20 +2159,17 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     }
 
     /// <summary>
-    /// Insert or Ctrl+` opens the dev console, which then takes every key (the settings dialog's, the animation list's and the debug menu's too)
-    /// until it closes (true: taken).
+    /// While the dev console is open it takes every key (except its own toggle binding, which closes it; true: taken).
     /// </summary>
     bool ConsoleKey(Silk.NET.Input.IKeyboard keyboard, SilkKey key, bool ctrl)
     {
-        if (_hud is null) return false;
-        if (DevConsoleHost.IsConsoleToggle(key, ctrl))
-        {
-            host.DevConsoleHost.ToggleConsole();
-            return true;
-        }
+        if (_hud is null || !host.DevConsoleHost.ConsoleOpen) return false;
 
-        if (!host.DevConsoleHost.ConsoleOpen) return false;
-        host.DevConsoleHost.ConsoleKey(keyboard, key, editModifier: ctrl);
+        var held = InputBindings.Modifiers(Ctrl(), _shiftDown, Alt());
+        if (KeyMap.Map(key) is { } mapped && host.DevConsoleHost.IsConsoleToggle(mapped, held))
+            host.DevConsoleHost.ToggleConsole();
+        else
+            host.DevConsoleHost.ConsoleKey(keyboard, key, editModifier: ctrl);
         return true;
     }
 
@@ -2175,6 +2200,12 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
             if (ModalKeyOf(key) is { } pickerKey) host.Sandbox.SandboxPicker.KeyDown(pickerKey);
             return true;
         }
+        if (_hud is not null && KeyMap.Map(key) is { } consoleKey
+            && host.DevConsoleHost.IsConsoleToggle(consoleKey, InputBindings.Modifiers(Ctrl(), _shiftDown, Alt())))
+        {
+            host.DevConsoleHost.ToggleConsole();
+            return true;
+        }
         if (_hud is not null && DebugToggle(key))
         {
             host.DebugMenu.ToggleMenu();
@@ -2191,7 +2222,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         if (ToolMenuKey(key)) return true;
         // Photo mode takes the settings keys as it takes every other (they open the window again once it is left).
         if (_photo is { Active: true }) return false;
-        if (key == SilkKey.F10 && _settings is not null)
+        if (key == SilkKey.F10 && !ctrl && _settings is not null)
         {
             _settings.Toggle();
             return true;
@@ -2337,7 +2368,11 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     /// </summary>
     void PointerDown(EngineButton? physical, Vector2 at)
     {
-        if (host.Transitions.Covered) return;
+        if (host.Transitions.Covered)
+        {
+            if (physical == EngineButton.Left) host.Loader.Screen?.Click(at);
+            return;
+        }
         if (physical is not { } mapped) return;
 
         host.Session.Input.SetPointer(mapped, true);
@@ -2487,6 +2522,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         if (host.Transitions.Covered)
         {
             _lastMouse = p;
+            host.Loader.Screen?.PointerMove(Pixels(p));
             return;
         }
         if (PointerMoved(Pixels(p)))
@@ -2518,6 +2554,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     void OnFocusChanged(bool focused)
     {
         if (focused) return;
+        _hud?.Highlight.CancelHold();
         host.Input.CancelSharedPress();
         host.Session.Input.ReleaseAll();
         if (_hud is not null) _hud.SlowModifier = false;
@@ -2606,12 +2643,12 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     bool Alt() => Held(SilkKey.AltLeft, SilkKey.AltRight);
 
     /// <summary>
-    /// Metal keeps F10 for its settings; the shared debug menu is on Ctrl+F10 (or another binding, except F10).
+    /// Metal keeps F10 for its settings; the shared debug menu is on Ctrl+F10 (or another binding, except F10) when enabled in Advanced settings.
     /// </summary>
-    bool DebugToggle(SilkKey key) => key == SilkKey.F10
+    bool DebugToggle(SilkKey key) => host.Config.DebugMenuEnabled && (key == SilkKey.F10
         ? Ctrl()
         : KeyMap.Map(key) is { } mapped && mapped != EngineKey.F10 &&
-          host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, mapped, InputBindings.Modifiers(Ctrl(), _shiftDown, Alt()));
+          host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, mapped, InputBindings.Modifiers(Ctrl(), _shiftDown, Alt())));
 
     #endregion
 
@@ -2976,7 +3013,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         while (!_window.IsClosing && !_quit)
         {
             _bench.Lap(PlayBench.BenchTail);
-            _display.HandleEvents("a frame");
+            _display.MacWindow.HandleEvents("a frame");
             if (_window.IsClosing) break;
             if (!Frame()) break;
         }
@@ -3090,13 +3127,13 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
 
     /// <summary>
     /// The seconds a frame should take, 0 for no wait. In front: the frame limit, only without vsync (vsync already paces the present). Not in
-    /// front (<see cref="MetalDisplay.InBackground"/>), AppKit stops pacing the presents, so vsync and the limit no longer hold:
+    /// front (<see cref="IMacWindow.InBackground"/>), AppKit stops pacing the presents, so vsync and the limit no longer hold:
     /// <see cref="BackgroundPacing"/>. A still, a benchmark or a headless run (its window is never in front) is paced as in front.
     /// </summary>
     double FramePeriod()
     {
-        if (!_still && !_bench.Active && !_headless && _display.InBackground)
-            return BackgroundPacing.Period(_display.VSync, _fpsLimit, _display.RefreshRate);
+        if (!_still && !_bench.Active && !_headless && _display.MacWindow.InBackground)
+            return BackgroundPacing.Period(_display.VSync, _fpsLimit, _display.MacWindow.RefreshRate);
 
         return !_display.VSync && _fpsLimit > 0 ? 1.0 / _fpsLimit : 0;
     }
@@ -3109,7 +3146,7 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
     {
         if (_headless) return double.PositiveInfinity;
 
-        return _bench.Active ? BackgroundPacing.BenchmarkPresentPeriod(_display.InBackground, _display.RefreshRate) : 0;
+        return _bench.Active ? BackgroundPacing.BenchmarkPresentPeriod(_display.MacWindow.InBackground, _display.MacWindow.RefreshRate) : 0;
     }
 
     /// <summary>
@@ -3184,8 +3221,10 @@ sealed class MetalGameLoop(GameHost host, Data.Gameplay.NewGameStart? start)
         // outlines agree.
         bool ctrlHeld = Ctrl();
         bool altHeld = host.Input.HighlightHeld();
-        bool highlighting = altHeld && !host.Transitions.Covered && !host.TitleScreen.TitleVisible && _hud is { UiVisible: true } &&
+        if (host.TitleScreen.TitleVisible) _hud?.Highlight.Reset();
+        bool allowed = !host.Transitions.Covered && !host.TitleScreen.TitleVisible && _hud is { UiVisible: true } &&
             _settings?.Modal != true && !host.Session.Camera.IsFree;
+        bool highlighting = _hud is null ? altHeld && allowed : _hud.Highlight.Update(altHeld, host.Config.HighlightToggles, allowed);
         if (_hud is not null)
         {
             _hud.CtrlHeld = ctrlHeld;

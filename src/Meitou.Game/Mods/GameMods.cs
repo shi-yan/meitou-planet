@@ -386,7 +386,9 @@ sealed class GameMods(GameHost host)
 
         // A change since the read keeps its own time: the next frames write again.
         Interlocked.CompareExchange(ref _settingsChangedAt, 0, changed);
-        host.Config.Save();
+
+        // A hosted game's server shares its host's file, which the host's game writes (docs/replication.md "World settings").
+        if (!host.GameOptions.StopWithHost) host.Config.Save();
     }
 
     /// <summary>
@@ -442,6 +444,21 @@ sealed class GameMods(GameHost host)
         UpdateModDecals();
         UpdateModTracers();
         UpdateModGlows();
+        WriteModSettings();
+        UpdateModFaults();
+    }
+
+    /// <summary>
+    /// <see cref="UpdateModsFrame"/> under the character editor, where the Vulkan and <c>--no-gpu</c> loops do not prepare the world's frame: the mods'
+    /// frames, a pending write of their settings and their faults' notices. The feeds and effects wait for the world's next frame: what empties the
+    /// renderer's lists (the tracers) does not run under the editor; loose pieces queued under <c>--no-objects</c> are dropped here so they do not
+    /// accumulate.
+    /// </summary>
+    internal void UpdateModsEditorFrame()
+    {
+        FlushLuaSettings();
+        UpdateModFrames();
+        host.Gpu?.DebrisPieces.Clear();
         WriteModSettings();
         UpdateModFaults();
     }
@@ -886,7 +903,7 @@ sealed class GameMods(GameHost host)
             }
             if (!wasFaulted && action.Faulted)
             {
-                host.Interiors.ReleaseMod(action.Owner);
+                context.Frame?.ReleaseAll(action.Owner);
                 Mods?.DropGraphics(action.Owner);
             }
         }

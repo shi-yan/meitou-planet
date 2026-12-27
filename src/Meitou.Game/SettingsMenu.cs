@@ -378,12 +378,38 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// <summary>
     /// A drop-down: its options, the chosen one, what choosing does, and which options are shown greyed out and cannot be chosen (none when null).
     /// </summary>
-    internal sealed record Choice(Func<IReadOnlyList<string>> Options, Func<int> Current, Action<int> Choose, Func<int, bool>? Disabled = null)
+    internal sealed record Choice(Func<IReadOnlyList<string>> Options, Func<int> Current, Action<int> Choose, Func<int, bool>? Disabled = null,
+        TextField? Filter = null)
     {
         /// <summary>
         /// Whether option <paramref name="index"/> can be chosen.
         /// </summary>
         public bool Allows(int index) => Disabled?.Invoke(index) != true;
+
+        /// <summary>
+        /// A choice over fixed labels with a local text filter; filtered rows retain their original option indices.
+        /// </summary>
+        internal static Choice Searchable(IReadOnlyList<string> labels, Action<int> choose)
+        {
+            var filter = new TextField(64);
+            string previous = "";
+            int[] indices = [.. Enumerable.Range(0, labels.Count)];
+            IReadOnlyList<string> shown = labels;
+
+            IReadOnlyList<string> Options()
+            {
+                if (previous == filter.Text) return shown;
+
+                previous = filter.Text;
+                var query = previous.Trim();
+                indices = [.. Enumerable.Range(0, labels.Count)
+                    .Where(i => labels[i].Contains(query, StringComparison.CurrentCultureIgnoreCase))];
+                shown = [.. indices.Select(i => labels[i])];
+                return shown;
+            }
+
+            return new(Options, () => 0, i => choose(indices[i]), Filter: filter);
+        }
     }
 
     /// <summary>
@@ -395,12 +421,14 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
 
     /// <summary>
     /// A row of a page: its label and hint, and the slider, switch, drop-down, binding or action it edits (an action's button reads
-    /// <paramref name="RunLabel"/>, the row's label without one), with how it is drawn.
+    /// <paramref name="RunLabel"/>, the row's label without one), with how it is drawn; <paramref name="Help"/> a guide's web address, opened by
+    /// the row's How to set it up link.
     /// </summary>
     internal sealed record Entry(string Label, string Hint = "", Slider? Slider = null, Toggle? Toggle = null, Choice? Choice = null,
         InputAction? Binding = null, Action? Run = null, string? Picture = null, bool Segmented = false, bool Changed = false,
         string? Impact = null, bool Warn = false, string? Raw = null, int Depth = 0, bool? Open = null, string? GroupId = null, Action? Reset = null,
-        bool Locked = false, string? Tag = null, bool TagHot = false, string? RunLabel = null, TextEntry? Text = null);
+        bool Locked = false, string? Tag = null, bool TagHot = false, string? RunLabel = null, TextEntry? Text = null, string? Help = null,
+        bool Danger = false);
 
     /// <summary>
     /// A clickable widget as the last frame drew it: its bounds, what a click does, and a slider's track.
@@ -706,6 +734,11 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     public Action? ResetTutorials { get; set; }
 
     /// <summary>
+    /// The Debug menu option changed (Advanced settings; off closes the menu if open).
+    /// </summary>
+    internal Action<bool>? DebugMenuChanged { get; set; }
+
+    /// <summary>
     /// The fast speeds changed (<see cref="UserConfig.FastSpeed"/>, <see cref="UserConfig.FastestSpeed"/>).
     /// </summary>
     public Action? TimeSpeedsChanged { get; set; }
@@ -763,6 +796,11 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     public Action? AudioInputDeviceChanged { get; set; }
 
     /// <summary>
+    /// Routes proximity voice playback to the newly chosen output (<see cref="UserConfig.VoiceOutputDevice"/>; null: same as the game output).
+    /// </summary>
+    public Action? VoiceOutputDeviceChanged { get; set; }
+
+    /// <summary>
     /// The registered settings; read each time the page is drawn, since mods load after the menu may be made.
     /// </summary>
     public Func<IReadOnlyList<ModSettingsGroup>> ModSettings { get; set; } = () => [];
@@ -785,6 +823,15 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// </summary>
     internal const string TickAheadHint =
         "Runs the next world tick while the frame draws: higher frame rates in big fights and crowds, up to 33 ms more input delay.";
+    /// <summary>
+    /// The Simulation downshift row's label.
+    /// </summary>
+    internal const string DownshiftName = "Simulation downshift";
+    /// <summary>
+    /// The Simulation downshift row's hint.
+    /// </summary>
+    internal const string DownshiftHint =
+        "Drops the simulation to 15 ticks per game second under heavy load: smoother frame rates at high speeds in crowds, but coarser physics, combat and AI steps while active.";
     /// <summary>
     /// The Frame generation row's hint, its state in place of {1}.
     /// </summary>
@@ -838,7 +885,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// <summary>
     /// The HDR output row's hint.
     /// </summary>
-    internal const string HdrHint = "An HDR10 picture for an HDR display (turn HDR on in Windows first). Not with frame generation.";
+    internal const string HdrHint = "An HDR10 picture for an HDR display (turn HDR on in Windows first).";
     /// <summary>
     /// The White brightness row's hint.
     /// </summary>
@@ -852,7 +899,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// the game started with.
     /// </summary>
     static readonly HashSet<string> RestartKeys =
-        ["hdr", "gpu", WorldFrame.TerrainTextureQualitySlider, WorldFrame.WaterGridSlider, WorldFrame.WaterOceanSlider];
+        ["gpu", WorldFrame.TerrainTextureQualitySlider, WorldFrame.WaterGridSlider, WorldFrame.WaterOceanSlider];
     /// <summary>
     /// The value each restart setting had when its row was first built (the menu is made with the game).
     /// </summary>
@@ -935,7 +982,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             "Ground parallax" or "Ground displacement (tessellation)" or "Ground trails" or "Ground normal maps" or "Ground blend" or WorldFrame.RockSmoothingSwitch
                 or WorldFrame.SimpleTerrainSwitch => "Terrain",
             "Foliage ranges" or "Foliage levels" or "Far impostors" or WorldFrame.GrassCoverSwitch or WorldFrame.NearTreeFadeSwitch
-                or "Interactive grass" => "Vegetation",
+                or "Interactive grass" or WorldFrame.ImpostorVegetationSwitch or WorldFrame.ImpostorRocksSwitch
+                or WorldFrame.ImpostorRuinsSwitch or WorldFrame.ImpostorDebrisSwitch
+                or WorldFrame.ImpostorResourcesSwitch => "Vegetation",
             WorldFrame.VolumetricHazeSwitch or "Night air" or "Night sky" or "Clouds" or "Cloud shadows" or "Cloud shadows in fog" or "High Altitude Clouds"
                 or "Fog" or "Lit dust" or WorldFrame.WetWorldSwitch => "Sky & weather",
             "Tone map and grade" or "Adaptive exposure" or "Night grading" or "Dithering" => "Colour",
@@ -1149,7 +1198,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             WorldFrame.LargeFoliageRangeSlider or WorldFrame.MediumFoliageRangeSlider
                 or WorldFrame.SmallFoliageRangeSlider => SwitchOn("Foliage ranges"),
             WorldFrame.ImpostorDistanceSlider or WorldFrame.LargeImpostorDistanceSlider
-                or WorldFrame.ImpostorBudgetSlider => SwitchOn("Far impostors"),
+                or WorldFrame.ImpostorBudgetSlider or WorldFrame.ImpostorVegetationSwitch or WorldFrame.ImpostorRocksSwitch
+                or WorldFrame.ImpostorRuinsSwitch or WorldFrame.ImpostorDebrisSwitch
+                or WorldFrame.ImpostorResourcesSwitch => SwitchOn("Far impostors"),
             WorldFrame.NearTreeFadeDistanceSlider => SwitchOn(WorldFrame.NearTreeFadeSwitch),
             WorldFrame.MaterialHairSwitch or WorldFrame.MaterialClothSwitch or WorldFrame.MaterialSkinSwitch or WorldFrame.MaterialEyesSwitch
                 or WorldFrame.MaterialMetalSwitch or WorldFrame.MaterialBeadsSwitch => SwitchOn("Advanced materials"),
@@ -1434,6 +1485,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         result.Add(new("World tick alongside drawing", TickAheadHint, Choice: new(() => TickAheadChoices, () => (int)Config.TickAhead,
             i => Config.TickAhead = (TickAheadMode)i),
             Raw: "tickAhead"));
+        result.Add(new(DownshiftName, DownshiftHint,
+            Toggle: new(DownshiftName, () => Config.Downshift, v => Config.Downshift = v, OnOff: true),
+            Raw: "downshift"));
 
         if (!OperatingSystem.IsMacOS())
         {
@@ -1738,6 +1792,16 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             if (Page == ControlsPageIndex && KeybindOverview.Open && !Search.Active && KeybindOverview.Filter.PressIfHit(at)) return true;
         }
 
+        if (ActiveChoice is { Filter: { } filter } choice)
+        {
+            var box = Canvas.ChoiceFilterBounds(choice.Options().Count);
+            if (box.Contains(at.X, at.Y))
+            {
+                PressTextField(filter, box, at);
+                return true;
+            }
+        }
+
         if (GrabScrollBar(at)) return true;
 
         var hit = Hits.LastOrDefault(h => h.Bounds.Contains(at.X, at.Y));
@@ -1890,7 +1954,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (ActiveChoice is { } choice)
         {
             int count = choice.Options().Count;
-            track = Canvas.ChoiceScrollTrack(count);
+            track = Canvas.ChoiceScrollTrack(count, choice.Filter is not null);
             float row = SettingsCanvas.ChoiceRowHeight * Scale;
             max = Math.Max(0, count - SettingsCanvas.ChoiceVisibleRows) * row;
             offset = ChoiceScroll * row;
@@ -1961,7 +2025,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
                 ChoiceScroll = Math.Clamp(ChoiceSelection - 3, 0, Math.Max(0, choice.Options().Count - SettingsCanvas.ChoiceVisibleRows));
             }
 
-            if (key == Key.Enter && choice.Allows(ChoiceSelection))
+            if (key == Key.Enter && ChoiceSelection < choice.Options().Count && choice.Allows(ChoiceSelection))
             {
                 choice.Choose(ChoiceSelection);
                 ActiveChoice = null;
@@ -2005,6 +2069,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (!Modal) return false;
         _heldModifiers = InputBindings.Modifiers(ctrl, shift, alt);
         if (PresetNaming.Open) return PresetNaming.OnKey(key, shift, ctrl);
+        if (ActiveChoice?.Filter is { } filter) return ChoiceFilterKey(filter, key, shift, ctrl);
         if (Search.Focused) return Search.OnKey(key, shift, ctrl);
         if (ModsPage.FilterFocused) return ModsPage.OnFilterKey(key, shift, ctrl);
         if (Page == ControlsPageIndex && KeybindOverview.Filter.Focused)
@@ -2039,7 +2104,21 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     }
 
     /// <summary>
-    /// A typed character: to the preset name dialog, else to the search box, else to a typed value (digits and the number's signs).
+    /// The open choice's filter edits text; its navigation keys still act on the list.
+    /// </summary>
+    bool ChoiceFilterKey(TextField filter, Key key, bool shift, bool ctrl)
+    {
+        if (key is Key.Escape or Key.Enter or Key.Up or Key.Down) return KeyDown(key, shift);
+        if (key is Key.PageUp or Key.PageDown) return Scroll(key == Key.PageUp ? 5 : -5);
+
+        string before = filter.Text;
+        filter.OnKey(key, shift, ctrl, Player.ClipboardRead, Player.ClipboardWrite);
+        if (filter.Text != before) ChoiceSelection = ChoiceScroll = 0;
+        return true;
+    }
+
+    /// <summary>
+    /// A typed character: to the preset name dialog, drop-down filter, search box or a typed value (digits and the number's signs).
     /// </summary>
     public void TextInput(char value)
     {
@@ -2048,6 +2127,12 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (PresetNaming.Open)
         {
             PresetNaming.OnText(value);
+            return;
+        }
+
+        if (ActiveChoice?.Filter is { } filter)
+        {
+            if (!char.IsControl(value) && filter.Insert(value.ToString())) ChoiceSelection = ChoiceScroll = 0;
             return;
         }
 
@@ -2180,10 +2265,10 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         key is Key.LeftControl or Key.RightControl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt;
 
     /// <summary>
-    /// Binds <paramref name="action"/> to <paramref name="binding"/>, taking it from the actions of its key map that have it; a reserved key is
+    /// Binds <paramref name="action"/> to <paramref name="binding"/>, taking it from other actions of its key map unless explicitly shared; a reserved key is
     /// refused with a notice.
     /// </summary>
-    internal void SetBinding(InputAction action, Binding binding, bool add = false)
+    internal void SetBinding(InputAction action, Binding binding, bool add = false, bool share = false)
     {
         if (RefusedBinding(action, binding, Bindings.ModAction(action) is not null) is { } refusal)
         {
@@ -2199,7 +2284,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         // A mouse button taken from another action is swapped: that action gets this one's old button, so the three buttons can be shuffled (the
         // buttons form a cycle otherwise).
         var previousMouse = replacing ?? (!add ? Bindings.Get(action).Where(b => b.IsMouse).Cast<Binding?>().FirstOrDefault() : null);
-        if (binding.IsMouse && conflicts.Length == 1 && previousMouse is { IsMouse: true } previous && previous != binding)
+        if (!share && binding.IsMouse && conflicts.Length == 1 && previousMouse is { IsMouse: true } previous && previous != binding)
         {
             var other = conflicts[0];
             Bindings.Set(other, [.. Bindings.Get(other).Where(b => b != binding).Append(previous).Distinct()]);
@@ -2209,10 +2294,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         }
 
         // A key taken from other actions leaves them: the original's binding map holds one action per key (docs/game/ui-input.md, Action table).
-        foreach (var other in conflicts) Bindings.Set(other, [.. Bindings.Get(other).Where(b => b != binding)]);
+        if (!share)
+            foreach (var other in conflicts) Bindings.Set(other, [.. Bindings.Get(other).Where(b => b != binding)]);
 
         FinishBinding(action, binding, replacing, add);
-        Notice = conflicts.Length == 0
+        if (share) Bindings.MarkShared(action, binding);
+
+        Notice = share || conflicts.Length == 0
             ? $"{Label(action)} bound to {binding.DisplayName()}."
             : $"{Label(action)} bound to {binding.DisplayName()}, taken from {string.Join(", ", conflicts.Select(Label))}.";
     }
@@ -2287,10 +2375,33 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         Config.TakeWorldSettings(defaults);
         WorldSettingsChanged?.Invoke(defaults.Select(setting => setting.Key));
         foreach (var worldSwitch in WorldSwitch.All) WorldSwitchChanged?.Invoke(worldSwitch, worldSwitch.Setting(Config));
-        if (Player.ServerSettings is not { MayChange: true, View: { } server }) return;
+        if (Player.ServerSettings is not { RestoresDefaults: true, View: { } server }) return;
 
         server.TakeWorldSettings(defaults);
         Player.ServerSettings.Edited();
+    }
+
+    /// <summary>
+    /// Every camera setting, mouse option and key binding back to its default, returning the footer notice.
+    /// </summary>
+    string ResetControls()
+    {
+        GamePages.CameraRotateSpeed.Set(Data.World.KenshiCamera.DefaultRotateSpeed);
+        Config.EdgeScroll = true;
+        Config.CameraSmoothing = true;
+        Config.ShiftPanBoost = true;
+        Config.ShiftPanMultiplier = UserConfig.DefaultShiftPanMultiplier;
+        Config.InvertX = false;
+        Config.InvertY = true;
+        Config.SwapMouseButtons = false;
+        KeyMap.SwapButtons = false;
+        Config.CameraMoveSpeed = Data.World.KenshiCamera.DefaultMoveSpeed;
+        Config.CameraZoomSpeed = Data.World.KenshiCamera.DefaultZoomSpeed;
+        CameraChanged?.Invoke();
+        Bindings.ResetToDefaults();
+        Config.KeyboardLayout = KeyboardLayoutMode.Auto;
+        Rebinding = null;
+        return "Controls restored to defaults.";
     }
 
     /// <summary>
@@ -2346,22 +2457,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         GameplayChanged?.Invoke();
         Config.HardwareMouse = false;
         Config.EnhancedHardwareMouse = true;
-        GamePages.CameraRotateSpeed.Set(Data.World.KenshiCamera.DefaultRotateSpeed);
-        Config.EdgeScroll = true;
-        Config.CameraSmoothing = true;
-        Config.ShiftPanBoost = true;
-        Config.ShiftPanMultiplier = UserConfig.DefaultShiftPanMultiplier;
-        Config.InvertX = false;
-        Config.InvertY = true;
-        Config.CameraMoveSpeed = Data.World.KenshiCamera.DefaultMoveSpeed;
-        Config.CameraZoomSpeed = Data.World.KenshiCamera.DefaultZoomSpeed;
-        CameraChanged?.Invoke();
         Config.Tutorials = true;
         Player.MovementMarker = Player.RotationMarker = true;
         Config.MovementMarker = Config.RotationMarker = true;
         TutorialsChanged?.Invoke(true);
         Config.HoverOutline = true;
         Config.HighlightReach = Simulation.Player.PlayerSeat.DefaultHighlightReach;
+        Config.HighlightToggles = false;
         Config.BuildingOutline = true;
         Player.BuildingSelection.DeselectBuildings = Config.DeselectBuildings = true;
         Player.BoxSelectInspects = Config.BoxSelectInspects = true;
@@ -2396,13 +2498,20 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         Player.ShowTownLimits = Config.ShowTownLimits = true;
         Player.WorldMap.SingleplayerMapPins = Config.SingleplayerMapPins = false;
         Player.PlayerTagRange = Config.PlayerTagRange = UserConfig.DefaultPlayerTagRange;
+        Player.PlayerTagDots = Config.PlayerTagDots = UserConfig.DefaultPlayerTagDots;
         Player.PortraitBar.HighlightIdlePortraits = Config.HighlightIdlePortraits = false;
         Player.FeedbackButtonInPlay = Config.FeedbackButton = true;
+        if (Config.HudLayout?.Docks.TryGetValue(Ui.Hud.HudLayoutConfig.FeedbackButtonId, out var fbDock) == true)
+            fbDock.Visible = true;
+        if (Player.HudComposer?.Layout.Docks.TryGetValue(Ui.Hud.HudLayoutConfig.FeedbackButtonId, out var liveFbDock) == true)
+            liveFbDock.Visible = true;
+        Config.Blood = true;
+        Player.FeedbackCheckActivity = Config.FeedbackCheckActivity = true;
         Player.MemoryWarning.Enabled = Config.MemoryWarning = true;
         Player.Chat.Pings.Enabled = Config.ChatPings = true;
         Config.TickAhead = TickAheadMode.Always;
-        Bindings.ResetToDefaults();
-        Config.KeyboardLayout = KeyboardLayoutMode.Auto;
+        Config.Downshift = false;
+        ResetControls();
         Config.LookPreset = null;
         Config.FaithfulLook = false;
         Config.KeepAtLow.Clear();
@@ -2643,7 +2752,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             ConfirmTitle = "Return to main menu?";
             Confirmation = Player.HostsServer
                 ? "The server saves the game and stops, and the other players are disconnected."
-                : Player.Viewer.CharactersStayOnLeave
+                : Player.CharactersStayOnLeave
                 ? "Your characters are in combat, near enemies or held captive and will stay in the world if you leave now. Leave anyway?"
                 : Player.Viewer.Exists && Player.Viewer.SeatId == 0 ? "Unsaved progress will be lost." : "";
             PendingAction = () =>
@@ -2660,7 +2769,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             ConfirmTitle = "Exit game";
             Confirmation = Player.HostsServer
                 ? "Are you sure you want to exit? The server saves the game and stops, and the other players are disconnected."
-                : Player.Viewer.CharactersStayOnLeave
+                : Player.CharactersStayOnLeave
                 ? "Your characters are in combat, near enemies or held captive and will stay in the world if you exit now. Exit anyway?"
                 : Player.Viewer.Exists && Player.Viewer.SeatId == 0
                 ? "Are you sure you want to exit? Unsaved progress will be lost."
@@ -2711,6 +2820,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         Canvas.Text(Search.Active ? "Search results" : Pages[Page], Canvas.C(SettingsCanvas.CardPadX, TitleTop, cw - 200, TitleHeight), 15.5f,
             PaperInk.On(Player));
         DrawFoldButtons();
+        DrawControlsResetButton();
         float top = PageContentTop;
 
         if (Page == GraphicsPageIndex && !Search.Active)
@@ -2807,6 +2917,25 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             Grouping.FoldAll(rows, false);
             ScrollOffset = ScrollTarget = 0;
         }, () => Grouping.FoldAll(rows, true));
+    }
+
+    /// <summary>
+    /// Reset controls button on the right end of the Controls page title strip while not searching.
+    /// </summary>
+    void DrawControlsResetButton()
+    {
+        if (Search.Active || Page != ControlsPageIndex) return;
+
+        Canvas.TitleButton("Reset controls", () =>
+        {
+            ResetPending = false;
+            ActiveChoice = null;
+            Rebinding = null;
+            Focus = -1;
+            ConfirmTitle = "Reset controls?";
+            Confirmation = "Restore all camera settings, mouse options and key bindings to their defaults?";
+            PendingAction = ResetControls;
+        });
     }
 
     /// <summary>

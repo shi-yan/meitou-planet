@@ -275,6 +275,11 @@ internal sealed class BuildGizmo(PlayerInterface player)
     bool _nudging;
 
     /// <summary>
+    /// Whether the player has already confirmed a deletion via the "Are you sure?" box during the current build mode session.
+    /// </summary>
+    bool _deleteConfirmed;
+
+    /// <summary>
     /// Turn applied so far by the current rotation-ring drag, after Grid Snap (radians, for the live readout).
     /// </summary>
     public float DragAngleRadians { get; private set; }
@@ -391,6 +396,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
         HoveredSiteId = null;
         HoveredLevelKey = null;
         HoverDeleteRect = null;
+        _deleteConfirmed = false;
         ActiveAxis = GizmoAxis.None;
         _nudging = false;
         _nudgedY = false;
@@ -672,7 +678,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
             return;
         }
 
-        CommitTransform(build, playSound: true, yAdjusted: axis == GizmoAxis.Y);
+        CommitTransform(build, playSound: true, yAdjusted: axis == GizmoAxis.Y && MathF.Abs(DragPosition.Y - _dragOriginPos.Y) > 1e-3f);
     }
 
     /// <summary>
@@ -790,6 +796,20 @@ internal sealed class BuildGizmo(PlayerInterface player)
         }
 
         if (gridSnap) next = _dragGrid.Snap(next, GridStepFor(_dragOriginPos, precision), ActiveAxis);
+
+        // Clamp horizontal displacement before sampling SurfaceY so dragging uphill past maxXZ never adopts distant higher terrain at the clamped XZ.
+        if (player.BuildMovesLimited && !player.LevelEditorPanel.LevelBuild && !IsFurnitureRecord(info.Data, info.Parent)
+            && ActiveAxis is GizmoAxis.X or GizmoAxis.Z or GizmoAxis.XZ && MoveLimitOrigin(build) is { } limitAnchor)
+        {
+            float maxXZ = MathF.Max(2f, MathF.Max(info.BoundsSize.X, info.BoundsSize.Z) * 0.5f);
+            var horiz = new Vector2(next.X - limitAnchor.X, next.Z - limitAnchor.Z);
+            float hLen = horiz.Length();
+            if (hLen > maxXZ)
+            {
+                horiz *= maxXZ / hLen;
+                next = new Vector3(limitAnchor.X + horiz.X, next.Y, limitAnchor.Z + horiz.Y);
+            }
+        }
 
         if (!IsYAdjusted(build) && ActiveAxis is GizmoAxis.X or GizmoAxis.Z or GizmoAxis.XZ)
             next = next with { Y = SurfaceY(build, info.Data, info.Parent, next) + _dragBaseSurfaceOffset };
@@ -1014,7 +1034,8 @@ internal sealed class BuildGizmo(PlayerInterface player)
     float FurnitureSurfaceY(BuildMode build, BuildingBuildData data, Vector3 candidate)
     {
         float ground = player.Ground(candidate.X, candidate.Z);
-        float probeY = MathF.Max(_dragOriginPos.Y, ground) + 8f;
+        float baseY = ActiveAxis == GizmoAxis.Y ? MathF.Min(_dragOriginPos.Y, candidate.Y) : _dragOriginPos.Y;
+        float probeY = MathF.Max(baseY, ground) + (ActiveAxis == GizmoAxis.Y ? 2f : 4f);
         var probe = new Vector3(candidate.X, probeY, candidate.Z);
         float reach = MathF.Max(24f, probeY - ground + 4f);
 
@@ -1044,9 +1065,10 @@ internal sealed class BuildGizmo(PlayerInterface player)
     }
 
     /// <summary>
-    /// Clamps <paramref name="candidate"/> to at most half the building's horizontal and vertical size from <paramref name="anchor"/>.
+    /// Clamps <paramref name="candidate"/> horizontally to half the building's footprint from <paramref name="anchor"/>, and vertically relative to
+    /// the terrain at the clamped <c>(X, Z)</c> so downhill drags stay grounded and dragging downward along Y always reaches the ground.
     /// </summary>
-    static Vector3 ClampToHalfBuildingSize(Vector3 candidate, Vector3 anchor, Vector3 boundsSize, out bool clamped)
+    Vector3 ClampToHalfBuildingSize(Vector3 candidate, Vector3 anchor, Vector3 boundsSize, out bool clamped)
     {
         clamped = false;
         float maxXZ = MathF.Max(2f, MathF.Max(boundsSize.X, boundsSize.Z) * 0.5f);
@@ -1060,11 +1082,15 @@ internal sealed class BuildGizmo(PlayerInterface player)
             clamped = true;
         }
 
-        float dy = candidate.Y - anchor.Y;
-        float clampedY = Math.Clamp(dy, -maxY, maxY);
-        if (MathF.Abs(clampedY - dy) > 1e-4f) clamped = true;
+        float clampedX = anchor.X + horiz.X, clampedZ = anchor.Z + horiz.Y;
+        float surfaceY = player.Ground(clampedX, clampedZ);
+        float anchorOffset = anchor.Y - player.Ground(anchor.X, anchor.Z);
+        float minY = surfaceY - maxY;
+        float maxYBound = surfaceY + MathF.Max(maxY, anchorOffset);
+        float clampedY = Math.Clamp(candidate.Y, minY, maxYBound);
+        if (MathF.Abs(clampedY - candidate.Y) > 1e-4f) clamped = true;
 
-        return new Vector3(anchor.X + horiz.X, anchor.Y + clampedY, anchor.Z + horiz.Y);
+        return new Vector3(clampedX, clampedY, clampedZ);
     }
 
     /// <summary>
@@ -1177,9 +1203,49 @@ internal sealed class BuildGizmo(PlayerInterface player)
     /// <summary>
     /// Removes or dismantles an already-placed player building or furniture piece (triggered by its floating X button). In Level Editor mode the
     /// building is removed immediately via <see cref="Editor.LevelEditorServices.ClearPlayerBuilding"/>; in normal build mode furniture cancels or
-    /// dismantles through the simulation.
+    /// dismantles through the simulation. The first deletion in a build mode session asks for confirmation first.
     /// </summary>
     public void DeleteFurniture(BuildMode build, string siteId)
+    {
+        if (FindSite(siteId) is not { LevelPlacement: null } site || site.Owner != player.Viewer.Faction) return;
+        if (player.LevelEditorPanel.LevelBuild && player.LevelEditorPanel.Services?.ClearPlayerBuilding is null) return;
+
+        ConfirmFirstDelete(() => PerformDeleteFurniture(siteId));
+    }
+
+    /// <summary>
+    /// Removes a session-placed level-editor building (triggered by its floating X button in Level Editor Buildings mode). The first deletion in a
+    /// build mode session asks for confirmation first.
+    /// </summary>
+    public void DeleteLevelBuilding(string key)
+    {
+        if (player.LevelEditorPanel.Services?.Clear is null || FindLevelPlacement(key) is null) return;
+
+        ConfirmFirstDelete(() => PerformDeleteLevelBuilding(key));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="delete"/> immediately once a deletion has been confirmed in this build mode session, or asks "Are you sure?" first.
+    /// </summary>
+    void ConfirmFirstDelete(Action delete)
+    {
+        if (_deleteConfirmed)
+        {
+            delete();
+            return;
+        }
+
+        player.Confirm("Delete", "Are you sure?", () =>
+        {
+            _deleteConfirmed = true;
+            delete();
+        });
+    }
+
+    /// <summary>
+    /// Removes or dismantles a validated already-placed player building or furniture piece.
+    /// </summary>
+    void PerformDeleteFurniture(string siteId)
     {
         if (FindSite(siteId) is not { LevelPlacement: null } site || site.Owner != player.Viewer.Faction) return;
 
@@ -1208,9 +1274,9 @@ internal sealed class BuildGizmo(PlayerInterface player)
     }
 
     /// <summary>
-    /// Removes a session-placed level-editor building (triggered by its floating X button in Level Editor Buildings mode).
+    /// Removes a validated session-placed level-editor building.
     /// </summary>
-    public void DeleteLevelBuilding(string key)
+    void PerformDeleteLevelBuilding(string key)
     {
         if (player.LevelEditorPanel.Services?.Clear(key) != true) return;
         if (SelectedLevelKey == key)

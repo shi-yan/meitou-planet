@@ -78,12 +78,18 @@ report has its upload token and the other attachments are up, the game asks the 
 text; `ReplicaConnection.AskHost`). The server takes the request from any seated player (older clients still send it), at most once a minute (`HubSettings.FeedbackSaveInterval`); the server
 (`ServerHostActions.FeedbackSave`, one at a time, refused as `Busy` while a save or load is under way or asked for) writes a feedback save on its
 next loop frame (`GameSaves.FeedbackSaveRequested`), zips it and uploads it to the report itself (`FeedbackSender.SendServerSave`), then answers
-`Ok`, or `Failed`, `TooLarge` (over 95 MB zipped) or `Busy`. A feedback save names no player: every player id in it (the clans' bindings and
-roles, the squads' control lists), which on a server is the player's identity, is written as `player-1`, `player-2` and so on, the same id the
-same name (`SaveIdentities.Hide`). A server started with `--no-feedback-saves`
+`Ok`, or `Failed`, `TooLarge` (over 95 MB zipped) or `Busy`. No player id is left in a feedback save: every one in it (the clans' bindings and
+roles, the members' `joinedWith`, the map pins' owners, whose names go too, and the squads' control lists), which on a server is the player's
+identity, is written as `player-1`, `player-2` and so on, the same id the same name (`SaveIdentities.Hide`). Names players typed stay as they are (a clan's too, which is its founder's name and `'s Faction` until renamed), and so does what a code mod keeps in its own save data. A server started with `--no-feedback-saves`
 answers `Off`, and its world rules say so (`WorldRules.NoFeedbackSaves`), so the form greys the save tick ("not on this server") before sending.
 The form waits for the answer as long as the server's upload may take and a few minutes more, less if the connection ends, and opens the issue
-only after `Ok`; any other answer stops the send with a message to untick the save. The screenshot is the frame after the press, drawn without the game menu and what it opens, the form, the settings
+only after `Ok`; any other answer stops the send with a message to untick the save. Once opened, the confirmation dialog (`FeedbackPanel.FeedbackSent`)
+shows the GitHub issue link, asks the player to check in on it periodically in case more info is needed to reproduce it, and offers Open Link
+(`BrowserLink.Open`), Copy Link and OK. Each created issue is also recorded in `feedback-issues.json` in `DataFolder.Root`
+(`%LocalAppData%\Meitou`; `FeedbackActivity`); when the Interface setting "Check my feedback for activity" (`UserConfig.FeedbackCheckActivity`,
+default on) is enabled, the main menu asynchronously polls GitHub's public REST API (with `If-None-Match` ETags, swallowing all errors) and
+shows a single scrollable "New activity on your feedback" dialog (`MessageLinkList`) listing every updated issue as a clickable link whenever
+tracked issues gain new comments or are closed or reopened. The screenshot is the frame after the press, drawn without the game menu and what it opens, the form, the settings
 panel, debug overlays and pointer (the classic screens and Meitou UI's own windows alike ask `FeedbackPanel.HiddenInShot`); PNG (rows filtered), scaled to at most 2560 × 1440 and then by 0.75 until under 4.5 MB: GitHub's image proxy refuses images over 5 MB (**Verified** on a feedback issue: a 7.7 MB screenshot showed "Content length exceeded"; that 1440p frame is 5.6 MB filtered, 3.3 MB at 1080p), so the service links a picture over 5,000,000 bytes (from older games) instead of embedding it. The save is made only when Send is pressed (in multiplayer by the server, above), into a temporary folder, zipped and deleted after; over 95 MB zipped it is refused before anything is sent. The logs go as the
 service's one log attachment, gzipped: a single file as it is, several one after another, each after a `======== <file> ========` line
 (each is kept under 10 MiB, `GameLog`; [`MEITOU_LOG_CAP_MB`](launch-options.md#environment-variables)). The logs are written with the player's home folder (`Environment.SpecialFolder.UserProfile`)

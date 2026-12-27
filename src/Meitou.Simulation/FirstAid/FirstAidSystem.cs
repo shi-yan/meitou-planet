@@ -453,7 +453,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
         }
 
         float gap = table.Gap(medic, target);
-        bool stopped = (medic.Flags & (ushort)MoveFlags.AnyPath) == 0;
+        bool stopped = (medic.Flags & (ushort)MoveFlags.OnItsWay) == 0;
         float reach = spot == patientAt.Position ? ReachOf(patient, stopped) : stopped ? StoppedReach : Settings.Reach;
 
         return gap <= reach && MathF.Abs(medic.Position.Y - spot.Y) <= Settings.ReachHeight;
@@ -551,7 +551,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
                 continue;
             }
 
-            const ushort path = (ushort)MoveFlags.AnyPath;
+            const ushort path = (ushort)MoveFlags.OnItsWay;
             var spot = TreatSpot(world, table.Cold(t)!, next[t]);
             if (t == i || InReach(table, next[i], table.Cold(t)!, spot, next[t]))
             {
@@ -1085,7 +1085,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
     AiSystem? _ai;
 
     /// <summary>
-    /// A server's Medic goal look (<see cref="MedicGoalRound"/>; made on first use).
+    /// The Medic goal look round (<see cref="MedicGoalRound"/>; made on first use).
     /// </summary>
     MedicGoalRound? _goalRound;
 
@@ -1095,7 +1095,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
     MedicJobRound? _jobRound;
 
     /// <summary>
-    /// The NPCs' automatic medic looks, each on its turn; a server's are a look round (<see cref="MedicGoalRound"/>).
+    /// The NPCs' automatic medic looks, each on its turn, in a large world as a look round (<see cref="MedicGoalRound"/>).
     /// </summary>
     public void SlowWorld(World world)
     {

@@ -361,9 +361,9 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     float ArrivalReach(World world, in CharacterHot walker, CharacterCold body) => ReachOf(world, body, Stopped(walker));
 
     /// <summary>
-    /// Whether the walker at <paramref name="walker"/> follows no path (the original's not moving of its arrival tests).
+    /// Whether the walker at <paramref name="walker"/> is no longer on its way (the original's not moving of its arrival tests).
     /// </summary>
-    static bool Stopped(in CharacterHot walker) => (walker.Flags & (ushort)MoveFlags.AnyPath) == 0;
+    static bool Stopped(in CharacterHot walker) => (walker.Flags & (ushort)MoveFlags.OnItsWay) == 0;
 
     /// <summary>
     /// How near a looter must come to the character it loots or opens: <see cref="ArrivalReach"/>; for one of the player's own standing in a cage, at
@@ -1002,7 +1002,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         bool provisional = (n.Flags & (ushort)MoveFlags.HasPath) != 0 && cold.PathExact < cold.Path.Length;
         if (!provisional) return false;
 
-        var end = cold.PathExact > 0 ? cold.Path[cold.PathExact - 1] : n.Position;
+        var end = MovementSystem.PathEnd(cold, n);
         return Vector2.Distance(new Vector2(end.X, end.Z), n.Goal) > reach;
     }
 
@@ -1158,7 +1158,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         var table = world.Characters;
         var next = table.Next;
         float dt = world.TickSeconds;
-        for (int i = 0; i < table.HighWater; i++)
+        foreach (int i in table.TaskSlots(CharacterTask.PickUp, CharacterTask.Loot))
         {
             ref var n = ref next[i];
             if (!n.Alive || n.Task is not ((byte)CharacterTask.PickUp or (byte)CharacterTask.Loot)) continue;
@@ -1884,6 +1884,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     void TakeLoot(World world, PlayerSeat seat, TakeLootItem take)
     {
         if (OpenLootPair(world, seat) is not var (i, t) || LootPartner(world, take.Receiver, i, t) is not { } receiver) return;
+        if (Factions.ClanShield.ShieldsNonCombat(world, i, t)) return;
         var table = world.Characters;
         var cold = table.Cold(receiver)!;
         var looter = table.Cold(i)!;

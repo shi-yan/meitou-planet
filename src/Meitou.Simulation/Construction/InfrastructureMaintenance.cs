@@ -56,6 +56,32 @@ sealed class InfrastructureMaintenance
     /// </summary>
     readonly Dictionary<string, bool> _turretRecords = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Real seconds between two looks for abandoned houses (their limit counts days), and between two looks for empty outposts while no building
+    /// changes (a camp plan's expiry and a bed's occupant change without one).
+    /// </summary>
+    const int LookSeconds = 60;
+
+    /// <summary>
+    /// When the next look for abandoned houses is due (Unix seconds).
+    /// </summary>
+    long _nextHouseLook;
+
+    /// <summary>
+    /// When the next look for abandoned buildings to auto-dismantle is due (Unix seconds).
+    /// </summary>
+    long _nextDismantleLook;
+
+    /// <summary>
+    /// When the next look for empty outposts is due whatever happens to the buildings (Unix seconds).
+    /// </summary>
+    long _nextOutpostLook;
+
+    /// <summary>
+    /// <see cref="BuildingRegistry.Revision"/> at the last look for empty outposts.
+    /// </summary>
+    long _outpostsSeenAt = -1;
+
     #endregion
 
     #region Entry points
@@ -68,10 +94,16 @@ sealed class InfrastructureMaintenance
     {
         if (world.Settings.Server is not { } rules) return;
 
-        if (rules.AbandonedHouseReclaimDays > 0 && world.SystemOf<PopulationSystem>()?.Data is { } data)
-            ReclaimAbandonedHouses(world, data, now, rules.AbandonedHouseReclaimDays);
+        var mode = world.Players.Mode;
+        float houseReclaimDays = rules.AbandonedHouseReclaimFor(mode);
+        if (houseReclaimDays > 0 && world.SystemOf<PopulationSystem>()?.Data is { } data)
+            ReclaimAbandonedHouses(world, data, now, houseReclaimDays);
 
-        if (rules.RemoveEmptyOutposts)
+        float dismantleDays = rules.AbandonedBuildingDismantleFor(mode);
+        if (dismantleDays > 0)
+            DismantleAbandonedBuildings(world, now, dismantleDays);
+
+        if (rules.RemoveEmptyOutpostsFor(mode))
             RemoveEmptyOutposts(world, now);
     }
 
@@ -83,10 +115,14 @@ sealed class InfrastructureMaintenance
     {
         if (world.Settings.Server is not { } rules) return;
 
-        bool gates = rules.NpcGateRepairHours > 0;
-        bool doors = rules.NpcDoorRepair;
-        bool buildings = rules.NpcBuildingRepairHours > 0;
-        bool turrets = rules.NpcTurretRepairHours > 0;
+        var mode = world.Players.Mode;
+        float gateHours = rules.NpcGateRepairFor(mode);
+        bool doors = rules.NpcDoorRepairFor(mode);
+        float buildingHours = rules.NpcBuildingRepairFor(mode);
+        float turretHours = rules.NpcTurretRepairFor(mode);
+        bool gates = gateHours > 0;
+        bool buildings = buildingHours > 0;
+        bool turrets = turretHours > 0;
         if (!gates && !doors && !buildings && !turrets) return;
 
         double now = world.GameHours;
@@ -100,10 +136,10 @@ sealed class InfrastructureMaintenance
         double dtHours = Math.Max(0, now - _lastGameHours);
         _lastGameHours = now;
 
-        if (gates) RepairNpcGates(world, now, rules.NpcGateRepairHours);
+        if (gates) RepairNpcGates(world, now, gateHours);
         if (doors) RepairNpcDoorsOvernight(world, now);
-        if (buildings && dtHours > 0) RepairNpcBuildings(world, dtHours, rules.NpcBuildingRepairHours, turrets);
-        if (turrets) RepairNpcTurrets(world, now, rules.NpcTurretRepairHours);
+        if (buildings && dtHours > 0) RepairNpcBuildings(world, dtHours, buildingHours, turrets);
+        if (turrets) RepairNpcTurrets(world, now, turretHours);
     }
 
     #endregion
@@ -298,32 +334,54 @@ sealed class InfrastructureMaintenance
     #region Abandoned city houses and empty outposts
 
     /// <summary>
-    /// Reclaims player-owned city houses whose owning clan has been inactive for at least <paramref name="days"/> real days.
+    /// Reclaims player-owned city houses whose owning clan has been inactive for at least <paramref name="days"/> real days. The clans are asked
+    /// first: the houses are looked through only while one is inactive that long.
     /// </summary>
-    static void ReclaimAbandonedHouses(World world, PopulationData data, long now, float days)
+    void ReclaimAbandonedHouses(World world, PopulationData data, long now, float days)
     {
+        if (now < _nextHouseLook) return;
+
+        _nextHouseLook = now + LookSeconds;
+        if (!world.Players.Factions.Any(f => f.Exists && world.Players.IsInactive(f, now, days))) return;
+
         var houses = world.Fixtures.TownHouses(world).ToList();
         foreach (string building in houses)
             world.Players.Reclaims.ReclaimAbandoned(world, data, building, now, days);
     }
 
     /// <summary>
-    /// Removes non-twin, non-hibernated player outposts once no meaningful structures remain, clearing the town link on any leftover temporary camp
-    /// items so they continue their normal expiry.
+    /// Automatically dismantles player-built buildings of solo, unallied factions inactive for at least <paramref name="days"/> real days, moving
+    /// refunded ingredients into each faction's claimable <see cref="DismantleStash"/>.
     /// </summary>
-    static void RemoveEmptyOutposts(World world, long now)
+    void DismantleAbandonedBuildings(World world, long now, float days)
     {
-        List<PlayerTown>? empty = null;
-        foreach (var town in world.Buildings.Towns)
+        if (now < _nextDismantleLook) return;
+
+        _nextDismantleLook = now + LookSeconds;
+        if (world.SystemOf<ConstructionSystem>() is not { } construction) return;
+
+        foreach (var faction in world.Players.Factions)
         {
-            if (town.Twin || world.Buildings.IsTownHibernated(town.Number)) continue;
-            if (HasMeaningfulSite(world, town, now)) continue;
+            if (!world.Players.IsInactive(faction, now, days) || !world.Players.IsSoloWithoutAllies(faction)) continue;
 
-            (empty ??= []).Add(town);
+            construction.DismantleAbandoned(world, faction);
         }
+    }
 
-        if (empty is null) return;
+    /// <summary>
+    /// Removes non-twin, non-hibernated player outposts once no meaningful structures remain, clearing the town link on any leftover temporary camp
+    /// items so they continue their normal expiry. Looks when a building has changed since the last look, else every <see cref="LookSeconds"/>.
+    /// </summary>
+    void RemoveEmptyOutposts(World world, long now)
+    {
+        if (world.Buildings.Revision == _outpostsSeenAt && now < _nextOutpostLook) return;
 
+        _outpostsSeenAt = world.Buildings.Revision;
+        _nextOutpostLook = now + LookSeconds;
+        var kept = TownsInUse(world, now);
+        var empty = world.Buildings.Towns
+            .Where(town => !town.Twin && !kept.Contains(town.Number) && !world.Buildings.IsTownHibernated(town.Number))
+            .ToList();
         foreach (var town in empty)
         {
             foreach (var site in world.Buildings.All)
@@ -334,18 +392,20 @@ sealed class InfrastructureMaintenance
     }
 
     /// <summary>
-    /// Whether <paramref name="town"/> still contains any meaningful or occupied site (partially built structures always count).
+    /// The numbers of the towns that still contain a meaningful or occupied site (partially built structures always count), from one pass over the
+    /// sites where asking each town alone walks them all for every town.
     /// </summary>
-    static bool HasMeaningfulSite(World world, PlayerTown town, long now)
+    static HashSet<int> TownsInUse(World world, long now)
     {
+        double gameHours = world.GameHours;
+        var used = new HashSet<int>();
         foreach (var site in world.Buildings.All)
         {
-            if (site.Town != town.Number) continue;
-            if (SiteLifetime.IsMeaningful(site, now)) return true;
-            if (Occupied(world, site)) return true;
+            if (site.Town == 0 || used.Contains(site.Town)) continue;
+            if (SiteLifetime.IsMeaningful(site, now, gameHours) || Occupied(world, site)) used.Add(site.Town);
         }
 
-        return false;
+        return used;
     }
 
     /// <summary>

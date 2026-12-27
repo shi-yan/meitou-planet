@@ -167,6 +167,13 @@ public sealed partial class DialogueSystem
     /// </summary>
     bool ConversationEffect(World world, Conversation c, DialogueEffect effect, CharacterId me, CharacterCold? mc, CharacterId target)
     {
+        // One the server's vendor respawn replaced serves nobody more (Meitou); its trade does not open either (TradeSystem.CanOpen).
+        if (mc is { FormerVendor: true } && DialogueSet.IsService(effect.Action))
+        {
+            c.Ended = true;
+            return true;
+        }
+
         switch (effect.Action)
         {
             case DialogueActions.Trade:
@@ -525,7 +532,7 @@ public sealed partial class DialogueSystem
         if (world.Squads.Find(mc.SquadId) is not { Leader: { IsNone: false } leader }) return;
 
         string who = $"{EventLog.Who(world, leader)} to {EventLog.Who(world, target)}";
-        if (OpenWithNpc(leader) is not null)
+        if (OpenWithNpc(leader) is { Ended: false })
         {
             world.DialogueLines.Line(world, "walkup", $"{who}: DA 2 ignored, already talking");
             return;

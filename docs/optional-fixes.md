@@ -9,8 +9,8 @@ original's behaviour), or is to get one.
   with 64668, whose `target race` is Skeleton. A Talk from an organic character passes it through a Skeleton squad mate, but the talk stays with
   the talker ([player conversation](game/dialogue.md#player-conversation), [retargeting](game/dialogue.md#retargeting)). The reply 64669
   ("Yeah, my parts are wearing out" / "Yeah, I need some fixing") has no conditions, so the organic talker says it.
-- **Fix**: hide that reply when the speaker's race is not a robot and none of its limbs is replaced, as DC 79 HAS_ROBOT_LIMBS tests. Alternatively,
-  hand the conversation to the squad mate the opening line's search found.
+- **Fix** (Fixes setting "Hide robot replies from organics", `World.RobotReplyFix`, on by default): hide player replies to a robot-only line when
+  the speaker's race is not a robot and none of its limbs is replaced, as DC 79 HAS_ROBOT_LIMBS tests.
 
 ## Building window over the extended information panel (#1544)
 
@@ -134,10 +134,7 @@ original's behaviour), or is to get one.
 
 - **Original** (**Verified** by the TaskData tables, [animals in beds](game/ai-tasks.md#animals-in-beds)): no row of the animal repertoire provides
   not-in-bed, so an animal laid in a bed knocked out lies on once it wakes, fights nobody and is hit freely (the "gorillo boxing" exploit).
-- **Fix** (Fixes setting "Animals get out of bed to fight", `World.AnimalBedFix`, on by default): while its danger score is above 0 (the bed danger
-  that gets a person up through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home), an animal in a bed plans the
-  get-out-of-bed rows as a person does (`Repertoire.CanLeaveBed`, `Repertoire.ProvidersOf`) and gets up to fight; out of danger it lies on as in the
-  original, so an animal laid in a bed to heal stays there.
+- **Fix** (Fixes setting "Animals get out of bed to fight", `World.AnimalBedFix`, on by default): an NPC's animal leaves a bed when its danger score is above 0 (the bed danger that gets a person up through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home). A player's animal leaves it when somebody attacks it, on an order, and for its jobs or by itself once every part of its body that can heal is above 0.9 of its maximum (#3724; **engine choice**, as is that an enemy it only senses does not get a wounded one up); a wounded one laid in a bed stays there although it has a job such as Follow or Bodyguard (#3844). Damaged robotic parts count only in a Skeleton repair bed that has power, the one bed that repairs them; a crushed limb never counts. A code mod can keep a healed one lying (`IBedRestFilter`, [modding](modding.md)). Else it lies on as in the original (`Repertoire.CanLeaveBed`, `Repertoire.ProvidersOf`).
 
 ## Squads stand by their relaxing leader (#2203)
 
@@ -185,6 +182,18 @@ original's behaviour), or is to get one.
   300 or more ticks apart he thanked, followed and joined.
 - **Fix** (Fixes setting "Freed prisoners always thank you", `World.FreedThanksFix`, on by default): event 13 goes through the cut-in
   (`DialogueSystem.ThanksCutIn`, `CutIn`), which ends the freed character's own conversation still running and then fires the event.
+
+## A raid led by a prisoner (#4000)
+
+- **Original** (**Observed**, read in the decompile of 1.0.68 `kenshi_x64.exe`, not played): a campaign starts when one of its `special leader`s is
+  alive and free (`FUN_1409c4ed0`), but the gathering takes the first one in the list who is in the world (`FUN_1409c5040`), without asking whether
+  he is a prisoner, and makes the new squads at his place (`FUN_1409c4150`). `HN Assault (Phoenix kidnap) valtena alive` lists Seta before
+  Valtena, so with Seta in the player's cage and Valtena free the raid appears round the cage, inside closed walls, and follows whoever carries
+  Seta ([campaigns](game/factions-squads-towns.md#campaigns)).
+- **Fix** (Fixes setting "Prisoners don't lead raids", `World.CaptiveLeaderFix`, on by default): `PopulationSystem.GatherLeader` passes over a
+  leader whose unique state is 2 (imprisoned), the state the world states read, and the next one leads. With nobody left the squads gather as for
+  a campaign without a special leader. A raid already gathered keeps its leader, also when he is captured on the way. Off keeps the
+  original's choice.
 
 ## Slave hunger flickers at the floor (#756, #1931)
 
@@ -295,7 +304,7 @@ original's behaviour), or is to get one.
   player-crafted copies wearing a faction dye show those pieces undyed.
 - **Observed** in Meitou (Advanced, "Dye all colourable player gear"). Off respects `dont colorise`. Per item lets player factions opt in
   on individual pieces with a colour map. On shows dye on all such player gear by default. Normally dyeable gear starts enabled in all modes.
-  The drop below the inventory eye toggles dye on that item. Its explicit choice (`meitou dye`) travels with it and overrides client defaults
+  The drop below the inventory eye toggles dye on that item; resetting custom faction dye or disabling faction dye on a normally colourable item restores the item record's own `color` (e.g. Thieves' Backpack black, #3702) instead of leaving it undyed. Its explicit choice (`meitou dye`) travels with it and overrides client defaults
   for everyone who sees it, including when PvP reveals hidden gear. The eye still controls whether the gear itself is visible.
   On servers, `--dye-all-gear <off|per-item|on>` (`dyeAllGear` in `meitou.server.json`, default `per-item`) overrides this setting for every
   client (`WorldRules.DyeAllGear`, shown as "Overridden by host", to the host as "Set when hosting starts"), and `off` blocks enabling dye on
@@ -311,3 +320,42 @@ original's behaviour), or is to get one.
   navmesh counts it shut) stops the line of fire, the closing ray and bolts as a building does, an upright rectangle at its closed place
   (`GateLeaves`, `CombatSystem.ShotHit`): a crossbowman walks closer instead, a turret holds, a bolt lands on the leaf. Other doors and sight are
   unchanged. The server's value rules in multiplayer. Off keeps the original's shots.
+
+## Prosthetic unarmed damage bonus does nothing
+
+- **Original** (**Verified** in `docs/game/character-stats.md` "Limb replacements and robots" and `docs/game/combat.md` "Weapons and damage"): a
+  LIMB_REPLACEMENT's `unarmed damage bonus` (and `unarmed damage bonus 1`) is read into the limb item and shown on its tooltip as
+  `-Unarmed damage bonus`, but no unarmed combat formula reads it.
+- **Fix** (Fixes setting "Prosthetic unarmed damage bonus", `World.LimbUnarmedDamageFix`, on by default): `MedicalState.UnarmedDamageBonus` sums the
+  truncated int bonus across all fitted arm and leg prosthetics, and `DamageFormulas.Unarmed` adds it to the fist blow's total before clamping to 1,
+  splitting cut and blunt, and applying multipliers (used by combat hits, executions, door bashes and the HUD damage figure). Off leaves the bonus
+  unused, as in the game.
+
+## Dogs run off with limbs (#3726, #3935)
+
+- **Original** (**Verified**, decompile of 1.0.68 `kenshi_x64.exe`): a dog with a severed limb in its mouth plays in random legs of 1000 to 1400
+  from where it is (`Task_DogLimbRunningPlay`, update `FUN_140336820`), with nothing that holds it near its squad, and neither the fetching
+  (`FUN_1409993a0`) nor the play's nor the chase's desire (`FUN_140599720`, `FUN_140599800`) reads the Hold order. The Bonedog race lists the three
+  goals as urgent, which the chooser weighs before orders and jobs ([dogs' limb play](simulation.md)). So the player's young dogs (age up to 0.95;
+  grown ones only fetch a limb to eat when hungry) run far off with limbs, on Hold too.
+- **Fix** (Fixes setting "Player dogs play near their squad and obey Hold", `World.DogPlayLeashFix`, on by default): a player's dog plays in legs of
+  80 to 180 round its nearest awake squad mate (`CaptiveSystem.StepPlay`), and on Hold it fetches no limb, does not play and chases no other dog
+  (`HeldFromPlay`). Animals of others always keep the original's rules. Off keeps them for the player's too.
+
+## A leftover that does not fit stops a bench (#3932)
+
+- **Original** (**Observed**, read in the decompile of 1.0.68 `kenshi_x64.exe`, not played): a worker at a bench whose output is full empties it by
+  `Task_EmptyMachine` (`FUN_14033cd10`): of the finished item and the leftover ingredients it takes the first one a storage of the town wants. With no
+  room for that one the task fails (`FUN_14050c890`, `+0x26d`) and is planned again the same way (`FUN_14050d080`). So with no storage for the
+  finished item, a storage for the leftover and a pack too full for the leftover, the worker never takes the finished item, though that would
+  fit, and the bench stands still ([bench take](game/buildings-production.md)).
+- **Fix** (Fixes setting "Workers skip leftovers that don't fit", `World.LeftoverSkipFix`, on by default): `ProductionSystem.TakeWanted`
+  passes over a wanted item the worker has no room for and, with none left it can take, takes the finished item before another leftover, so the
+  bench gets room. Off keeps the original's choice.
+
+## Groups split up and leave slow members behind
+
+- **Original** (**Observed** in play): each character of a move order searches for itself, so a group can take different ways round an obstacle.
+  In Group speed all are given the slowest one's top speed, but a race with a low acceleration (Garru) reaches it much later and stays behind.
+- **Fix** (Fixes settings "Groups keep to one route", "Groups wait for slow members" and "Everyone starts and turns alike",
+  `UserConfig.GroupTravel`, on by default, not on servers): [group travel](game/group-travel.md).

@@ -283,21 +283,21 @@ static partial class WorldFrame
             return;
         }
 
-        var inputs = WeatherEffectInputs(weather, camera.Eye);
+        var inputs = WeatherEffectInputs(weather, camera.Centre);
         if (inputs.Camera.Effects.Count == 0 && inputs.Regions.Count == 0 && gpu.Particles is null) return;
         var particles = gpu.Particles ??= gpu.MakeParticles();
-        FeedWeatherEffects(particles, weather, camera.Eye, inputs, ref gpu.WeatherAreas, ref gpu.ParticleAreaColour);
+        FeedWeatherEffects(particles, weather, camera.Centre, inputs, ref gpu.WeatherAreas, ref gpu.ParticleAreaColour);
     }
 
     /// <summary>
-    /// The weather's effect inputs at <paramref name="eye"/>: a forced weather's one input everywhere, else the camera weather's camera-centric
-    /// effects and every nearby region's spatial effects.
+    /// The weather's effect inputs at the camera's <paramref name="centre"/>: a forced weather's one input everywhere, else the camera weather's
+    /// camera-centric effects and every nearby region's spatial effects.
     /// </summary>
-    internal static (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) WeatherEffectInputs(WorldWeather weather, Vector3 eye)
+    internal static (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) WeatherEffectInputs(WorldWeather weather, Vector3 centre)
     {
         if (weather.World.ForcedWeather is not null) return (weather.EffectInput(), []);
 
-        return (weather.CameraEffectInput(), weather.NearbyRegionInputs(eye));
+        return (weather.CameraEffectInput(), weather.NearbyRegionInputs(centre));
     }
 
     /// <summary>
@@ -310,29 +310,30 @@ static partial class WorldFrame
     }
 
     /// <summary>
-    /// Hands <paramref name="groups"/> the weather's effect <paramref name="inputs"/> (the renderer's particles and a <c>--no-gpu</c> run's
-    /// groups); under a forced weather the area the eye is in first, which <paramref name="areasSeen"/> and <paramref name="colourSeen"/> remember.
+    /// Hands <paramref name="groups"/> the weather's effect <paramref name="inputs"/> (the renderer's particles and a <c>--no-gpu</c> run's groups);
+    /// under a forced weather the area the camera's centre is in first, which <paramref name="areasSeen"/> and <paramref name="colourSeen"/>
+    /// remember.
     /// </summary>
-    internal static void FeedWeatherEffects(IEffectGroups groups, WorldWeather weather, Vector3 eye,
+    internal static void FeedWeatherEffects(IEffectGroups groups, WorldWeather weather, Vector3 centre,
         (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) inputs, ref WeatherAreas? areasSeen, ref int colourSeen)
     {
         if (weather.World.CameraOnMap && weather.World.ForcedWeather is not null)
-            FollowArea(groups, weather.World.Areas, eye, ref areasSeen, ref colourSeen);
+            FollowArea(groups, weather.World.Areas, centre, ref areasSeen, ref colourSeen);
         groups.SetWeather(inputs.Camera);
         groups.SetRegionWeathers(inputs.Regions);
     }
 
     /// <summary>
-    /// The groups' area follows the weather world's map at the eye, area patches included: a patch changes the area even where the colour under the
-    /// camera stays.
+    /// The groups' area follows the weather world's map at the camera's centre, area patches included: a patch changes the area even where the colour
+    /// under the camera stays.
     /// </summary>
-    static void FollowArea(IEffectGroups groups, WeatherAreas areas, Vector3 eye, ref WeatherAreas? areasSeen, ref int colourSeen)
+    static void FollowArea(IEffectGroups groups, WeatherAreas areas, Vector3 centre, ref WeatherAreas? areasSeen, ref int colourSeen)
     {
-        var (cx, cz) = WeatherAreas.CellOf(eye.X, eye.Z);
+        var (cx, cz) = WeatherAreas.CellOf(centre.X, centre.Z);
         if (!WeatherAreas.InMap(cx, cz) || areas.ColourOf(cx, cz) is var colour && colour == colourSeen && ReferenceEquals(areas, areasSeen)) return;
 
         (areasSeen, colourSeen) = (areas, colour);
-        groups.World.Area = RegionArea.At(areas, eye.X, eye.Z);
+        groups.World.Area = RegionArea.At(areas, centre.X, centre.Z);
     }
 
     /// <summary>
@@ -506,6 +507,11 @@ static partial class WorldFrame
         LargeFoliageRangeSlider = "Large foliage range (F6 Meitou)",
         ImpostorDistanceSlider = "Impostor distance (F7 Meitou)",
         LargeImpostorDistanceSlider = "Large impostor distance (F7 Meitou)",
+        ImpostorVegetationSwitch = "Impostor vegetation",
+        ImpostorRocksSwitch = "Impostor rocks",
+        ImpostorRuinsSwitch = "Impostor ruins",
+        ImpostorDebrisSwitch = "Impostor debris",
+        ImpostorResourcesSwitch = "Impostor resources",
         MediumFoliageRangeSlider = "Medium foliage range",
         SmallFoliageRangeSlider = "Small foliage range",
         GrassDistanceSlider = "Grass draw distance x",
@@ -1385,6 +1391,7 @@ static partial class WorldFrame
         {
             toggles.Add(GrassCover(farGrass));
             toggles.Add(NearTreeFade(farGrass));
+            AddImpostorGroupToggles(toggles, farGrass);
         }
         if (g.Surfaces is { } wetWorld)
         {
@@ -1458,6 +1465,24 @@ static partial class WorldFrame
 
         // The traced sun shadows' grass, a plain on / off row; it acts while the sun is traced.
         toggles.Add(new Toggle(TracedGrassSwitch, () => post.Options.TracedGrass, v => post.Options.TracedGrass = v));
+    }
+
+    /// <summary>
+    /// Per-group impostor toggles (<see cref="Impostors.ImpostorGroup"/>), plain on / off rows; they act while Far impostors is on.
+    /// </summary>
+    internal static void AddImpostorGroupToggles(List<Toggle> toggles, FoliageRenderer foliage)
+    {
+        var groups = foliage.ImpostorGroups;
+        var rows = new[]
+        {
+            (ImpostorVegetationSwitch, Impostors.ImpostorGroup.Vegetation),
+            (ImpostorRocksSwitch, Impostors.ImpostorGroup.Rocks),
+            (ImpostorRuinsSwitch, Impostors.ImpostorGroup.Ruins),
+            (ImpostorDebrisSwitch, Impostors.ImpostorGroup.Debris),
+            (ImpostorResourcesSwitch, Impostors.ImpostorGroup.Resources),
+        };
+        foreach (var (label, group) in rows)
+            toggles.Add(new Toggle(label, () => groups.Enabled(group), v => groups.SetEnabled(group, v)));
     }
 
     /// <summary>

@@ -178,7 +178,8 @@ public static class RowStates
     /// <summary>
     /// 1 isAtLocation of a point target (<c>FUN_1405a2450</c>, <b>Verified</b>): false at the zero point; else the mover is done
     /// (<c>CharMovement</c> slot 12 <c>FUN_14065edb0</c>: no path, or a finished one and not moving; Meitou: no path followed, asked for or on its
-    /// way) or the character stands within flat squared distance 144 of the point and less than 20 above or below it.
+    /// way) or the character stands within flat squared distance 144 of the point and less than 20 above or below it. A walk held at a locked door
+    /// (<see cref="CharacterCold.DoorWay"/>) is not done: the door rows are steps in front of it.
     /// </summary>
     static bool AtPoint(World world, int slot, in RowTarget target)
     {
@@ -186,8 +187,7 @@ public static class RowStates
         if (point == Vector3.Zero && target.Face is null) return false;
 
         ref readonly var n = ref world.Characters.Next[slot];
-        const MoveFlags walking = MoveFlags.HasPath | MoveFlags.NeedPath | MoveFlags.Pending;
-        if (((MoveFlags)n.Flags & walking) == 0) return true;
+        if ((n.Flags & (ushort)MoveFlags.OnItsWay) == 0) return true;
 
         if (!(MathF.Abs(point.Y - n.Position.Y) < AtHeight)) return false;
         if (target.Face is { } face)

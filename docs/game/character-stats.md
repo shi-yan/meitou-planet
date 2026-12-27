@@ -207,9 +207,10 @@ one not at all (UWE's Prototype Skeleton Repair Bed has `output rate` 0.13, `pow
 state 1; hunger takes `bed hunger rate` in state 1 or KO or dead. State 2 (held in a cage) doubles the organic rate; a
 third x2 (both rates) needs a character slot 0x248 that returns 0 for `Character` and `CharacterHuman`.
 Meitou: `BodySystem.BedOf`, the bed fixture a character is held in (`BedSystem`) or an AI sleeps at; `RepairShare` the bed machine's
-`Health` x `Power` (1 for a town's placed bed, which has no machine). A multiplayer server (not the original's) multiplies a BF_BED's value by
-`--bedroll-heal-rate` when its clip is `sleeponfloor`, else by `--bed-heal-rate` (both 2 by default; `World.BedHealRate`), so the organic rate and the
-"Recovery rate" tooltip; it stacks with the Healing rate setting. Repair beds and blood recovery keep their rates.
+`Health` x `Power` (1 for a town's placed bed, which has no machine). A BF_BED's value is multiplied by `World.BedHealRate` (Advanced settings
+"Bedroll healing" when its clip is `sleeponfloor`, else "Bed healing"; `meitou.user.json` `bedrollHealRate` / `bedHealRate`, both 1 by default,
+0.25-10, live world settings in multiplayer too), scaling the organic rate and the "Recovery rate" tooltip and stacking with the Healing rate
+setting. Repair beds and blood recovery keep their rates.
 
 ### Blood and KO
 
@@ -442,7 +443,7 @@ trunc(max(base,section-min)*section-mult); a section flag forces base1 (flag sco
 **Verified** (decompile of the aggregates `FUN_140644e60`, read through `scoreFirstAidNeed` `FUN_140643ca0`; constants read from the exe). Medical `+0xac` (organic) and `+0xa8` (robot) are recomputed with the other aggregates;
 a dead patient reads -0.1 (`DAT_1416bc158`). Per part pct = 100 / M x (flesh + bandage) (M as [part state](#per-part-state-medicalsystemhealthpartstatus)). Organic parts (no robot race, no fitted limb) and robotic ones are taken apart,
 each with the least pct over its vital parts (`+0x32`) and over all of them (the organic minimum is `worstDamage` +0xa4); each x 0.01, 1 above 0.999. need = max(0.5 x (1 - worst), 1 - worst vital). The blood term
-(1 - blood / max blood) x max(0, bleeding `+0x78` - 1.5 x extra blood loss from bodyparts) x 10 replaces it, for a robot race in the robot score and otherwise in the organic one, when larger and above 0.2. Everything bandaged
+(1 - blood / max blood) x max(0, bleeding `+0x78` - 1.5 x extra blood loss from bodyparts) x 10 replaces it, for a robot race in the robot score and otherwise in the organic one, when larger and above 0.2. Here `extra blood loss from bodyparts` is the character's per-tick stump blood-loss sum (`MedicalState.ExtraBloodLoss`, 0 with no bleeding stump — not the global `CONSTANTS` value `1.0`). Everything bandaged
 is 0. The player's quick right click and the medic finders treat above 0.01 (`DAT_141682ad8`) as needing aid. Meitou: `MedicalState.FirstAidNeed`; the snapshot's `NeedsAid` / `NeedsRobotAid` are these tests, for every character.
 
 ### Splints
@@ -958,6 +959,8 @@ replaced, 3 crushed) and the fitted item (holder `FUN_1400cd3f0`; **Verified** b
 
 The limb's setup (`FUN_1400ce2d0`, **Verified**) reads only its own slot's row, so a field of the other row does nothing and gets no tooltip row: the
 Economy Arm's `athletics mult 1` 1.4 is a value the record keeps from its defaults. Meitou: `LimbReplacement.Multiplier` (#3490).
+With Fixes "Prosthetic unarmed damage bonus" (`World.LimbUnarmedDamageFix`, on by default), Meitou sums `unarmed damage bonus` across fitted arms and
+legs into unarmed blow damage; off ignores it as the original does ([optional-fixes](../optional-fixes.md#prosthetic-unarmed-damage-bonus-does-nothing)).
 
 Part HP is `HP` to `HP 1` by quality (level x 0.01), rounded to the nearest 5, half up (**Verified**, `FUN_1400ce2d0` -> `FUN_1409b2310` with 5; 70..200 at level 95 gives 195).
 A race switched in the character creator (`setRace` -> `FUN_14064dd10`, **Verified** by decompile) rebuilds the parts fresh from the new race's
@@ -980,7 +983,7 @@ and a consumer that reads the same offset):
 | `hunger rate` | multiplier of starvation speed | +0x70 | `FUN_1408837a0`, `FUN_14064da70` |
 | `min blood`, `max blood` | blood at weakest / strongest | +0x50 / +0x54 | `FUN_1406440a0` |
 | `speed min skill`, `speed max skill` | run speed at athletics 0 / 100 | +0x4c / +0x48 | `FUN_140883db0` |
-| `walk speed`, `swim speed mult`, `swim offset`, `water avoidance` | movement; water avoidance a becomes a + 1 if a >= 0 else 1 / (1 - a) | +0x64, +0x60, +0x68, +0x6c | `FUN_140886460`, pathfinding |
+| `walk speed`, `swim speed mult`, `swim offset`, `water avoidance` | movement; `swim offset` used by `AnimationClassAnimal` `FUN_1405b57d0` (humans use `FUN_1405b5590`, [pathfinding](pathfinding.md#water-states)); water avoidance a becomes a + 1 if a >= 0 else 1 / (1 - a) | +0x64, +0x60, +0x68, +0x6c | `FUN_140886460`, pathfinding |
 | `vision range mult` | detection range: outdoor vision range = 1500 x this ([perception.md](perception.md#sight)) | +0x74 | AI |
 | `is robot`, `swims`, `carriable`, `single gender`, `gigantic`, `vampiric`, `no hats`, `no shirts`, `no shoes`, `cant enter buildings` (stored inverted) | flags | +0x7c, +0x79, +0x7a, +0x7b, +0x78, +0x7d, +0x7e, +0x7f, +0x80, +0x9c | many |
 

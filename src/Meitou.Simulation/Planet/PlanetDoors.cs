@@ -29,7 +29,7 @@ internal sealed class PlanetDoors(LockSystem locks) : IPausedCommandHandler
     public void SlowWorld(World world)
     {
         locks.SyncPlayerBuildings(world);
-        world.Fixtures.StepDoors(world.TickSeconds, world.Offline, world);
+        world.Fixtures.StepDoors(world.TickSeconds);
         LockSystem.HoldAtLeaves(world);
         if (world.Tick % LockSystem.WalkerEveryTicks != 0) return;
 

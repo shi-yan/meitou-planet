@@ -254,7 +254,7 @@ static class ClanBuildingSave
             : site.Town == 0 && site.ForeignTown is { } kept
                 ? kept
                 : Hand.Null;
-        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, townHand, world);
+        BuildingSave.WriteSiteKeys(state, site, clanId, Hand.Null, townHand, world, data.Db);
         BuildingSave.WriteTownSiteKey(world, site, state);
         BuildingSave.WriteDoors(state, site, world.Fixtures, data.Db);
 
@@ -444,7 +444,7 @@ static class ClanBuildingSave
             };
             int townSite = state.Bools.GetValueOrDefault(BuildingSave.TownBuiltKey) ? BuildingSave.ResolveTownSite(state, saved.Position, data) : -1;
             var levelTown = (uint)townSite < (uint)data.Sites.Count ? data.Sites[townSite].Town : null;
-            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, levelTown);
+            var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, levelTown, data.Db);
             foundations?.Add(site, state);
             if (site.TownBuilt) site.TownSiteIndex = townSite;
             world.Buildings.Add(site);

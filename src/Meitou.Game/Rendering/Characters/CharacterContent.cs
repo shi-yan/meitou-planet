@@ -197,6 +197,11 @@ internal sealed class PartMaterial
     /// </summary>
     public bool SeeThrough;
     /// <summary>
+    /// An EMISSIVE item material (<c>MATERIAL_SPEC</c> <c>material type</c> 4): the normal map's alpha masks the glow (<c>1 - alpha</c>) instead
+    /// of clipping worn clothing.
+    /// </summary>
+    public bool Emissive;
+    /// <summary>
     /// A code mod's character surface hook that runs on the part (<see cref="CharacterSurfaceHooks"/>): its number + 1, 0 for none.
     /// </summary>
     public int SurfaceHook;
@@ -212,6 +217,10 @@ internal sealed class PartMaterial
     /// A person's hair or beard: the strand highlights of the <c>chars2</c> switch.
     /// </summary>
     public bool Strands;
+    /// <summary>
+    /// An animal's body: the original draws it with its creature shader.
+    /// </summary>
+    public bool Animal;
 
     /// <summary>
     /// A procedurally fitted hair mesh (<see cref="HairFit"/>): vertex colour W carries per-vertex interior shadowing AO beneath hats and hoods.
@@ -632,6 +641,10 @@ internal sealed class CharacterContent : IDisposable
     /// The races already named in <see cref="Messages"/> for having no body texture, by string id.
     /// </summary>
     readonly HashSet<string> _untexturedRaces = new(StringComparer.Ordinal);
+    /// <summary>
+    /// The items already named in <see cref="Messages"/> for a mesh file that is not found, by string id and mesh field.
+    /// </summary>
+    readonly HashSet<(string Record, string Field)> _missingParts = [];
     /// <summary>
     /// The game data the content was made from.
     /// </summary>
@@ -2560,7 +2573,12 @@ internal sealed class CharacterContent : IDisposable
         HairFit.Spec? hairFit)
     {
         var path = FindMesh(part.Mesh);
-        if (path is null) return;
+        if (path is null)
+        {
+            WarnMissingPart(part);
+            return;
+        }
+
         bool shared = part.Mode == AttachMode.SharedSkeleton;
         var limbs = shared ? partLimbs : null;
 
@@ -2981,6 +2999,7 @@ internal sealed class CharacterContent : IDisposable
             HasShirtColour = colour is not null,
             // Animals: fur and hide; a robot race (RACE `is robot`, skeletons) is off by default (docs/character-renderer.md "Skin").
             Skin = c.Animal is null,
+            Animal = c.Animal is not null,
             Mechanical = c.Race.GetBool("is robot"),
             SkinDefault = CharacterRenderer.SkinByDefault(c.Race),
             Race = c.Race.StringId,
@@ -3021,6 +3040,27 @@ internal sealed class CharacterContent : IDisposable
     }
 
     /// <summary>
+    /// Says once per item and mesh field that the file it names is not in the install, so the item is not drawn though it still hides what lies
+    /// under it, and which mods define or change it: a mod that repeats another's item keeps the old file name after that mod renames the file.
+    /// </summary>
+    void WarnMissingPart(CharacterPart part)
+    {
+        if (!_missingParts.Add((part.Record.StringId, part.Field))) return;
+
+        WarningLines.Add(Messages,
+            $"'{part.Record.Name}' {part.Record.StringId} is not drawn: its {part.Field} file {part.Mesh} is not found{FromMods(part.Record)}");
+    }
+
+    /// <summary>
+    /// The mods that define or change <paramref name="record"/>, in brackets for the end of a log line; empty when none is known.
+    /// </summary>
+    string FromMods(GameRecord record)
+    {
+        string mods = string.Join(", ", _db.ModsOf(record));
+        return mods.Length > 0 ? $" (from, in load order: {mods})" : "";
+    }
+
+    /// <summary>
     /// Says once per race that it names no body texture, so its bodies are drawn plain white, and which mods define or change it: a mod that
     /// repeats another's race with the field empty takes the texture away.
     /// </summary>
@@ -3028,9 +3068,7 @@ internal sealed class CharacterContent : IDisposable
     {
         if (!_untexturedRaces.Add(c.Race.StringId)) return;
 
-        string mods = string.Join(", ", _db.ModsOf(c.Race));
-        string from = mods.Length > 0 ? $" (from, in load order: {mods})" : "";
-        WarningLines.Add(Messages, $"race '{c.Race.Name}' {c.Race.StringId} has no body texture{from}: drawn white");
+        WarningLines.Add(Messages, $"race '{c.Race.Name}' {c.Race.StringId} has no body texture{FromMods(c.Race)}: drawn white");
     }
 
     /// <summary>
@@ -3255,7 +3293,9 @@ internal sealed class CharacterContent : IDisposable
             m.Colour2 = new Vector4(CharacterAppearance.Rgb(dye.GetInt("color 2")), item.GetFloat("paint factor 2"));
         }
 
-        m.ClipOnNormalAlpha = worn && Tex(spec, "normal map") is not null;
+        bool emissive = spec.Type == FcsRecordType.MaterialSpec && spec.GetInt("material type") == 4;
+        m.Emissive = emissive;
+        m.ClipOnNormalAlpha = worn && !emissive && Tex(spec, "normal map") is not null;
         m.DoubleSided = spec.GetInt("material type") == 2;
         SetOpacityMap(m, spec);
         return m;

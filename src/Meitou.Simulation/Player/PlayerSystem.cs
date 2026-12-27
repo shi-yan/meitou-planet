@@ -16,6 +16,12 @@ namespace Meitou.Simulation.Player;
 public sealed record RenameFactionCommand(string Name) : SimCommand;
 
 /// <summary>
+/// Sets or clears the player faction's custom 3-letter tag shown before player names in multiplayer: <paramref name="Tag"/> is trimmed and cut to
+/// <see cref="PlayerSystem.FactionTagLength"/> letters or digits, or null/empty to revert to the first three letters of the faction's name.
+/// </summary>
+public sealed record SetFactionTagCommand(string? Tag) : SimCommand;
+
+/// <summary>
 /// Sets or clears the player faction's custom uniform dye colour (Meitou UI faction colour picker): <paramref name="ColourId"/> is a
 /// <c>COLOR_DATA</c> id (including synthetic <see cref="Meitou.Data.Gameplay.ItemColours.CustomPrefix"/> ids), or null/empty to clear.
 /// </summary>
@@ -115,6 +121,37 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     public const int FactionNameLength = 64;
 
     /// <summary>
+    /// The maximum number of letters or digits in a faction's multiplayer tag (<see cref="PlayerFaction.FactionTag"/>).
+    /// </summary>
+    public const int FactionTagLength = 3;
+
+    /// <summary>
+    /// The default 3-letter faction tag derived from <paramref name="factionName"/>: up to <see cref="FactionTagLength"/> leading letters or
+    /// digits in uppercase, skipping spaces and punctuation (empty when none exist).
+    /// </summary>
+    public static string DefaultFactionTag(string? factionName) => NormalizeFactionTag(factionName) ?? "";
+
+    /// <summary>
+    /// Extracts up to <see cref="FactionTagLength"/> letters or digits from <paramref name="text"/> in uppercase; null when none remain.
+    /// </summary>
+    public static string? NormalizeFactionTag(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        var sb = new System.Text.StringBuilder(FactionTagLength);
+        int count = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!System.Text.Rune.IsLetterOrDigit(rune)) continue;
+
+            sb.Append(System.Text.Rune.ToUpperInvariant(rune));
+            if (++count >= FactionTagLength) break;
+        }
+
+        return count == 0 ? null : sb.ToString();
+    }
+
+    /// <summary>
     /// The name the first player's faction goes by: the rename, else the data's.
     /// </summary>
     public string? PlayerFactionName(World world) => PlayerFactionName(world.Players.Factions[0]);
@@ -152,6 +189,23 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     }
 
     /// <summary>
+    /// Sets or clears <paramref name="faction"/>'s 3-letter multiplayer tag (<see cref="SetFactionTagCommand"/>).
+    /// </summary>
+    internal void SetFactionTag(World world, PlayerFaction faction, string? text)
+    {
+        if (!faction.Exists) return;
+
+        string? normalized = NormalizeFactionTag(text);
+        if (normalized is not null && PlayerNames.ScriptError(world, normalized) is { } error)
+        {
+            world.Post(faction, error);
+            return;
+        }
+
+        faction.FactionTag = normalized;
+    }
+
+    /// <summary>
     /// Sets or clears <paramref name="seat"/>'s faction custom uniform dye (<see cref="SetFactionColourCommand"/>), updating every faction
     /// member's undyed or previously faction-dyed worn items and refreshing their looks.
     /// </summary>
@@ -173,7 +227,7 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
         string newEffective = next ?? fallback;
         faction.FactionColour = next;
 
-        RedyeFactionMembers(world, faction, oldEffective, newEffective);
+        RedyeFactionMembers(world, faction, oldEffective, newEffective, reset: next is null);
     }
 
     /// <summary>
@@ -195,15 +249,19 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
 
         item.DyeEnabled = dye.Enabled;
         if (dye.Enabled && seat.Faction.FactionColour is { Length: > 0 } colour) item.ColourId = colour;
+        else if (!dye.Enabled && !Meitou.Data.Gameplay.ItemColours.HasDontColorise(record)
+            && Meitou.Data.Gameplay.ItemColours.Of(data.Db, record)?.StringId is { Length: > 0 } ownColour)
+            item.ColourId = ownColour;
 
         _assembly?.RefreshLook(target);
     }
 
     /// <summary>
     /// Re-dyes worn items of every non-animal member of <paramref name="faction"/> whose colour is empty or matches <paramref name="oldColour"/>,
-    /// then refreshes each changed character's look.
+    /// then refreshes each changed character's look. When <paramref name="reset"/> is true, items whose own record defines a <c>color</c> (such as
+    /// the Thieves' Backpack) revert to that record colour rather than clearing to undyed.
     /// </summary>
-    void RedyeFactionMembers(World world, PlayerFaction faction, string oldColour, string newColour)
+    void RedyeFactionMembers(World world, PlayerFaction faction, string oldColour, string newColour, bool reset)
     {
         if (_assembly is null) return;
 
@@ -218,9 +276,14 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 if (item.Section == "main") continue;
                 if (item.ColourId.Length != 0 && (oldColour.Length == 0 || !string.Equals(item.ColourId, oldColour, StringComparison.Ordinal)))
                     continue;
-                if (string.Equals(item.ColourId, newColour, StringComparison.Ordinal)) continue;
 
-                item.ColourId = newColour;
+                string target = newColour;
+                if (reset && data is not null
+                    && Meitou.Data.Gameplay.ItemColours.Of(data.Db, data.Db.Find(item.Record))?.StringId is { Length: > 0 } recordColour)
+                    target = recordColour;
+                if (string.Equals(item.ColourId, target, StringComparison.Ordinal)) continue;
+
+                item.ColourId = target;
                 changed = true;
             }
 
@@ -386,6 +449,9 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 break;
             case RenameFactionCommand rename:
                 RenameFaction(world, seat.Faction, rename.Name);
+                break;
+            case SetFactionTagCommand tag:
+                SetFactionTag(world, seat.Faction, tag.Tag);
                 break;
             case ChristmasCostume costume:
                 costume.Apply(world, seat);

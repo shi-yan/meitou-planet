@@ -55,19 +55,10 @@ public static class OrderSave
     public static void Write(
         FcsRecord ai, CharacterCold cold, World world, IReadOnlyDictionary<string, FcsRecord> buildings, Action<FcsRecord, string, CharacterId> target)
     {
-        foreach (var key in ai.Ints.Keys
-                     .Where(k => k.StartsWith(Type, StringComparison.Ordinal) || k.StartsWith(MeitouSite, StringComparison.Ordinal))
-                     .ToList())
-            ai.Ints.Remove(key);
-
-        foreach (var key in ai.Strings.Keys.Where(k => k.StartsWith(MeitouSite, StringComparison.Ordinal)).ToList())
-            ai.Strings.Remove(key);
-
-        foreach (var key in ai.Vector3S.Keys.Where(k => k.StartsWith(Point, StringComparison.Ordinal)).ToList())
-            ai.Vector3S.Remove(key);
-
-        foreach (var key in ai.Floats.Keys.Where(k => k.StartsWith(MeitouReach, StringComparison.Ordinal)).ToList())
-            ai.Floats.Remove(key);
+        RemoveKeys(ai.Ints, Type, MeitouSite);
+        RemoveKeys(ai.Strings, MeitouSite);
+        RemoveKeys(ai.Vector3S, Point);
+        RemoveKeys(ai.Floats, MeitouReach);
 
         int i = 0;
         IEnumerable<OrderEntry> entries = cold.OrderQueue;
@@ -84,6 +75,25 @@ public static class OrderSave
             if (e.Face is { } face) ai.Ints["meitou tjobF" + i] = (int)face;
             if (e.Reach is { } reach) ai.Floats[MeitouReach + i] = reach;
             i++;
+        }
+    }
+
+    /// <summary>
+    /// Removes the fields whose key starts with one of <paramref name="prefixes"/>, the last first: each removal moves every field after it, which
+    /// from the front takes minutes for a queue of tens of thousands.
+    /// </summary>
+    static void RemoveKeys<T>(OrderedDictionary<string, T> fields, params ReadOnlySpan<string> prefixes)
+    {
+        for (int k = fields.Count - 1; k >= 0; k--)
+        {
+            string key = fields.GetAt(k).Key;
+            foreach (string prefix in prefixes)
+            {
+                if (!key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+
+                fields.RemoveAt(k);
+                break;
+            }
         }
     }
 
@@ -218,7 +228,8 @@ public static class OrderSave
     }
 
     /// <summary>
-    /// Adds the orders a load read to the second list, those whose target is still to come as waiting entries; true when one was made.
+    /// Adds the orders a load read to the second list, those whose target is still to come as waiting entries; true when one was made. It takes
+    /// at most <see cref="OrderQueue.Most"/>, the first ones.
     /// </summary>
     static bool Load(World world, int slot, CharacterCold cold)
     {
@@ -232,8 +243,11 @@ public static class OrderSave
             && saved.All(o => o.Row == TaskType.MoveCusOrdered && o.Face is not null);
 
         bool added = false;
+        int most = OrderQueue.Most(world);
         foreach (var o in saved)
         {
+            if (cold.SecondList.Count >= most) break;
+
             var step = Make(world, slot, o, out var entry);
             if (step == Restored.Waits) entry = Waiting(world, o);
             if (entry is null) continue;

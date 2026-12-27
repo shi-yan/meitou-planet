@@ -99,6 +99,11 @@ public sealed partial class CarrySystem
     {
         var cold = table.Cold(i)!;
         var victim = table.Cold(t)!;
+        if (victim.InSomething != Locks.HeldState.None)
+        {
+            End(world, i);
+            return;
+        }
         if (cold.LiftTime < 0) cold.LiftTime = 0;
         cold.LiftTime += dt;
         if (cold.LiftTime <= ForageSeconds) return;

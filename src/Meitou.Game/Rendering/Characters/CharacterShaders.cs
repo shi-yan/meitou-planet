@@ -61,10 +61,14 @@ static class CharacterShaders
         HairAo = VertexColoured,
         // Blood on the surface (character.hlsl "Bloodyness"): per-part blood amount from the instance, docs/game/blood-decals.md "On the body".
         Bloody = 1 << 20,
+        // An EMISSIVE item material (MATERIAL_SPEC material type 4): albedo * (1 - normal map alpha) * 3.2 added after lighting (docs/formats/lights.md).
+        Emissive = 1 << 21,
         // A headless body's neck cap (NeckCap, Meitou decapitation): the wound; with Mechanical, a robot race's metal socket.
         Wound = 1 << 22, Mechanical = 1 << 23,
         // A person's hair or beard (not an animal's fur): strand highlights (the chars2 switch, CharacterSurface).
         Strands = 1 << 24,
+        // An animal's body (creature.hlsl, not character.hlsl): shares bit 24 on ShadeBody (Strands is ShadeHair only).
+        Animal = Strands,
         // A weapon's scabbard (CharacterContent.IsScabbard): its colour says nothing about metal.
         Scabbard = 1 << 25,
         // A held item whose material names a metalness map (objects.hlsl, red channel), in the colour map's slot: a held item is never dyed.
@@ -655,7 +659,7 @@ static class CharacterShaders
             if (surfaceOn)
             {
                 vec3 gx = DFDX(geometric, vbGeometricDx), gy = DFDY(geometric, vbGeometricDy);
-                eyeWiden = min(0.5 * (dot(gx, gx) + dot(gy, gy)), 0.18);
+                eyeWiden = min(0.12 * (dot(gx, gx) + dot(gy, gy)), 0.015);
             }
             CharMaterial m = materials.items[vMaterial];
             uint f = m.flags;
@@ -685,6 +689,7 @@ static class CharacterShaders
             bool cut = false;
             float skin = 0.0;                         // how much of the fragment is bare skin (the Meitou skin switch)
             float bodyBare = 0.0;                     // bare skin share for wetness absorbance (character.hlsl: 1 - saturate(vest + 1 - skinToneMask))
+            float bodyAbsorbs = 1.0;                  // the body's share of the wetness absorbance (character.hlsl: 0.2 + 0.8 * clothing), a robot's too; an animal's whole (creature.hlsl)
             float wetCloth = 0.0;                     // porous fabric share for Meitou wetness gloss cap (1 cloth / underwear, 0.35 leather, 0 hard)
             float hairCover = 0.0, beardCover = 0.0;  // painted hair and beard overlays on the head (character.hlsl dims their wet gloss)
             float headTone = 1.0, headGloss = 0.0;    // the body's skin-tone mask and gloss map, under the clothing (the eyeball's island)
@@ -748,6 +753,7 @@ static class CharacterShaders
                 if ((m.vestCount & 4u) != 0u) vest(m.tex[15], m.tex[16], m.tex[17], flag(f, 8192u), m.shirtColour.rgb, m.diffuseChannel.z, uv, albedo, nm, gloss, skin, sheen, vestCover);
                 bool hasMask = uv.y < 0.0 ? flag(f, 32u) : flag(f, 64u);
                 float bodyClothing = clamp(vestCover + (hasMask ? 1.0 - clamp(tone, 0.0, 1.0) : 0.0), 0.0, 1.0);
+                bodyAbsorbs = flag(f, {{Animal}}u) ? 1.0 : 0.2 + 0.8 * bodyClothing;
                 bodyBare = flag(f, {{Mechanical}}u) ? 0.0 : 1.0 - bodyClothing;
                 wetCloth = flag(f, {{Mechanical}}u) ? 0.0 : max(sheen, underwear * (1.0 - vestCover));
                 swizzled = true;                          // character normals: X in alpha, Y in green
@@ -780,6 +786,7 @@ static class CharacterShaders
                 if (flag(f, 16384u) && !flag(f, {{LimbMetal}}u)) wornGlossMap = d.a; else heldGlossMap = flag(f, {{LimbMetal}}u) && d.a > 0.97 ? 0.0 : d.a;   // a limb's opaque alpha: no gloss painted (a carved bone arm), nothing says it is metal
                 if (flag(f, 16384u) && flag(f, 1024u)) metal = cm.b;
                 if (flag(f, {{MetalMapFlag}}u)) metal = TEXG(m.tex[2], uv, vUvGx, vUvGy).r;
+                if (flag(f, {{Emissive}}u) && flag(f, 2u)) eyeGlow = (1.0 - nm.a) * 3.2;
                 sheen = m.diffuseChannel.x * (1.0 - metal);
                 wetCloth = sheen;
             }
@@ -967,14 +974,16 @@ static class CharacterShaders
                 albedo = mix(albedo, vGlow.rgb, (abs(vGlow.a) - 100.0) * tintMask);
             }
             if (flag(f, {{Wound}}u)) { metal = woundMetal; gloss = woundGloss; }   // not what the metal estimate made of it: a pale bone is no bare metal
-            if ((surfaceParts & 8u) != 0u)
-            {
-                eyeShare = eyeOf(uv.y, headTone, headGloss, curvature, skin);
-                skin *= 1.0 - eyeShare;
-            }
-            bodyBare *= 1.0 - eyeShare;
+            float eyeMask = m.shading == 1u && !flag(f, {{Mechanical}}u) && !flag(f, {{Animal}}u)
+                ? eyeOf(uv.y, headTone, headGloss, curvature, 1.0) : 0.0;
+            skin *= 1.0 - eyeMask;
+            if ((surfaceParts & 8u) != 0u) eyeShare = eyeMask;
+            bodyBare *= 1.0 - eyeMask;
             float dryGloss = gloss;
-            if (m.shading != 2u) wetSurface(albedo, gloss, surfaceOn ? metal : 0.0, bodyBare, wetCloth, vSoak);
+            // Below 0 on a body whose gloss map passes 0.5 (a skin texture without an alpha channel, a robot's bare metal): makeWet then takes the gloss towards 0.5,
+            // dry too (character.hlsl, creature.hlsl). An item's (skin.hlsl on glossMult 0, objects.hlsl) is never below 0.
+            float absorbance = m.shading == 1u ? (1.0 - 2.0 * gloss) * bodyAbsorbs : max(1.0 - 2.0 * gloss, 0.0);
+            if (m.shading != 2u) wetSurface(albedo, gloss, surfaceOn ? metal : 0.0, bodyBare, wetCloth, vSoak, absorbance);
             if (m.shading == 1u) gloss *= mix(1.0, 0.4, max(hairCover, beardCover));   // character.hlsl: stop painted hair/beard being shiny
             if ((surfaceParts & 4u) != 0u && m.shading != 2u) skinMicro(n, gloss, dryGloss, skin, vSoak);
             if ((surfaceParts & 32u) != 0u && m.shading != 2u) wetBeads(n, albedo, gloss, dryGloss, surfaceOn ? metal : 0.0, bodyBare, vSoak);
@@ -1013,7 +1022,7 @@ static class CharacterShaders
                 if (m.shading == 2u) giAlbedoOut.w = (giAlbedoOut.w & ~524288u) | 2097152u;
                 else if ((giAlbedoOut.w & 524288u) != 0u && skinBits == 0u)
                 {
-                    uint g = uint(clamp(gloss, 0.0, 1.0) * 30.0 + 0.5) + 1u;
+                    uint g = uint(clamp(mix(gloss, 0.95, eyeShare), 0.0, 1.0) * 30.0 + 0.5) + 1u;
                     giAlbedoOut.z |= (g & 15u) << 28;
                     giAlbedoOut.w |= (flag(f, 16384u) ? 1048576u : 0u) | ((g >> 4) << 27);
                     if (metal > 0.0)
@@ -1039,7 +1048,7 @@ static class CharacterShaders
                 // The sky above (cool) and the sunlit sand below (warm bounce), by the normal's height.
                 vec3 h = normalize(l + v);
                 float diff = max(dot(n, l), 0.0);
-                float spec = pow(max(dot(n, h), 0.0), 8.0 + 56.0 * gloss) * gloss * 0.6;
+                float spec = pow(max(dot(n, h), 0.0), 8.0 + 56.0 * gloss) * gloss * 0.6 * (1.0 - eyeShare);
                 // The sky's light where the character leaves it open (the large shapes: a hood over the face), the screen's occlusion for the folds.
                 float skyOpen = studioSky(vWorld, n) * mix(1.0, studioOcclusion(), 0.6);
                 colour = albedo * (studioAmbient(n, skyOpen) + diffSkin * studioSun * shade) + spec * diff * studioSun * shade;
@@ -1052,7 +1061,7 @@ static class CharacterShaders
                 vec3 l = normalize(view.lightDir);
                 bool hdr = view.fogDistance < -2.5;
                 float key = view.fogDistance == {{F(CharacterRenderer.PortraitKeyView)}} ? 0.7 : 0.6;
-                colour = rttLight(albedo, n, v, l, gloss, hdr, skinDiffuse(n, smoothNormal, l, curvature, hdr ? skin : 0.0, albedo), key);
+                colour = rttLight(albedo, n, v, l, gloss, hdr, skinDiffuse(n, smoothNormal, l, curvature, hdr ? skin : 0.0, albedo), key, 1.0 - eyeShare);
                 if (surfaceOn) colour += surfaceSpecular(l) * key * 0.5;
             }
             else if (view.fogDistance < 0.0)
@@ -1086,7 +1095,7 @@ static class CharacterShaders
                 vec3 diffSkin = skinDiffuse(n, smoothNormal, l, curvature, skin, albedo);
                 vec3 ambient = mix(vec3(0.22, 0.20, 0.18), vec3(0.42, 0.45, 0.50), 0.5 + 0.5 * n.y);
                 vec3 h = normalize(l + v);
-                float spec = pow(max(dot(n, h), 0.0), 8.0 + 56.0 * gloss) * gloss * 0.5;
+                float spec = pow(max(dot(n, h), 0.0), 8.0 + 56.0 * gloss) * gloss * 0.5 * (1.0 - eyeShare);
                 vec3 sunLight = vec3(1.0, 0.97, 0.92);
                 colour = albedo * (ambient + diffSkin * sunLight) + spec * diff * sunLight;
                 if (surfaceOn) colour += surfaceSpecular(l) * sunLight;
@@ -1099,7 +1108,8 @@ static class CharacterShaders
                 float glowRim = 1.0 - max(dot(n, v), 0.0);
                 colour += vGlow.rgb * abs(vGlow.a) * glowMask * (0.7 + 0.6 * glowRim * glowRim);
             }
-            if (!icon) colour += albedo * eyeGlow;   // glowing eyes, after the light as in the game's lighting pass; its icons (rtticons.hlsl) have none
+            if (!icon) colour += albedo * eyeGlow;   // glowing eyes and EMISSIVE items, after the light; icons (rtticons.hlsl) have none
+            {{CharacterSurfaceHooks.EmissiveCall()}}
             // A presentation fill (CharacterRenderer.Fill, 0 in play): ambient light, stronger towards the silhouette as a back light rims it.
             if (view.fogDistance > 0.0 && dot(pc.fill.rgb, pc.fill.rgb) > 0.0)
             {

@@ -8,6 +8,7 @@ using Meitou.Game.Effects;
 using Meitou.Game.Settings;
 using Meitou.Game.Ui;
 using Meitou.Modding;
+using Meitou.Simulation.Movement.GroupTravel;
 
 namespace Meitou.Game.Host;
 
@@ -192,11 +193,21 @@ sealed class UserConfig
     /// Default voice activation threshold (<see cref="VoiceThreshold"/>).
     /// </summary>
     public const float DefaultVoiceThreshold = 0.12f;
+
+    /// <summary>
+    /// Default indoor/outdoor voice muffling strength (<see cref="VoiceInteriorMuffle"/>): 30% (slight muffling across building walls).
+    /// </summary>
+    public const float DefaultVoiceInteriorMuffle = 0.30f;
     /// <summary>
     /// The range and default of <see cref="PlayerTagRange"/>: horizontal units from the viewer's living characters within which another clan's
     /// overhead name tags show in multiplayer (0 hides them).
     /// </summary>
     public const float MinPlayerTagRange = 0, MaxPlayerTagRange = 3000, DefaultPlayerTagRange = 3000;
+    /// <summary>
+    /// The range and default of <see cref="PlayerTagDots"/>: on-screen player character threshold above which overlapping multiplayer name tags
+    /// collapse to small faction dots (0 = always, <see cref="MaxPlayerTagDots"/> = off, default 20).
+    /// </summary>
+    public const int MinPlayerTagDots = 0, MaxPlayerTagDots = 105, DefaultPlayerTagDots = 20;
     /// <summary>
     /// The Advanced settings' player squad and faction cap sliders: the server caps' range (<see cref="Simulation.ServerScaling.MaxCharacterCap"/>), with
     /// the base game's CONSTANTS values (30, 20, 10) as defaults.
@@ -240,7 +251,7 @@ sealed class UserConfig
     public bool FrameGeneration { get; set; }
 
     /// <summary>
-    /// HDR10 output where the display offers it (read at start-up; not with frame generation; docs/render-post.md "HDR output"). Off by default.
+    /// HDR10 output where the display offers it (followed while the game runs; docs/render-post.md "HDR output"). Off by default.
     /// </summary>
     [BenchmarkNeutral]
     public bool Hdr { get; set; }
@@ -568,6 +579,12 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public float PlayerTagRange { get; set; } = DefaultPlayerTagRange;
     /// <summary>
+    /// On-screen player character threshold above which overlapping multiplayer overhead name tags collapse to small faction dots (Interface
+    /// settings, <see cref="MinPlayerTagDots"/> = always … <see cref="MaxPlayerTagDots"/> = off; default <see cref="DefaultPlayerTagDots"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public int PlayerTagDots { get; set; } = DefaultPlayerTagDots;
+    /// <summary>
     /// Highlights a squad member's portrait while the character is idle (Interface settings, off by default).
     /// </summary>
     [BenchmarkNeutral]
@@ -596,6 +613,12 @@ sealed class UserConfig
     /// open.
     /// </summary>
     public bool FeedbackButton { get; set; } = true;
+    /// <summary>
+    /// Check the player's submitted GitHub feedback issues for new comments or state changes on the main menu (Interface settings, default on;
+    /// <see cref="FeedbackActivity"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool FeedbackCheckActivity { get; set; } = true;
 
     /// <summary>
     /// Share the current activity with the local Discord desktop client.
@@ -611,6 +634,16 @@ sealed class UserConfig
     /// only an admin's still does.
     /// </summary>
     public bool ChatPings { get; set; } = true;
+    /// <summary>
+    /// Whether this player's chat lines may be sent to a server's translation service for players of other languages (Interface settings, default
+    /// on; docs/replication.md "Chat translation").
+    /// </summary>
+    public bool ChatTranslateMine { get; set; } = true;
+    /// <summary>
+    /// Whether a server that translates chat sends this player translations of others' lines into the game's language (Interface settings,
+    /// default on).
+    /// </summary>
+    public bool ChatShowTranslations { get; set; } = true;
     /// <summary>
     /// Whether the multiplayer chat panel is collapsed to its compact toggle button (both UIs; default expanded).
     /// </summary>
@@ -750,6 +783,11 @@ sealed class UserConfig
     /// as the game), while a tick is expensive, or always (the default). Running ahead adds up to a tick (33 ms) of input delay.
     /// </summary>
     public TickAheadMode TickAhead { get; set; } = TickAheadMode.Always;
+    /// <summary>
+    /// Drops the local simulation rate to 15 ticks per game second under sustained load (Display settings, next to <see cref="TickAhead"/>): on by
+    /// default on Medium quality and below, off on High and above.
+    /// </summary>
+    public bool Downshift { get; set; }
     /// <summary>
     /// How many enemies may swing at one target at once (Advanced settings, 1-5; plus the race's extra slots): Faithful
     /// <see cref="FaithfulAttackSlots"/> (the default, whatever the loaded CONSTANTS say), Meitou 3. A number chosen other than the
@@ -907,6 +945,18 @@ sealed class UserConfig
     /// The Healing rate slider's range (<see cref="HealingRate"/>): a quarter to ten times the game's.
     /// </summary>
     public const float MinHealingRate = 0.25f, MaxHealingRate = 10;
+    /// <summary>
+    /// What a raised bed's (BF_BED, <c>sleepinbed</c>) healing bonus is multiplied by (Advanced settings "Bed healing"; 1, as in the game;
+    /// docs/game/character-stats.md "Beds").
+    /// </summary>
+    [WorldSetting]
+    public float BedHealRate { get; set; } = 1;
+    /// <summary>
+    /// What a bedroll's (BF_BED, <c>sleeponfloor</c>) healing bonus is multiplied by (Advanced settings "Bedroll healing"; 1, as in the game;
+    /// docs/game/character-stats.md "Beds").
+    /// </summary>
+    [WorldSetting]
+    public float BedrollHealRate { get; set; } = 1;
     /// <summary>
     /// How many characters and animals the player faction may recruit (Advanced settings "Max faction size", <see cref="MinSquadLimit"/> …
     /// <see cref="MaxSquadLimit"/>; null: the loaded CONSTANTS <c>max faction size</c>, 30 in the base game).
@@ -1156,11 +1206,25 @@ sealed class UserConfig
     [WorldSetting]
     public bool FixTalkOverStarter { get; set; } = true;
     /// <summary>
+    /// Player replies to robot-only lines are hidden when the talker is neither a robot nor fitted with a robot limb (Fixes settings,
+    /// <see cref="Simulation.World.RobotReplyFix"/>; off: an organic talker whose squad includes a skeleton is offered those replies, as the game
+    /// does; docs/optional-fixes.md "Robot replies for organic talkers").
+    /// </summary>
+    [WorldSetting]
+    public bool FixRobotReply { get; set; } = true;
+    /// <summary>
     /// A prisoner you free thanks you even while its last line to you is still showing (Fixes settings, <see cref="Simulation.World.FreedThanksFix"/>;
     /// off: it says nothing and stays put, as the game does; docs/optional-fixes.md "Freed prisoners talked to just before stay silent").
     /// </summary>
     [WorldSetting]
     public bool FixFreedThanks { get; set; } = true;
+    /// <summary>
+    /// A leader who is held prisoner is passed over when his faction gathers a raid (Fixes settings,
+    /// <see cref="Simulation.World.CaptiveLeaderFix"/>; off: he leads it from his cage and it appears round him, as in the game;
+    /// docs/optional-fixes.md "A raid led by a prisoner").
+    /// </summary>
+    [WorldSetting]
+    public bool FixCaptiveLeader { get; set; } = true;
     /// <summary>
     /// Characters kept fed by the game stop draining at their hunger floor instead of dipping below it and bouncing back every tick (Fixes settings,
     /// <see cref="Simulation.World.HungerFloorFix"/>; off: a slave at 100 hunger flickers between Starving and Hungry or Wounded, as in the game;
@@ -1202,6 +1266,27 @@ sealed class UserConfig
     /// </summary>
     [WorldSetting]
     public bool FixFullBagStoreEat { get; set; } = true;
+    /// <summary>
+    /// Fitted prosthetics add their <c>unarmed damage bonus</c> to martial arts attacks (Fixes settings,
+    /// <see cref="Simulation.World.LimbUnarmedDamageFix"/>; off: shown on the item tooltip but never applied, as in the game;
+    /// docs/optional-fixes.md "Prosthetic unarmed damage bonus does nothing").
+    /// </summary>
+    [WorldSetting]
+    public bool FixLimbUnarmedDamage { get; set; } = true;
+    /// <summary>
+    /// The player's dogs play with severed limbs near their squad and leave them alone on Hold (Fixes settings,
+    /// <see cref="Simulation.World.DogPlayLeashFix"/>; off: they run off far with a limb whatever their orders, as in the game;
+    /// docs/optional-fixes.md "Dogs run off with limbs").
+    /// </summary>
+    [WorldSetting]
+    public bool FixDogPlayLeash { get; set; } = true;
+    /// <summary>
+    /// A worker emptying a full bench passes over a leftover ingredient its pack has no room for (Fixes settings,
+    /// <see cref="Simulation.World.LeftoverSkipFix"/>; off: it keeps going for the leftover and the bench stands still, as in the game;
+    /// docs/optional-fixes.md "A leftover that does not fit stops a bench").
+    /// </summary>
+    [WorldSetting]
+    public bool FixLeftoverSkip { get; set; } = true;
     /// <summary>
     /// A shopkeeper at its counter is talked to from the counter's front (Gameplay settings, Meitou; off: the game's talk reach, so the customer
     /// walks round behind the counter; <c>World.CounterTalk</c>).
@@ -1351,6 +1436,54 @@ sealed class UserConfig
     /// </summary>
     public bool? Tutorials { get; set; }
     /// <summary>
+    /// Blood decals and blood on weapons/gear (the original's <c>Blood</c>, default on; Gameplay settings); null until first used, then taken from
+    /// the install's settings.cfg.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool? Blood { get; set; }
+    /// <summary>
+    /// Whether the F10 (Ctrl+F10 on Metal) debug menu shortcut is enabled (Advanced settings, on by default).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool DebugMenuEnabled { get; set; } = true;
+    /// <summary>
+    /// The player's own translation service (Interface settings): for the chat they read, replacing the server's, and with
+    /// <see cref="MachineTranslationGameText"/> the game's text (docs/formats/localisation.md "Machine translation"): <c>off</c>,
+    /// <c>libretranslate</c>, <c>google</c> or <c>azure</c>.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslation { get; set; } = "off";
+    /// <summary>
+    /// The language machine translation translates into (a locale code such as <c>de_DE</c>); "" the game's language.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationLanguage { get; set; } = "";
+    /// <summary>
+    /// The machine translation service's address ("" its own: LibreTranslate's on this computer, Google's, Azure's global one).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationUrl { get; set; } = "";
+    /// <summary>
+    /// The machine translation service's key ("" none; Google and Azure need one). Kept only in this file.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationKey { get; set; } = "";
+    /// <summary>
+    /// The Azure resource's region ("" global).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationRegion { get; set; } = "";
+    /// <summary>
+    /// The most characters machine translation sends to Google or Azure in a day (UTC); 0 for no limit. Those services bill by the character.
+    /// </summary>
+    [BenchmarkNeutral]
+    public int MachineTranslationDailyChars { get; set; } = MachineTranslationSetup.DefaultDailyChars;
+    /// <summary>
+    /// Whether the player's translation service also translates the game's own text (interface, items, dialogue), not only the chat.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool MachineTranslationGameText { get; set; }
+    /// <summary>
     /// The original's `invert X` (default off) and `invert Y` (default on); Controls settings. Null until first used, then taken from the install's
     /// settings.cfg.
     /// </summary>
@@ -1424,6 +1557,11 @@ sealed class UserConfig
     /// <see cref="Simulation.Player.PlayerSeat.MinHighlightReach"/> … <see cref="Simulation.Player.PlayerSeat.MaxHighlightReach"/>; Meitou only).
     /// </summary>
     public float HighlightReach { get; set; } = Simulation.Player.PlayerSeat.DefaultHighlightReach;
+    /// <summary>
+    /// A press of the Highlight key shows its view (lit signs, character outlines, ground item labels) until the next press, instead of while it
+    /// is held (Advanced settings; Meitou only, default off). Orders still read the held key.
+    /// </summary>
+    public bool HighlightToggles { get; set; }
     /// <summary>
     /// Outline and tint the selected building, and the one under the cursor, the same way, except while its interior is shown (Advanced settings;
     /// Meitou only).
@@ -1566,6 +1704,11 @@ sealed class UserConfig
     [WorldSetting]
     public int GroundItemLimit { get; set; } = Simulation.Items.GroundItems.DefaultLimit;
     /// <summary>
+    /// How the player's characters travel together (Fixes settings; <see cref="World.GroupTravel"/>, docs/game/group-travel.md).
+    /// </summary>
+    [WorldSetting]
+    public GroupTravelRules GroupTravel { get; set; } = new();
+    /// <summary>
     /// The <c>--sandbox</c> debug panel at the top right is folded to its button (a down arrow); a click on the button toggles it.
     /// </summary>
     public bool SandboxPanelCollapsed { get; set; }
@@ -1595,6 +1738,12 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public string? VoiceInputDevice { get; set; }
     /// <summary>
+    /// Optional separate sound output for proximity voice chat, by OpenAL's name for it (Audio settings, docs/audio.md "Output device");
+    /// null (default) routes voice chat through the main game output (<see cref="AudioDevice"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string? VoiceOutputDevice { get; set; }
+    /// <summary>
     /// Proximity voice playback volume (0..2 = 0%..200%, default 100%; Audio settings).
     /// </summary>
     [BenchmarkNeutral]
@@ -1609,6 +1758,11 @@ sealed class UserConfig
     /// </summary>
     [BenchmarkNeutral]
     public float VoiceThreshold { get; set; } = DefaultVoiceThreshold;
+    /// <summary>
+    /// Indoor/outdoor voice muffling strength (0..1 = 0%..100%, default 30%; 0% disables muffling; Audio settings).
+    /// </summary>
+    [BenchmarkNeutral]
+    public float VoiceInteriorMuffle { get; set; } = DefaultVoiceInteriorMuffle;
     /// <summary>
     /// The original's Gameplay options (Gameplay settings); null until first used, then taken from the install's settings.cfg.
     /// </summary>
@@ -1651,6 +1805,11 @@ sealed class UserConfig
     /// </summary>
     [BenchmarkNeutral]
     public FeedbackSettings? Feedback { get; set; }
+    /// <summary>
+    /// The world map's filter checkboxes, as last set; null until the player changes one.
+    /// </summary>
+    [BenchmarkNeutral]
+    public MapFilterSettings? MapFilters { get; set; }
     /// <summary>
     /// What the Multiplayer window remembers: the name, port, mode and save of the Host page and the servers joined; null until it first opens.
     /// </summary>
@@ -1755,6 +1914,11 @@ sealed class UserConfig
     /// </summary>
     public static float ClampPlayerTagRange(float range) =>
         float.IsFinite(range) ? Math.Clamp(range, MinPlayerTagRange, MaxPlayerTagRange) : DefaultPlayerTagRange;
+
+    /// <summary>
+    /// A multiplayer player tag dots threshold inside <see cref="MinPlayerTagDots"/> … <see cref="MaxPlayerTagDots"/>.
+    /// </summary>
+    public static int ClampPlayerTagDots(int count) => Math.Clamp(count, MinPlayerTagDots, MaxPlayerTagDots);
 
     #endregion
 
@@ -1994,6 +2158,29 @@ sealed class UserConfig
         config.Normalize();
         if (migrated && !readOnly) config.Save();
         return config;
+    }
+
+    /// <summary>
+    /// Writes only which save was written last into the file as it is now: a hosted server's (<c>--stop-with-host</c>), whose other settings are its
+    /// host's game's to keep. The Host page selects that save the next time.
+    /// </summary>
+    internal void SaveHostedMarks()
+    {
+        if (ReadOnly || !File.Exists(Path) || Read(Path, out _) is not { } file) return;
+
+        file.Path = Path;
+        file.AutosaveIndex = AutosaveIndex;
+        if (ContinueSave is { Length: > 0 } folder) file.NoteHostedSave(folder);
+        file.Save();
+    }
+
+    /// <summary>
+    /// The save in <paramref name="folder"/> is what the hosted game goes on from: Continue's and the Host page's.
+    /// </summary>
+    internal void NoteHostedSave(string folder)
+    {
+        ContinueSave = folder;
+        if (Multiplayer is { } hosting) hosting.Save = folder;
     }
 
     /// <summary>
@@ -2291,8 +2478,8 @@ sealed class UserConfig
     {
         string mod = setting.Group.ModId;
         if (!ModSettings.TryGetValue(mod, out var saved)) ModSettings[mod] = saved = [];
-        if (setting.IsDefault) saved.Remove(setting.Key);
-        else saved[setting.Key] = setting.Text;
+        if (setting.KeptDefault) saved.Remove(setting.Key);
+        else saved[setting.Key] = setting.KeptText;
         if (saved.Count == 0) ModSettings.Remove(mod);
     }
 
@@ -2331,12 +2518,18 @@ sealed class UserConfig
         ModSettings ??= [];
         ModSettingPresets ??= [];
         AdoptedMods ??= [];
+        GroupTravel = (GroupTravel ?? new()).Bounded();
         AttackSlots = Math.Clamp(AttackSlots, FaithfulAttackSlots, Simulation.Combat.CombatSystem.MaxAttackSlots);
         SquadXp = float.IsFinite(SquadXp) ? Math.Clamp(SquadXp, MinXpRate, MaxXpRate) : 1;
         OthersXp = float.IsFinite(OthersXp) ? Math.Clamp(OthersXp, MinXpRate, MaxXpRate) : 1;
         HealingRate = float.IsFinite(HealingRate) ? Math.Clamp(HealingRate, MinHealingRate, MaxHealingRate) : 1;
+        BedHealRate = float.IsFinite(BedHealRate)
+            ? Math.Clamp(BedHealRate, Simulation.ServerScaling.MinBedHealRate, Simulation.ServerScaling.MaxBedHealRate) : 1;
+        BedrollHealRate = float.IsFinite(BedrollHealRate)
+            ? Math.Clamp(BedrollHealRate, Simulation.ServerScaling.MinBedHealRate, Simulation.ServerScaling.MaxBedHealRate) : 1;
         HighlightReach = Simulation.Player.PlayerSeat.ClampHighlightReach(HighlightReach);
         PlayerTagRange = ClampPlayerTagRange(PlayerTagRange);
+        PlayerTagDots = ClampPlayerTagDots(PlayerTagDots);
         SquadSkillXp = SkillXp.Kept(SquadSkillXp);
         MaxFactionSize = MaxFactionSize is { } faction ? Math.Clamp(faction, MinSquadLimit, MaxSquadLimit) : null;
         MaxSquadSize = MaxSquadSize is { } squad ? Math.Clamp(squad, MinSquadLimit, MaxSquadLimit) : null;

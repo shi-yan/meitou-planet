@@ -370,7 +370,9 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     internal void ConfigureWorldSession()
     {
         WorldSwitch.ApplyAll(host.Config, host.LocalSession.World);
+        host.FrameRunner.SyncAutoSlowshift();
         host.LocalSession.GroundItemLimit = host.Config.GroundItemLimit;
+        host.LocalSession.World.GroupTravel = host.Config.GroupTravel;
         host.LocalSession.World.ActionLog = host.ActionLogs.Log;
         if (host.ServerHub?.Economy is { } economy)
         {
@@ -453,7 +455,13 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     void KeepWorldContent(WorldBoot boot, WorldLevelData? levels)
     {
         host.Nav = boot.Nav;
-        if (host.Nav is not null) host.Nav.Walkability.StreamsZones = true;   // LoadWantedZones streams in the zones routes ask for
+        if (host.Nav is { } nav)
+        {
+            nav.Walkability.StreamsZones = true;   // LoadWantedZones streams in the zones routes ask for
+            if (host.GameOptions is { Server: true, StopWithHost: false, NavBackgroundRebuild: true })
+                nav.EnableBackgroundRebuild();
+        }
+
         host.RagdollGeometry = boot.RagdollGeometry;
         host.CharacterRigs = boot.Rigs;
         host.AnimationLengths = boot.AnimationLengths;
@@ -586,6 +594,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Player.ShowTownLimits = host.Config.ShowTownLimits;
         host.Player.WorldMap.SingleplayerMapPins = host.Config.SingleplayerMapPins;
         host.Player.PlayerTagRange = host.Config.PlayerTagRange;
+        host.Player.PlayerTagDots = host.Config.PlayerTagDots;
         host.Player.PortraitBar.HighlightIdlePortraits = host.Config.HighlightIdlePortraits;
         host.Player.Floaters = host.Config.Floaters;
         host.Player.GreyUnavailableVerbs = host.Config.GreyUnavailableVerbs;
@@ -599,6 +608,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Player.FixFloaterRange = host.Config.FixFloaterRange;
         host.Player.FixReplaceTargetWindow = host.Config.FixReplaceTargetWindow;
         host.Player.FeedbackButtonInPlay = host.Config.FeedbackButton;
+        host.Player.FeedbackCheckActivity = host.Config.FeedbackCheckActivity;
         host.Player.MemoryWarning.GuardActive = () => host.Gpu?.Guard?.Active == true;
         host.Player.MemoryWarning.Enabled = host.Config.MemoryWarning;
         host.Player.Chat.Pings.Enabled = host.Config.ChatPings;
@@ -830,6 +840,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Loader.AwaitLoading(navmesh);
         host.Transitions.SettleNewWorld();
         host.Saves.FinishLoadNotice(summary);
+        host.Saves.PauseAfterLoad();
     }
 
     #endregion

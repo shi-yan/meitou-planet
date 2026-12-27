@@ -1,14 +1,15 @@
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation.Movement;
+using Meitou.Simulation.Population;
 
 namespace Meitou.Simulation.Navigation;
 
 /// <summary>
-/// The zones waiting for the navmesh worker (<see cref="NavMeshService"/>), served in the order the player's characters reach them (engine choice):
-/// first the zones their paths enter, the nearest along the path first, then the others by their distance from those characters, the oldest of equal
-/// ones first. In request order a zone a fast walker was about to enter waited behind zones asked for earlier (the camera's block, other walkers'
-/// routes), and the walker stood frozen at the border meanwhile (#824, docs/game/pathfinding.md "Long routes").
+/// The navmesh worker serves missing meshes player characters stand in or wait at the edge of first, then the other missing ones of a town they stand
+/// in, then rebuilds of live meshes under them, then zones along their paths, then the rest by proximity. In request order a zone a fast walker was
+/// about to enter waited behind zones asked for earlier (the camera's block, other walkers' routes), and the walker stood frozen at the border
+/// meanwhile (#824, docs/game/pathfinding.md "Long routes").
 /// </summary>
 internal sealed class NavBuildQueue
 {
@@ -23,6 +24,12 @@ internal sealed class NavBuildQueue
     /// <see cref="RouteReach"/>).
     /// </summary>
     const float LookaheadPace = 100;
+
+    /// <summary>
+    /// How near (units) a zone on its path a walker past its navmesh part waits for it: that part's last stop keeps
+    /// <see cref="NavmeshWalkability.HandoverMargin"/> from the zone, and the stops are <see cref="NavmeshWalkability.HandoverStep"/> apart.
+    /// </summary>
+    const float WaitReach = NavmeshWalkability.HandoverMargin + NavmeshWalkability.HandoverStep;
 
     /// <summary>
     /// The spacing (units) of the points along a path whose zone is looked up.
@@ -47,19 +54,19 @@ internal sealed class NavBuildQueue
     const double ServerRankSeconds = 0.1;
 
     /// <summary>
-    /// The queued zones in request order (a zone may be in it twice; the worker skips one no longer pending). Guarded by itself.
+    /// Queued zones in request order. Also guards the active builds and the workers' wait condition.
     /// </summary>
     readonly List<ZoneCoordinate> _zones = [];
 
     /// <summary>
-    /// Counts the queued zones, plus one once closed, for the worker to wait on.
+    /// Zones claimed by either worker until completion, including a cancelled build still writing its cache file.
     /// </summary>
-    readonly SemaphoreSlim _count = new(0);
+    readonly Dictionary<ZoneCoordinate, NavBuildStep> _active = [];
 
     /// <summary>
     /// What the zones are ranked by, replaced whole by <see cref="Favour"/>.
     /// </summary>
-    volatile Ranking _ranking = new([], [], []);
+    volatile Ranking _ranking = new([], [], [], [], [], []);
 
     /// <summary>
     /// When the ranking was last made (a <see cref="System.Diagnostics.Stopwatch"/> timestamp; the caller's thread only).
@@ -69,13 +76,20 @@ internal sealed class NavBuildQueue
     /// <summary>
     /// Set by <see cref="Close"/>: <see cref="Take"/> returns null.
     /// </summary>
-    volatile bool _closed;
+    bool _closed;
 
     /// <summary>
     /// The zones the player's characters' paths enter with the distance along the path to the first point in each (<see cref="Reach"/>), where
-    /// those characters stand (X, Z; <see cref="Places"/>), and the zones they reach soon (<see cref="Soon"/>).
+    /// those characters stand (X, Z and zone), the zones they wait at the edge of (<see cref="WaitReach"/>), the zones of the towns they stand in
+    /// that are not made yet (<see cref="PopulationSystem.WaitingTowns"/>), and the zones they reach soon (<see cref="Soon"/>).
     /// </summary>
-    sealed record Ranking(Dictionary<ZoneCoordinate, float> Reach, List<Vector2> Places, HashSet<ZoneCoordinate> Soon);
+    sealed record Ranking(
+        Dictionary<ZoneCoordinate, float> Reach,
+        List<Vector2> Places,
+        HashSet<ZoneCoordinate> Occupied,
+        HashSet<ZoneCoordinate> Awaited,
+        HashSet<ZoneCoordinate> Towns,
+        HashSet<ZoneCoordinate> Soon);
 
     /// <summary>
     /// The zones the player's characters reach soon along the paths they follow: within <see cref="NavmeshWalkability.Lookahead"/> times the game
@@ -90,8 +104,14 @@ internal sealed class NavBuildQueue
     /// </summary>
     public void Add(ZoneCoordinate zone)
     {
-        lock (_zones) _zones.Add(zone);
-        _count.Release();
+        lock (_zones)
+        {
+            // Unloading and requesting again can leave a stale entry. One turn will pick up the newest pending task.
+            if (_zones.Contains(zone)) return;
+
+            _zones.Add(zone);
+            Monitor.PulseAll(_zones);
+        }
     }
 
     /// <summary>
@@ -110,7 +130,7 @@ internal sealed class NavBuildQueue
 
         _rankedAt = System.Diagnostics.Stopwatch.GetTimestamp();
 
-        var ranking = new Ranking([], [], []);
+        var ranking = new Ranking([], [], [], [], [], []);
         var table = world.Characters;
         foreach (int i in table.Slots(ColdColumn.Player))
         {
@@ -118,67 +138,174 @@ internal sealed class NavBuildQueue
             if (!n.Alive || table.Cold(i) is not { IsPlayer: true } cold) continue;
 
             ranking.Places.Add(new Vector2(n.Position.X, n.Position.Z));
+            ranking.Occupied.Add(WorldLayout.ZoneOf(n.Position.X, n.Position.Z));
+
             if (((MoveFlags)n.Flags & MoveFlags.HasPath) == 0) continue;
 
             float soon = NavmeshWalkability.Lookahead * Math.Max(gameSpeed, 1) * Math.Max(n.MaxSpeed / LookaheadPace, 1);
-            AddRoute(ranking, n.Position, cold.Path, n.PathCursor, soon);
+            AddRoute(ranking, n.Position, cold.Path, n.PathCursor, soon, waits: n.PathCursor >= cold.PathExact);
         }
 
-        _ranking = ranking;
-    }
-
-    /// <summary>
-    /// Waits for a queued zone and takes the first in the ranking; null once closed. When the queue is empty before blocking, invokes
-    /// <paramref name="onIdle"/> so transient tile-build scratch can be released.
-    /// </summary>
-    public ZoneCoordinate? Take(Action? onIdle = null)
-    {
-        if (onIdle is not null && !_count.Wait(0))
-        {
-            onIdle();
-            _count.Wait();
-        }
-        else if (onIdle is null)
-        {
-            _count.Wait();
-        }
-        if (_closed) return null;
+        AddTowns(ranking, world);
 
         lock (_zones)
         {
-            int index = First(_zones, _ranking);
-            var zone = _zones[index];
-            _zones.RemoveAt(index);
-            return zone;
+            _ranking = ranking;
+
+            // A character may have entered a queued zone since the server's second worker last looked.
+            if (_zones.Count > 0) Monitor.PulseAll(_zones);
         }
     }
 
     /// <summary>
-    /// Wakes the worker for good: <see cref="Take"/> returns null.
+    /// Records in <paramref name="ranking"/> the zones of the towns not made yet that a player's character stands in: its people and containers
+    /// come only when all its zones are ready, and behind the rebuilds they stayed away as long as players went on building.
+    /// </summary>
+    static void AddTowns(Ranking ranking, World world)
+    {
+        if (world.SystemOf<PopulationSystem>() is not { } population) return;
+
+        foreach (var town in population.WaitingTowns)
+        {
+            if (!ranking.Occupied.Contains(town.Zone) && !town.Coverage.Any(ranking.Occupied.Contains)) continue;
+
+            ranking.Towns.Add(town.Zone);
+            ranking.Towns.UnionWith(town.Coverage);
+        }
+    }
+
+    /// <summary>
+    /// Claims the next zone until <see cref="Finish"/>, or returns null on shutdown. The server's second worker only takes missing
+    /// meshes players stand in or wait for, and those of the towns they stand in, while the regular worker is busy.
+    /// </summary>
+    public ZoneCoordinate? Take(NavmeshWalkability walkability, bool occupiedOnly)
+    {
+        lock (_zones)
+        {
+            while (!_closed)
+            {
+                if (TryClaim(walkability.World, occupiedOnly) is { } zone) return zone;
+
+                Monitor.Wait(_zones);
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Claims the highest ranked eligible zone under the queue lock. The regular worker taking a zone lets the other take one too.
+    /// </summary>
+    ZoneCoordinate? TryClaim(NavWorld live, bool occupiedOnly)
+    {
+        if (_zones.Count == 0 || (occupiedOnly && _active.Count == 0)) return null;
+
+        int index = First(_ranking, live, occupiedOnly);
+        if (index < 0) return null;
+
+        var zone = _zones[index];
+        _zones.RemoveAt(index);
+        _active.Add(zone, NavBuildStep.Reading);
+        if (!occupiedOnly && _zones.Count > 0) Monitor.PulseAll(_zones);
+
+        return zone;
+    }
+
+    /// <summary>
+    /// Claims a finished background rebuild just for installation. During its expensive gather and build, requests can still load the old file.
+    /// Waits for any current reader or writer of this zone and stops on shutdown.
+    /// </summary>
+    public bool ClaimSave(ZoneCoordinate zone)
+    {
+        lock (_zones)
+        {
+            while (!_closed && _active.ContainsKey(zone)) Monitor.Wait(_zones);
+            if (_closed) return false;
+
+            _active.Add(zone, NavBuildStep.Saving);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Picks an occupied zone for a background replacement first, then any loaded zone, then one only on disk.
+    /// </summary>
+    public ZoneCoordinate NextRefresh(List<ZoneCoordinate> remaining, NavWorld live)
+    {
+        int index = remaining.FindIndex(_ranking.Occupied.Contains);
+        if (index < 0) index = remaining.FindIndex(live.Contains);
+        if (index < 0) index = 0;
+
+        var zone = remaining[index];
+        remaining.RemoveAt(index);
+
+        return zone;
+    }
+
+    /// <summary>
+    /// Records the current step for the stalled-zone log.
+    /// </summary>
+    public void Enter(ZoneCoordinate zone, NavBuildStep step)
+    {
+        lock (_zones) _active[zone] = step;
+    }
+
+    /// <summary>
+    /// The step of either worker on this zone, or none when neither has it.
+    /// </summary>
+    public NavBuildStep StepOf(ZoneCoordinate zone)
+    {
+        lock (_zones) return _active.GetValueOrDefault(zone);
+    }
+
+    /// <summary>
+    /// Releases the claim, waking any worker waiting to build the same zone again. Drops idle tile scratch when all work ends.
+    /// </summary>
+    public void Finish(ZoneCoordinate zone)
+    {
+        bool idle;
+        lock (_zones)
+        {
+            _active.Remove(zone);
+            idle = _zones.Count == 0 && _active.Count == 0;
+            Monitor.PulseAll(_zones);
+        }
+
+        if (idle) NavTilePool.Clear();
+    }
+
+    /// <summary>
+    /// Stops both workers at their next take.
     /// </summary>
     public void Close()
     {
-        _closed = true;
-        _count.Release();
+        lock (_zones)
+        {
+            _closed = true;
+            _zones.Clear();
+            Monitor.PulseAll(_zones);
+        }
     }
 
     /// <summary>
     /// Records in <paramref name="ranking"/> each zone the way from <paramref name="from"/> along <paramref name="path"/> (from
     /// <paramref name="cursor"/>) enters within <see cref="RouteReach"/>, with the distance to its first point there, the least of every path, and
-    /// as reached soon the ones within <paramref name="soon"/>.
+    /// as reached soon the ones within <paramref name="soon"/>. When the walker <paramref name="waits"/> (it is past its navmesh part), the ones
+    /// within <see cref="WaitReach"/> of it are awaited.
     /// </summary>
-    static void AddRoute(Ranking ranking, Vector3 from, Vector3[] path, int cursor, float soon)
+    static void AddRoute(Ranking ranking, Vector3 from, Vector3[] path, int cursor, float soon, bool waits)
     {
-        var a = new Vector2(from.X, from.Z);
+        var start = new Vector2(from.X, from.Z);
+        var a = start;
         float along = 0;
         for (int i = Math.Max(cursor, 0); i < path.Length && along <= RouteReach; i++)
         {
             var b = new Vector2(path[i].X, path[i].Z);
             float length = Vector2.Distance(a, b);
             for (float d = 0; d < length && along + d <= RouteReach; d += RouteStep)
-                Reached(ranking, Vector2.Lerp(a, b, d / length), along + d, soon);
+                Reached(ranking, Vector2.Lerp(a, b, d / length), along + d, soon, waits ? start : null);
 
-            Reached(ranking, b, along + length, soon);
+            Reached(ranking, b, along + length, soon, waits ? start : null);
             along += length;
             a = b;
         }
@@ -186,27 +313,65 @@ internal sealed class NavBuildQueue
 
     /// <summary>
     /// Keeps <paramref name="along"/> as the zone of <paramref name="at"/>'s distance when it is the least yet, and the zone as reached soon when it
-    /// is within <paramref name="soon"/>.
+    /// is within <paramref name="soon"/>; as awaited when it is within <see cref="WaitReach"/> of <paramref name="waiter"/> (null: nobody waits).
     /// </summary>
-    static void Reached(Ranking ranking, Vector2 at, float along, float soon)
+    static void Reached(Ranking ranking, Vector2 at, float along, float soon, Vector2? waiter)
     {
         var zone = WorldLayout.ZoneOf(at.X, at.Y);
         if (!ranking.Reach.TryGetValue(zone, out float known) || along < known) ranking.Reach[zone] = along;
         if (along <= soon) ranking.Soon.Add(zone);
+        if (waiter is { } p && DistanceTo(zone, p) <= WaitReach) ranking.Awaited.Add(zone);
     }
 
     /// <summary>
-    /// The index of the zone ranked first: the least distance along a path, else the least distance from a player character plus
-    /// <see cref="OffRoute"/>; the first of equal ones (with no player character, the first at all).
+    /// The oldest missing mesh a player character stands in or waits at the edge of, then the oldest other one of a town they stand in, then the
+    /// oldest rebuild of a live mesh under a player character, then the shortest distance along a path, then the nearest zone. Ties keep request
+    /// order.
     /// </summary>
-    static int First(List<ZoneCoordinate> zones, Ranking ranking)
+    int First(Ranking ranking, NavWorld live, bool occupiedOnly)
     {
-        int best = 0;
-        float bestScore = float.MaxValue;
-        for (int i = 0; i < zones.Count && ranking.Places.Count > 0; i++)
+        // A fighter drops its path to steer and cannot take another turn until its zone loads, and a walker at the edge of a missing zone stands
+        // there until it loads: behind the rebuilds it waited as long as players went on building. A rebuild still has a usable mesh.
+        int occupiedRebuild = -1, town = -1;
+        for (int i = 0; i < _zones.Count; i++)
         {
-            float score = ranking.Reach.TryGetValue(zones[i], out float along) ? along : OffRoute + DistanceTo(zones[i], ranking.Places);
-            if (score >= bestScore) continue;
+            var zone = _zones[i];
+            if (_active.ContainsKey(zone)) continue;
+
+            bool occupied = ranking.Occupied.Contains(zone);
+            if (live.Contains(zone))
+            {
+                if (occupied && occupiedRebuild < 0) occupiedRebuild = i;
+                continue;
+            }
+
+            if (occupied || ranking.Awaited.Contains(zone)) return i;
+            if (town < 0 && ranking.Towns.Contains(zone)) town = i;
+        }
+
+        if (town >= 0 || occupiedOnly) return town;
+
+        // Occupied rebuilds go next so newly built buildings do not wait behind distant route lookaheads (#3919).
+        if (occupiedRebuild >= 0) return occupiedRebuild;
+
+        return Nearest(ranking);
+    }
+
+    /// <summary>
+    /// First along a path, then nearest to any player. Without players take the oldest available request.
+    /// </summary>
+    int Nearest(Ranking ranking)
+    {
+        int best = -1;
+        float bestScore = float.MaxValue;
+        for (int i = 0; i < _zones.Count; i++)
+        {
+            var zone = _zones[i];
+            if (_active.ContainsKey(zone)) continue;
+            if (ranking.Places.Count == 0) return i;
+
+            float score = ranking.Reach.TryGetValue(zone, out float along) ? along : OffRoute + DistanceTo(zone, ranking.Places);
+            if (best >= 0 && score >= bestScore) continue;
 
             best = i;
             bestScore = score;
@@ -220,13 +385,19 @@ internal sealed class NavBuildQueue
     /// </summary>
     static float DistanceTo(ZoneCoordinate zone, List<Vector2> places)
     {
-        var (x, z) = WorldLayout.ZoneOrigin(zone);
-        var min = new Vector2((float)x, (float)z);
-        var max = min + new Vector2(WorldLayout.ZoneSize);
         float best = float.MaxValue;
-        foreach (var p in places)
-            best = MathF.Min(best, Vector2.Distance(p, Vector2.Clamp(p, min, max)));
+        foreach (var p in places) best = MathF.Min(best, DistanceTo(zone, p));
 
         return best;
+    }
+
+    /// <summary>
+    /// The distance from <paramref name="place"/> to the zone's square (0 inside it).
+    /// </summary>
+    static float DistanceTo(ZoneCoordinate zone, Vector2 place)
+    {
+        var (x, z) = WorldLayout.ZoneOrigin(zone);
+        var min = new Vector2((float)x, (float)z);
+        return Vector2.Distance(place, Vector2.Clamp(place, min, min + new Vector2(WorldLayout.ZoneSize)));
     }
 }

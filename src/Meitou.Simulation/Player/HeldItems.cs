@@ -1093,7 +1093,7 @@ sealed class HeldItems(PopulationData? data)
         int units = item.Quantity;
         (item.Death, item.Mark) = (false, HeldItemTheft.MarkForDrop(world, held));
         seat.Held = null;
-        Ground(world, item, at, slot, discarded: true);
+        Ground(world, item, at, slot);
 
         HeldItemTheft.LeftLoot(world, seat, held, death);
         HeldItemTheft.ReportTake(world, seat, held, units, caught: false);

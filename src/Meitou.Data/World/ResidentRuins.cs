@@ -64,6 +64,7 @@ public static class ResidentRuins
                     }
 
                     LayOut(levels, b, t);
+                    OwnFurniture(db, levels, b, t);
                     homes.Add(b);
                 }
 
@@ -116,6 +117,21 @@ public static class ResidentRuins
         levels.ResidentRuined.Add(b.Key);
         return true;
     }
+
+    /// <summary>
+    /// Housing hands a home to the faction its residents' template names (<c>FUN_140552140</c>) before its interior is made, so its furniture takes
+    /// that faction's building swaps instead of the town's (docs/game/factions-squads-towns.md "Building swaps").
+    /// </summary>
+    static void OwnFurniture(GameDatabase db, WorldLevelData levels, TownBuilding b, SquadTemplate t)
+    {
+        if (levels.FurnitureOwners is { } owners && FurnitureOwner(db, t) is { } id) owners[b.Key] = id;
+    }
+
+    /// <summary>
+    /// The faction whose building swaps the furniture of a home of <paramref name="t"/> takes; null when the template names none, so the town's do.
+    /// </summary>
+    internal static string? FurnitureOwner(GameDatabase db, SquadTemplate t) =>
+        t.Faction is { } id && db.Find(id) is { Type: Fcs.FcsRecordType.Faction } ? id : null;
 
     /// <summary>
     /// A town building nobody is housed in carries no template, whatever its level state names. A housing candidate whose level state names a

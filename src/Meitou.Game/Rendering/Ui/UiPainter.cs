@@ -33,7 +33,8 @@ public sealed partial class UiPainter : IDisposable
     internal const string LineType = "Line", LineFrom = "LineFrom", LineTo = "LineTo", LineWidth = "LineWidth";
 
     /// <summary>
-    /// The type of the control that stands for the world map's roads in the painting order: drawn by <see cref="MapRoads"/>, inside its clip.
+    /// The type of the control that stands for the world map's roads and the code mods' lines in the painting order: drawn by
+    /// <see cref="MapRoads"/>, inside its clip.
     /// </summary>
     internal const string MapRoadsType = "MapRoads";
 
@@ -55,7 +56,7 @@ public sealed partial class UiPainter : IDisposable
     readonly DebugOverlay _overlay;
 
     /// <summary>
-    /// Queues the world map's roads on the overlay, for a <see cref="MapRoadsType"/> control.
+    /// Queues the world map's roads and the code mods' lines on the overlay, for a <see cref="MapRoadsType"/> control.
     /// </summary>
     internal Action<DebugOverlay>? MapRoads { get; init; }
 
@@ -141,6 +142,11 @@ public sealed partial class UiPainter : IDisposable
     /// The Interface scale setting (1 = 100%): every size taken from the window's height is times this.
     /// </summary>
     public float InterfaceScale { get; set; } = 1;
+
+    /// <summary>
+    /// The painted control's own interface scale (<see cref="UiControl.InterfaceScale"/>); null: <see cref="InterfaceScale"/>.
+    /// </summary>
+    float? _controlScale;
 
     /// <summary>
     /// The game files the fonts were found at, by name (null: not found).
@@ -555,6 +561,23 @@ public sealed partial class UiPainter : IDisposable
     /// </summary>
     void PaintControl(UiControl c, int width, int height, Vector2 mouse, string? active, float minimumTextPixels, DebugOverlay.OverlayPass pass)
     {
+        _controlScale = c.InterfaceScale;
+        try
+        {
+            if (c.InterfaceScale is not null && minimumTextPixels > 0) minimumTextPixels = StandardTextPixels(height);
+            PaintControlParts(c, width, height, mouse, active, minimumTextPixels, pass);
+        }
+        finally
+        {
+            _controlScale = null;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="PaintControl"/> at the control's own scale.
+    /// </summary>
+    void PaintControlParts(UiControl c, int width, int height, Vector2 mouse, string? active, float minimumTextPixels, DebugOverlay.OverlayPass pass)
+    {
         var b = c.Bounds;
         string widgetState = c.Properties.GetValueOrDefault("State") ?? DefaultWidgetState(c, b, mouse);
         bool selected = IsSelected(c, active);
@@ -669,11 +692,10 @@ public sealed partial class UiPainter : IDisposable
     /// </summary>
     void PaintImage(UiControl c, UiRect b, UiRect clip, int width, int height, DebugOverlay.OverlayPass pass)
     {
-        if (c.Type == "ImageBox" && MyGuiImages.Resolve(_resources, c.Properties) is { } shown && IsVolatileIcon(shown.Texture))
-            _paintVolatile = true;
+        if (c.Type != "ImageBox" || Textures.ResolveImage(_resources, c.Properties) is not { } image) return;
 
-        if (c.Type == "ImageBox" && MyGuiImages.Resolve(_resources, c.Properties) is { } image && IsImageReady(image.Texture))
-            DrawImageBox(c, image, b, clip, width, height, pass);
+        if (IsVolatileIcon(image.Texture)) _paintVolatile = true;
+        if (IsImageReady(image.Texture)) DrawImageBox(c, image, b, clip, width, height, pass);
     }
 
     /// <summary>
@@ -773,12 +795,12 @@ public sealed partial class UiPainter : IDisposable
     /// The UI scale on a viewport <paramref name="height"/> lines high: the height over the 1080 lines the layouts' pixel sizes are made for, times
     /// <see cref="InterfaceScale"/>.
     /// </summary>
-    float Scale(int height) => height / 1080f * InterfaceScale;
+    float Scale(int height) => height / 1080f * (_controlScale ?? InterfaceScale);
 
     /// <summary>
     /// <see cref="Scale"/> with the height's part kept within half and one and a half (the standard font's caption scale).
     /// </summary>
-    float ClampedScale(int height) => Math.Clamp(height / 1080f, 0.5f, 1.5f) * InterfaceScale;
+    float ClampedScale(int height) => Math.Clamp(height / 1080f, 0.5f, 1.5f) * (_controlScale ?? InterfaceScale);
 
     /// <summary>
     /// The skin's image parts in the widget's state (MyGUI's SubSkin, MainSkin and TileRect); <paramref name="on"/>: selected

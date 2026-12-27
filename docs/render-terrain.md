@@ -482,18 +482,20 @@ are then shaded at the point the march gives, as after their own march, so colou
 ## Simple material
 
 Meitou option for weak GPUs, not in the game (`TerrainSimpleShading`; Graphics > Terrain "Simple terrain shading", on at the Potato preset, in either look, and with
-`--low-end`, off otherwise; A/B `terrain-simple`). A blended patch pixel shades only its dominant resident biome (its share stands for every resident
-biome's, so loading ones weigh as in the full blend), and in it the base layer, the strongest of grass, slope and dirt at its own weight, the road and
+`--low-end`, off otherwise; A/B `terrain-simple`). A blended patch pixel shades its dominant resident biome and the second beside it, fading out as it
+gets weaker (`SIMPLE_BIOME_MARGIN`); the two stand for every resident biome's share, so loading ones weigh as in the full blend. In each it shades the base layer, the strongest of grass, slope and dirt at its own weight, the road and
 the cliff's stronger projection; no normal-map samples. Engine choice: a grass, slope or dirt layer within 0.25 of the strongest (`SIMPLE_MARGIN`)
-shows too, fading out over that margin, and the cliff's two projections cross over the same way; the strongest alone drew hard-edged pale patches
-wherever two of them were equally strong (**Observed**).
+shows too, fading out over that margin, and so does the cliff's weaker projection; the strongest alone drew hard-edged pale patches wherever two
+layers were equally strong, and the dominant biome alone a straight line along the middle of a border (**Observed**).
 Its own compiled colour and resolve programs (`TERRAIN_SIMPLE`, `TerrainPrograms` keys sets by it), so the full blend's programs carry none of it.
 Map features, the material cache's bake and the rock bake keep the full material. Without sun shadows and probe GI the colour programs are also
 built lean ([render-objects](render-objects.md#lean-lighting)).
 - **Cost** (**Observed**, 2026-11-23, Iris Xe, 1920x1080 at scale 0.83, `--low-end`): viewer A/B at a test scene's spot, terrain 6.65 -> 5.23 ms
   with the camera 800 units off, 15.1-15.9 -> 8.9-9.8 from the viewer's default distance (two runs). Play bench against master: terrain 13.4 -> 7.4 ms
   idle, idle 38 -> 53 fps. The same choice as a uniform branch in the full programs saved only 2.0-2.7 ms far: the branch's registers were the program's.
-- **Picture** (same A/B): close mean 0.37 / 255, 1,214 pixels over 12; far mean 2.5 / 255, 68,000 pixels over 12, at the borders between biomes.
+  The second biome (**Observed**, 2026-12-27, a laptop's Intel GPU, `--low-end`, a view with a border across it): terrain 8.8 -> 9.7 to 10.3 ms,
+  against 19 for the full material; away from a border 0.4 ms more. Where three biomes meet, the change between the second and the third is still a line.
+- **Picture** (same A/B, with the dominant biome alone): close mean 0.37 / 255, 1,214 pixels over 12; far mean 2.5 / 255, 68,000 pixels over 12, at the borders between biomes.
 - Tried, not kept: higher thresholds on the biome shares (0.15 / 0.3) and the grass, slope and dirt weights (0.1 / 0.25): 0.2-1.2 ms, the picture
   changed more for less.
 ## Ground trails
@@ -521,6 +523,9 @@ Cost and the marks' grid: the colour programs read the two images at every step 
   heaped front and sides, feathered rear) where a part slides. A character with no pose (not drawn) leaves no print (only a crawler's furrow). No stamp above 2.5 units over
   the terrain (floors, roofs) or under the water line. **Observed** only on offscreen frames; the thresholds are tuned by eye. CPU **Observed**: 0.11 ms per frame for 37 characters
   (about 3 us each); the GPU draws a few quads. The contacts of 48 characters or more and the marks they make are worked out on the render jobs (`GroundTrails.ReadWalker`), then pressed in order.
+- **Mods' marks** (`GroundTrails.PressGround`, [modding](modding.md#ground-marks)): pressed after the characters' and under the same checks
+  (`GroundTrails.Press`: height over the terrain, water, cut rooms, softness), at most 256 a frame, each at most 64 units long and wide: the fine
+  image repeats every 128, and a larger one could lie over itself.
 - **Shape**: body stadia draw as two passes after the other marks (all rims, then all cores), so parts of one body that overlap leave one bowl, not ridges. Edge, depth and rim
   are modulated by value noise fixed to the image's texels (4, 16 and 64 texel cells), so every stamp on the same ground gets the same irregularity: no flicker, no seams between sweeps.
 - **Ground** (`GroundSoftness`): a mark's strength is times the softness (0 to 1) of the biome layer under it (`GroundSurfaces.LayerAt`: the layer the footsteps' lookup picks, its GroundType and diffuse texture). The game has no such value (**Verified**, `meitou-tools biomes` over the load order: GroundType is Dirt for 40 of 75 BIOMES records, rock and Obedience's hardened ground among them, `absorbance 0` is 0.55 in all; gloss and normal-map relief measured on the 87 layer textures do not part slabs from sand), so a table by texture name, `assets/ground-softness.cfg` (embedded; values set by eye from the textures): `texture = softness`, with an optional second value after a comma, the texture's share of its relief depth (above, "Depth"), or `texture:Type = softness` for the layers of one GroundType (`Flat_Land_DIF` is tar mud in Flintcanyon Tarpits and hard ground, typed Dirt, in Robot Graveyard). Read after it, a later line replacing an earlier one: the same file in each loaded mod's folder in load order, then beside the executable. **Verified** (a line in a loaded workshop mod's folder, then one beside the executable, read back with a debug command). A texture in no table takes its GroundType's: sand, mud and snow 1, dirt 0.45, the rest 0. A mark under a low building floor is stamped but hidden.
