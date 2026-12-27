@@ -474,18 +474,30 @@ External zone gates and machine-specific haul checks bypass the route cache. A s
 GoTo stride can reuse an identical rejection until collision inputs change. Pending strides are retried.
 Independent inland NPC follower searches share the simulation workers. They finish before
 the action phase and apply in slot order. Terrain streaming and actor writes stay on the tick thread.
-An NPC follower on a slower cadence can wait two seconds between failed searches while more than
+A follower that cannot take a new route's first stride retries on the same schedule as a
+failed search, even when the leader moves. An NPC on a slower cadence can wait two seconds while more than
 1,500 units behind its leader. Nearby actors, combatants and carriers keep the usual half second.
 
 **Observed** in [PlanetSpace](../src/Meitou.Simulation/Planet/PlanetSpace.cs) and PlanetRoutes.
-The native corridor probe requests an exact local path with a 1,024-iteration limit. Other
-native path queries retain their usual limit. For inland NPC GoTo orders up to three new fallback
+The local corridor probe has a 1,024-iteration limit. An inland NPC walk, gate approach or
+retry of a blocked combat pursuit can also use a 2,048-iteration corridor to guide the next
+leg around a distant corner. Each stride still checks collision. For inland NPC GoTo orders up to three new fallback
 searches get eight queue pops each and three older ones get 24 each, in submission order.
 Each keeps its own A* frontier and 1,024-pop limit. A walker waiting for a route still attempts its
 direct stride. Only requests repeated this tick get work. Unrequested searches expire after 30 ticks.
 Local searches survive unrelated mesh publication when the surrounding nine zone stamps match.
 
-On dedicated servers, treatment and attacks also use this queue. A blocked fighter keeps
+**Observed** in [AiSystem](../src/Meitou.Simulation/Ai/AiSystem.cs) and PlanetSpace.
+Shopping, town patrol, sleep and relaxation share a five-second delay after a failed NPC walk.
+Patrols redraw a destination. Shoppers skip the failed shop for 20 seconds. If the first
+stride clips a corner, these walkers can take a diagonal step within their movement budget
+when both legs clear the footprint and the step gets closer to the waypoint.
+
+**Observed** in [CombatSystem](../src/Meitou.Simulation/Combat/CombatSystem.cs). Melee fighters
+at striking distance use the attack clearance query to step sideways away from nearby allies.
+Coincident fighters break ties by slot. The step uses footwork speed and sweeps the terrain.
+
+**Observed** in PlanetRoutes. On dedicated servers, treatment and attacks also use the walk queue. A blocked fighter keeps
 a pending search aimed at one position of the same opponent while still trying live strides.
 A change of chart or movement beyond the 12-unit pursuit tolerance invalidates the answer.
 A blocked first stride on a new combat route uses the usual half-second retry interval.

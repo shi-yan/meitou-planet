@@ -34,50 +34,32 @@ lets a raiding squad target a hostile player behind a locked route on +Y. Melee 
 
 **Verified** by `Natural_siege_resumes_after_reload` on the installed +Y heightmap. One outpost
 has a leveled plot. The other is across a ridge on unmodified ground, with a west-facing gate
-and walls pitched along the slope. Only the Sand Ninja town is populated. The test advances time
+and walls pitched along the slope. Both cases populate only the Sand Ninja town. The test advances time
 between territorial rolls at default odds and relations. After the announcement and first gate
 damage, a disk reload restores the assault, locked gate and damage. The attackers breach it,
 incapacitate a defender and win with open defences. The assault package can target defenders
 while the factions are neutral.
 
-**Observed** in the ridge scenario above with all 304 sites, town buildings, roads and biomes.
-The headless Release simulation used two threads on an i7-7700K and a 3×3 navigation area around
-the defenders. At campaign start, three additional player characters kept Heng, Heft and Stoat
-active with their town-centre navigation zones loaded. Figures cover the march through first
-gate damage, excluding setup and disk I/O. Characters are counted at first damage.
+**Verified** by `Populated_ridge_siege_finishes_after_the_breach` with seed 42. The same
+assault resumes from disk, breaks through and wins with open defences while player characters
+keep Heng, Heft and Stoat active. The setup loads all 304 sites, town buildings, roads and
+biomes, a 3×3 navigation area around the defenders and the three town-centre zones.
 
-| Seed | Characters | Mean / p99 tick (ms) | Corridor searches | Failed / finished walks | After reload |
-| --- | ---: | ---: | ---: | ---: | --- |
-| 55 | 255 | 5.45 / 31.71 | 51,836 | 800 / 535 | Breach, victory |
-| 5 | 257 | 2.96 / 7.42 | 54,808 | 1,064 / 626 | Breach, victory |
-| 42 | 262 | 4.26 / 33.09 | 47,827 | 1,007 / 424 | Breach, assault timeout |
+**Observed** in headless Release runs of that scenario with two simulation threads on an
+i7-7700K. Tick times cover the march through first gate damage, excluding setup and disk I/O.
+Characters are counted at first damage. All three assaults won after reload.
 
-Walk counts cover all characters reaching `FailWalk` or `FinishWalk` in planetary movement.
-No corridor search exceeded `NavQuery.MaxIterations`. Without the three distant characters,
-seed 55 had 42 characters, 2,175 searches and 83 failed walks. Across the three loaded marches,
-179 of 34,890 ticks exceeded 33.33 ms. In an extended seed 42 replay, one defender was down
-and the campaign reported `FoughtPlayer` and `AssaultTimedOut` at tick 11,858 after reload.
+| Seed | Characters | Mean / p99 tick (ms) | Corridor searches | Failed / finished walks |
+| --- | ---: | ---: | ---: | ---: |
+| 55 | 255 | 5.21 / 30.36 | 48,605 | 332 / 572 |
+| 5 | 257 | 3.10 / 8.26 | 55,312 | 387 / 640 |
+| 42 | 262 | 3.89 / 12.34 | 47,596 | 393 / 421 |
 
-**Observed** by tracing the active AI row at each planetary `FailWalk` in those three replays.
-All 2,871 march failures were NPC walks. Shopping accounted for 2,149, town patrols 511,
-guard posts 114, travel to a package target 55, relaxing 24 and returning to bed 18. Of the shopping
-failures, 1,116 had a route but could not take the first step. The 2,149 attempts covered
-545 distinct combinations of seed, character slot and destination rounded to 0.1 units.
-Of all march failures, 1,804 started within 3,000 units of Heng, 617 near Stoat and 341 near Heft.
-After reload, shopping and patrols accounted for 1,435 of 1,523 failures across all three runs.
-
-**Observed** in seed 42 after the breach. [Combat pursuit](../src/Meitou.Simulation/Combat/CombatSystem.cs)
-calls `PlanetSpace.Step` directly, outside the failed-walk count. At tick 3,122 the defender
-and four attackers targeted opponents across the wall. None found a local pursuit route.
-Probing the same positions with `PlanetDetour.Prepare` and corridor guidance returned a first
-leg for the defender and three attackers. The 61 failed `TravelToTargetPackage` walks after
-reload were one other NPC retrying the same first step over 7,000 units from the gate.
-
-**Observed** in the same seed. Two other raiders had a clear attack path but stood 0.013 units apart.
-[CombatSystem.NearestFriend](../src/Meitou.Simulation/Combat/CombatSystem.Act.cs) measured
-less than the 6.5 units each needed to swing. In a controlled replay at tick 6,002, moving
-one sideways on clear ground at the same horizontal distance from the defender let both
-swing by tick 6,122. The campaign reported `WonWithOpenDefences` at tick 6,296.
+Across 34,890 ticks, 89 exceeded 33.33 ms. No corridor search exceeded `NavQuery.MaxIterations`.
+Planetary `FailWalk` and `FinishWalk` count all ordinary walks. Direct pursuit and formation
+following use `PlanetSpace.Step` separately. Of 1,112 failures, 675 were shopping and 170 town
+patrols. There were 287 repeat failures for the same character slot and destination within a
+run (X and Z rounded to 0.1 units). See [planet movement](planet.md#movement-cost).
 
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
 leaves the balance unchanged and the leader walks back towards headquarters.
