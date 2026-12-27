@@ -495,7 +495,8 @@ internal sealed class LootGoals : IRoundLook<LootGoals.LootLook>
     static bool StartPickUp(World world, int slot, int item, Vector3 at)
     {
         var table = world.Characters;
-        if (world.GroundItems.Find(item) is null || CarrySystem.Claimed(table).Contains(item)) return false;
+        if (world.GroundItems.Find(item) is not { } ground || ground.Face != table.Next[slot].Surface.Face
+            || CarrySystem.Claimed(table).Contains(item)) return false;
 
         var task = Items.PickUps.InReach(table.Next[slot].Position, at) ? CharacterTask.Idle : CharacterTask.GoTo;
         var request = new TaskRequest(task, TaskType.Pickup, TaskSource.Goal) { Point = at, Detail = item };

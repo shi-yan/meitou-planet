@@ -99,14 +99,15 @@ public sealed partial class CarrySystem
     {
         var position = world.Characters.Next[slot].Position;
         var at = new Vector2(position.X, position.Z);
-        bool inTown = !AiSystem.TownAt(data, world, position).IsNone;
+        var face = world.Characters.Next[slot].Surface.Face;
+        bool inTown = !AiSystem.TownAt(data, world, position, face).IsNone;
         var sight = world.Sight;
         int item = -1;
         float best = FindWeaponRange * FindWeaponRange;
         for (int k = 0; k < ground.Count; k++)
         {
             var g = ground[k];
-            if (g.Face != world.Characters.Next[slot].Surface.Face) continue;
+            if (g.Face != face) continue;
             if (g.Item.Type != FcsRecordType.Weapon || g.Slot is not null || claimed.Contains(g.Id)) continue;
 
             float d2 = Vector2.DistanceSquared(at, new Vector2(g.Position.X, g.Position.Z));
@@ -114,7 +115,7 @@ public sealed partial class CarrySystem
 
             // In a town it must lie where the character is (inside the same building, or both outdoors), and be nobody's or an enemy's
             // (FUN_14099b1d0).
-            if (inTown && (sight.PlaceAt(g.Position) != sight.PlaceOf(slot)
+            if (inTown && (face == default && sight.PlaceAt(g.Position) != sight.PlaceOf(slot)
                 || g.OwnedBy >= 0
                     && !(data.Relations.Knows(cold.Faction) && AggroSystem.IsEnemy(data.Relations, cold.Faction, g.OwnedBy))))
                 continue;
@@ -132,7 +133,6 @@ public sealed partial class CarrySystem
     int BodyWithWeapon(World world, CharacterTable table, int slot, CharacterCold cold, HashSet<int> taken, IReadOnlyList<int>? bodies)
     {
         var next = table.Next;
-        var at = new Vector2(next[slot].Position.X, next[slot].Position.Z);
         var memory = world.SystemOf<Dialogue.DialogueSystem>()?.Memory;
         int dead = -1, down = -1;
         float dead2 = FindWeaponRange * FindWeaponRange, down2 = dead2;
@@ -145,7 +145,7 @@ public sealed partial class CarrySystem
                 || !body.CarriedBy.IsNone || body.IsImprisoned || !HasWeapon(body) || body.Fighter is { IsAnimal: true })
                 continue;
 
-            float d2 = Vector2.DistanceSquared(at, new Vector2(next[s].Position.X, next[s].Position.Z));
+            float d2 = table.GapSquared(next[slot], next[s]);
             if (body.Medical!.Dead)
             {
                 if (d2 <= dead2) (dead, dead2) = (s, d2);

@@ -45,7 +45,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     #region State
 
     /// <summary>
-    /// Use player-directed lifts, rescue jobs and loot orders and stealth knockouts without autonomous NPC searches.
+    /// Use player-directed lifts, rescue and forage jobs, loot orders and stealth knockouts without autonomous NPC searches.
     /// </summary>
     internal bool PlayerLiftsOnly { get; init; }
 
@@ -779,7 +779,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
         var cold = table.Cold(slot)!;
         if (PlayerLiftsOnly && order.Detail != RescueButton
             && order.Row is not (TaskType.LiftPersonPlayerOrder or TaskType.PutDownObject or TaskType.LootTarget
-                or TaskType.KidnapOrder or TaskType.StealthKnockout))
+                or TaskType.KidnapOrder or TaskType.StealthKnockout or TaskType.LootAnimalsJob))
             return OrderCheck.Gone;
 
         if (order.Detail == RescueButton)
@@ -2272,7 +2272,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
     {
         var jobs = new CarryJobs(this);
         decisions.RegisterJob(TaskType.FindAndRescueIfTheresBeds, jobs);
-        if (!PlayerLiftsOnly) decisions.RegisterJob(TaskType.LootAnimalsJob, jobs);
+        decisions.RegisterJob(TaskType.LootAnimalsJob, jobs);
     }
 
     /// <summary>
@@ -2619,13 +2619,7 @@ public sealed partial class CarrySystem(GameConstants constants, BodyOptions opt
             && other.Fighter is not { IsAnimal: true } && other.Appearance?.Animal is null && Rescues(world, cold, other) && CanBeLifted(other);
         void Consider(int s, Vector2 at, bool sensed = false)
         {
-            float d2 = Vector2.DistanceSquared(here, at);
-            if (table.Planetary)
-            {
-                float distance = table.Gap(table.Next[i], table.Next[s]);
-                d2 = distance * distance;
-            }
-
+            float d2 = table.Planetary ? table.GapSquared(table.Next[i], table.Next[s]) : Vector2.DistanceSquared(here, at);
             if ((!sensed || table.Planetary) && d2 > sight2) return;
             if (d2 < best2 || d2 == best2 && best >= 0 && s < best)
             {

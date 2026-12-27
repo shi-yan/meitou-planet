@@ -276,7 +276,6 @@ public sealed class CarryOffers
     static int? NearestCarrier(World world, IReadOnlyList<CharacterId> candidates, int target, int faction)
     {
         var table = world.Characters;
-        var at = table.Next[target].Position;
         int best = -1;
         float bestD2 = float.PositiveInfinity;
 
@@ -285,15 +284,7 @@ public sealed class CarryOffers
             if (!table.TryResolveNext(id, out int slot) || slot == target || table.Cold(slot) is not { } cold) continue;
             if (cold.Faction != faction || !CarrySystem.CanCarryForOffer(world, cold)) continue;
 
-            ref readonly var candidate = ref table.Next[slot];
-            float d2 = System.Numerics.Vector3.DistanceSquared(candidate.Position, at);
-            if (table.Planetary)
-            {
-                float gap = table.Gap(table.Next[target], candidate);
-                float rise = candidate.Position.Y - at.Y;
-                d2 = gap * gap + rise * rise;
-            }
-
+            float d2 = table.DistanceSquared(table.Next[target], table.Next[slot]);
             if (d2 >= bestD2) continue;
 
             best = slot;

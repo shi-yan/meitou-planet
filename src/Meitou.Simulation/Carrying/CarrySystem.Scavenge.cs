@@ -1,4 +1,3 @@
-using System.Numerics;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Ai;
@@ -60,14 +59,13 @@ public sealed partial class CarrySystem
     internal int LootTarget(World world, CharacterTable table, int slot, CharacterCold cold, SquadGoals goals, List<int> bodies, SquadMemory? memory)
     {
         var next = table.Next;
-        var at = next[slot].Position;
         int dead = -1, down = -1;
         float dead2 = ScavengeRange * ScavengeRange, down2 = dead2;
         foreach (int s in bodies)
         {
             // no imprisoned test in either pass (FUN_14099ae10): a downed prisoner in a cage is scavenged
             if (s == slot || !next[s].Alive || table.Cold(s) is not { } body || !CanBeLooted(body) || !body.CarriedBy.IsNone) continue;
-            float d2 = Vector3.DistanceSquared(at, next[s].Position);   // Ogre squaredDistance: full 3D, strict bound
+            float d2 = table.DistanceSquared(next[slot], next[s]);   // Ogre squaredDistance: full 3D, strict bound
             if (d2 > down2 && d2 > dead2) continue;
 
             // The squad's goal list is walked only for a body in range (the tests are reads, so their order does not change the pick).
@@ -130,6 +128,8 @@ public sealed partial class CarrySystem
     internal static bool Reachable(World world, int looter, int body)
     {
         var next = world.Characters.Next;
+        // The gate regions and level rooms belong to Kenshi. Surface movement checks the local walls on other charts.
+        if (next[looter].Surface.Face != default || next[body].Surface.Face != default) return true;
         if (world.SystemOf<Locks.LockSystem>() is { } locks && !locks.NotBlocked(world, next[looter].Position, next[body].Position)) return false;
         return world.Sight.BuildingOf(body) is not { } building || world.Sight.BuildingOf(looter) == building || world.Fixtures.HasOpenDoor(building);
     }

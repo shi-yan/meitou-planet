@@ -43,43 +43,25 @@ public sealed partial class CarrySystem
         if (cold.SquadId >= 0 && world.Squads.Find(cold.SquadId) is { } squad && CharacterFacts.SquadFighting(table, squad)) return -1;
         float range = AggroSystem.RangeOf(cold, Settings.Sight), best2 = range * range;
         int best = -1;
-        var at = new Vector2(next[i].Position.X, next[i].Position.Z);
         var memory = world.SystemOf<Dialogue.DialogueSystem>()?.Memory;
-        if (candidates is not null)
+        int count = candidates?.Count ?? table.HighWater;
+        for (int k = 0; k < count; k++)
         {
-            for (int k = 0; k < candidates.Count; k++)
-            {
-                int s = candidates[k];
-                if (s == i || table.Cold(s) is not { } animal || !Forageable(world, memory, i, cold, s, animal)) continue;
-                if (PursuitSystem.PathImpossible(cold, table.IdOf(s), world.Tick)) continue;
-                float d2 = Vector2.DistanceSquared(at, new Vector2(next[s].Position.X, next[s].Position.Z));
-                if (d2 <= best2 && (best < 0 || d2 < best2) && Storable(world, cold, next[i].Position, animal) is not null)
-                {
-                    best = s;
-                    best2 = d2;
-                }
-            }
+            int s = candidates?[k] ?? k;
+            if (s == i || table.Cold(s) is not { } animal) continue;
+            if (candidates is null && !AvailableAnimal(table, taken, s, animal)) continue;
+            if (!Forageable(world, memory, i, cold, s, animal)) continue;
 
-            return best;
-        }
-
-        for (int s = 0; s < table.HighWater; s++)
-        {
-            if (s == i || !next[s].Alive || taken.Contains(s) || table.Cold(s) is not { } animal) continue;
-            if (!(animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null) || !CanBeLooted(animal) || !animal.CarriedBy.IsNone
-                || !animal.Inventory!.All().Any() || !Forageable(world, memory, i, cold, s, animal))
-            {
-                continue;
-            }
-            // the give-up list (AITaskSytem::isPathImpossible, FUN_1408ce3a0)
+            // The give-up list (AITaskSytem::isPathImpossible, FUN_1408ce3a0).
             if (PursuitSystem.PathImpossible(cold, table.IdOf(s), world.Tick)) continue;
-            float d2 = Vector2.DistanceSquared(at, new Vector2(next[s].Position.X, next[s].Position.Z));
-            if (d2 <= best2 && (best < 0 || d2 < best2) && Storable(world, cold, next[i].Position, animal) is not null)
-            {
-                best = s;
-                best2 = d2;
-            }
+
+            float d2 = table.GapSquared(next[i], next[s]);
+            if (d2 > best2 || best >= 0 && d2 == best2 || Storable(world, cold, next[i].Position, animal) is null) continue;
+
+            best = s;
+            best2 = d2;
         }
+
         return best;
     }
 
@@ -89,17 +71,16 @@ public sealed partial class CarrySystem
     internal static void CollectForageBodies(CharacterTable table, HashSet<int> taken, List<int> bodies)
     {
         bodies.Clear();
-        var next = table.Next;
         for (int s = 0; s < table.HighWater; s++)
-        {
-            if (!next[s].Alive || taken.Contains(s) || table.Cold(s) is not { } animal) continue;
-            if (!(animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null) || !CanBeLooted(animal) || !animal.CarriedBy.IsNone
-                || !animal.Inventory!.All().Any())
-                continue;
-
-            bodies.Add(s);
-        }
+            if (table.Cold(s) is { } animal && AvailableAnimal(table, taken, s, animal)) bodies.Add(s);
     }
+
+    /// <summary>
+    /// Body eligibility shared by the batched job search and direct orders.
+    /// </summary>
+    static bool AvailableAnimal(CharacterTable table, HashSet<int> taken, int slot, CharacterCold animal) =>
+        table.Next[slot].Alive && !taken.Contains(slot) && (animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null)
+        && CanBeLooted(animal) && animal.CarriedBy.IsNone && animal.Inventory!.All().Any();
 
     /// <summary>
     /// The finder's faction test (<c>FUN_1408ce3a0</c>, <b>Verified</b> by decompile): the forager regards the animal as an enemy (its slot 125 with
@@ -172,7 +153,8 @@ public sealed partial class CarrySystem
                 var m = stores[k];
                 if (m.Data.IsStorageBuilding && m.Data.Accepts(item.Record, item.Type)
                     && Vector3.DistanceSquared(m.Position, at) <= Construction.ConstructionSystem.SourceRangeSquared
-                    && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == forager.Faction
+                    && world.Buildings.Find(m.Site) is { Complete: true, Stowed: false } site && site.Owner == forager.Faction
+                    && site.Face == world.Characters.WorkerFace(forager)
                     && world.StorageAllows(forager, m.Site, StorageUse.Put, item.Record))
                     return item;
             }

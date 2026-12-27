@@ -2980,6 +2980,20 @@ public sealed class CharacterTable
     }
 
     /// <summary>
+    /// Squared horizontal range for finders which compare several candidates against the same bound.
+    /// </summary>
+    internal float GapSquared(in CharacterHot a, in CharacterHot b)
+    {
+        if (Planetary)
+        {
+            float distance = Gap(a, b);
+            return distance * distance;
+        }
+
+        return Vector2.DistanceSquared(new(a.Position.X, a.Position.Z), new(b.Position.X, b.Position.Z));
+    }
+
+    /// <summary>
     /// Current chart for local building and supply searches. Unbound records have no planetary address.
     /// </summary>
     internal PlanetFace WorkerFace(CharacterCold worker) =>
@@ -3028,9 +3042,8 @@ public sealed class CharacterTable
     {
         if (!Planetary) return Vector3.DistanceSquared(a.Position, b.Position);
 
-        float gap = Gap(a, b);
         float height = a.Position.Y - b.Position.Y;
-        return gap * gap + height * height;
+        return GapSquared(a, b) + height * height;
     }
 
     /// <summary>
