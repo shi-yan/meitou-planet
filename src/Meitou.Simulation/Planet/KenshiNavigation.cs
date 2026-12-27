@@ -27,6 +27,21 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
     internal NavmeshWalkability Walk { get; } = new(service.Walkability) { Obstacles = new() };
 
     /// <summary>
+    /// A new identity on every streamed tick. Worker caches keep only this token, never a world or its terrain.
+    /// </summary>
+    object _pass = new();
+
+    /// <summary>
+    /// A detour tests many edges from each node. A longer sweep also starts its next segment on the last segment's end.
+    /// </summary>
+    [ThreadStatic] static Stand[]? s_floors;
+
+    /// <summary>
+    /// Exact stand test, including the walker's input floor at stacked surfaces.
+    /// </summary>
+    readonly record struct Stand(object Pass, Vector3 Point, float Height, bool Reachable);
+
+    /// <summary>
     /// Zones requested by at least one active actor.
     /// </summary>
     readonly HashSet<ZoneCoordinate> _wanted = [];
@@ -67,6 +82,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
 
         Walk.SetWorld(service.Walkability.World);
         Walk.TickStarts(world.Tick, world.TickSeconds);
+        _pass = new object();
     }
 
     /// <summary>
@@ -140,7 +156,7 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
         var a = Local(from);
         var b = Local(to);
         if (Walk.AwaitsMesh(a.X, a.Z) || Walk.AwaitsMesh(b.X, b.Z)) return Passage.Pending;
-        if (!Walk.TryStand(a.X, a.Z, a.Y, out a.Y) || !Walk.TryStand(b.X, b.Z, a.Y, out b.Y)) return Passage.Blocked;
+        if (!CanStand(a, out a.Y) || !CanStand(b with { Y = a.Y }, out b.Y)) return Passage.Blocked;
 
         var delta = new Vector2(b.X - a.X, b.Z - a.Z);
         if (Vector2.DistanceSquared(Walk.SlideWithin(a, delta, (float)radius, coverage is not null), delta) > 1e-8f) return Passage.Blocked;
@@ -148,6 +164,24 @@ internal sealed class KenshiNavigation(NavMeshService service, NavRuntimeBuildin
 
         height = b.Y;
         return Passage.Clear;
+    }
+
+    /// <summary>
+    /// Only the layer query is shared. Walls, doors and the particular footprint are tested for each edge.
+    /// </summary>
+    bool CanStand(Vector3 point, out float height)
+    {
+        var floors = s_floors ??= new Stand[512];
+        ref var hit = ref floors[point.GetHashCode() & (floors.Length - 1)];
+        if (hit.Pass == _pass && hit.Point == point)
+        {
+            height = hit.Height;
+            return hit.Reachable;
+        }
+
+        bool reachable = Walk.TryStand(point.X, point.Z, point.Y, out height);
+        hit = new(_pass, point, height, reachable);
+        return reachable;
     }
 
     /// <summary>

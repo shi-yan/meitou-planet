@@ -457,7 +457,9 @@ version. Each checks its own floor, direction and radius. The cache holds no mes
 A player move order off the loaded home mesh uses the native goal polygon search and aims one
 footprint inside its edge when the floor and line of sight permit. For distant goals the planner
 uses the loaded floor even when it lies above a single step from the start. Every stride still
-checks its own reach, clearance and walls.
+checks its own reach, clearance and walls. Workers reuse exact floor queries within one streaming
+tick and exact line-of-sight endpoint polygons within one immutable navigation world. Door checks
+still run on each segment.
 
 **Observed** in [PlanetSquadRoute](../src/Meitou.Simulation/Planet/PlanetSquadRoute.cs).
 A multi-character inland move can share the first detour for trips of at least 200 units, with

@@ -51,13 +51,42 @@ static class NavLineOfSight
     }
 
     /// <summary>
+    /// The two ends of consecutive strides often coincide. A point lookup is independent of doors and agent size.
+    /// </summary>
+    [ThreadStatic] static StepFace[]? s_faces;
+
+    /// <summary>
+    /// Mesh identity and exact coordinates for a successful floor lookup. No retained mesh reference.
+    /// </summary>
+    readonly record struct StepFace(object Mesh, Vector3 Point, NavRef Polygon, Vector3 Snapped);
+
+    /// <summary>
+    /// Reuse the polygon and snapped height only on the same immutable mesh publication.
+    /// </summary>
+    static bool FaceAt(NavWorld world, Vector3 point, out NavRef polygon, out Vector3 snapped)
+    {
+        var faces = s_faces ??= new StepFace[512];
+        ref var hit = ref faces[point.GetHashCode() & (faces.Length - 1)];
+        if (hit.Mesh == world.Identity && hit.Point == point)
+        {
+            polygon = hit.Polygon;
+            snapped = hit.Snapped;
+            return true;
+        }
+
+        if (!world.TryFindPolygon(point, 0, out polygon, out snapped, heightSlack: NavmeshWalkability.TerrainSnapRange)) return false;
+
+        hit = new(world.Identity, point, polygon, snapped);
+        return true;
+    }
+
+    /// <summary>
     /// Short planetary strides already have a floor. On a slope, snapping sideways can select a neighbouring face closer in height
     /// than the one underfoot. Trace the actual segment first, preserving the edge fallback for a walker just off the mesh.
     /// </summary>
     internal static bool ClearStep(NavWorld world, NavDoors doors, Vector3 from, Vector3 to)
     {
-        if (!world.TryFindPolygon(from, 0, out var start, out var a, heightSlack: NavmeshWalkability.TerrainSnapRange)
-            || !world.TryFindPolygon(to, 0, out var goal, out var b, heightSlack: NavmeshWalkability.TerrainSnapRange))
+        if (!FaceAt(world, from, out var start, out var a) || !FaceAt(world, to, out var goal, out var b))
             return Clear(world, doors, from, to, 0);
 
         return !ClosedDoor(world.Mesh(start.Zone), start.Polygon, doors) && Walk(world, doors, start, a, goal, b);

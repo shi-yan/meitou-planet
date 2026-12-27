@@ -49,6 +49,12 @@ public sealed class NavWorld
     /// The slot of each loaded zone.
     /// </summary>
     readonly Dictionary<ZoneCoordinate, int> _slots;
+
+    /// <summary>
+    /// One-based slots for the fixed world grid. Zero is an unloaded cell. Preserve the dictionary for enumeration and outlying zones.
+    /// </summary>
+    readonly ushort[] _grid;
+
     /// <summary>
     /// The border links by slot of the zone they leave from, then by the polygon they leave from; null for a zone with none. A table is never
     /// changed once the world is made, and a world made from this one shares those of the zones the change did not reach.
@@ -65,7 +71,14 @@ public sealed class NavWorld
     NavWorld(ZoneNavMesh[] meshes, Dictionary<ZoneCoordinate, int> slots, Dictionary<int, NavLink[]>?[] links, long[] stamps)
     {
         this._meshes = meshes;
-        this._slots = slots;
+        _slots = slots;
+        _grid = slots.Count > ushort.MaxValue ? [] : new ushort[WorldLayout.ZoneCount * WorldLayout.ZoneCount];
+        if (_grid.Length != 0)
+        {
+            foreach (var (zone, slot) in slots)
+                if (zone.IsInsideGrid) _grid[zone.Y * WorldLayout.ZoneCount + zone.X] = (ushort)(slot + 1);
+        }
+
         this._links = links;
         this._stamps = stamps;
     }
@@ -74,6 +87,11 @@ public sealed class NavWorld
     /// The number of loaded zones (slots).
     /// </summary>
     public int ZoneCount => _meshes.Length;
+
+    /// <summary>
+    /// Opaque identity for worker-local answers that must not extend a mesh snapshot's lifetime.
+    /// </summary>
+    internal object Identity { get; } = new();
 
     /// <summary>
     /// The mesh in slot <paramref name="slot"/>.
@@ -88,12 +106,19 @@ public sealed class NavWorld
     /// <summary>
     /// Whether <paramref name="zone"/> is loaded.
     /// </summary>
-    public bool Contains(ZoneCoordinate zone) => _slots.ContainsKey(zone);
+    public bool Contains(ZoneCoordinate zone) => TryGetSlot(zone, out _);
 
     /// <summary>
     /// The slot of <paramref name="zone"/>; false when it is not loaded.
     /// </summary>
-    public bool TryGetSlot(ZoneCoordinate zone, out int slot) => _slots.TryGetValue(zone, out slot);
+    public bool TryGetSlot(ZoneCoordinate zone, out int slot)
+    {
+        if (!zone.IsInsideGrid || _grid.Length == 0) return _slots.TryGetValue(zone, out slot);
+
+        int value = _grid[zone.Y * WorldLayout.ZoneCount + zone.X];
+        slot = value == 0 ? 0 : value - 1;
+        return value != 0;
+    }
 
     /// <summary>
     /// The stamp of <paramref name="zone"/> as it is in this world, 0 when it is not loaded: a number no other state of any zone has, new
@@ -101,7 +126,7 @@ public sealed class NavWorld
     /// next to it (or their absence) and the links between them are the same, whatever slots they have: all that a search reads while it
     /// expands the zone's polygons (<see cref="GateConnectionMemo"/>).
     /// </summary>
-    internal long StampOf(ZoneCoordinate zone) => _slots.TryGetValue(zone, out int slot) ? _stamps[slot] : 0;
+    internal long StampOf(ZoneCoordinate zone) => TryGetSlot(zone, out int slot) ? _stamps[slot] : 0;
 
     /// <summary>
     /// A stamp never handed out before.
@@ -111,7 +136,7 @@ public sealed class NavWorld
     /// <summary>
     /// The mesh of <paramref name="zone"/>, or null when it is not loaded.
     /// </summary>
-    public ZoneNavMesh? Find(ZoneCoordinate zone) => _slots.TryGetValue(zone, out var s) ? _meshes[s] : null;
+    public ZoneNavMesh? Find(ZoneCoordinate zone) => TryGetSlot(zone, out var s) ? _meshes[s] : null;
 
     /// <summary>
     /// The links of a polygon across zone borders (empty for nearly all).
@@ -126,7 +151,7 @@ public sealed class NavWorld
     public NavWorld With(ZoneNavMesh mesh, float maxStep = BorderStep)
     {
         var zone = new ZoneCoordinate(mesh.ZoneX, mesh.ZoneZ);
-        bool replaced = _slots.TryGetValue(zone, out int slot);
+        bool replaced = TryGetSlot(zone, out int slot);
         var meshes = replaced ? (ZoneNavMesh[])_meshes.Clone() : [.. _meshes, mesh];
         var slots = replaced ? _slots : new Dictionary<ZoneCoordinate, int>(_slots) { [zone] = meshes.Length - 1 };
         if (replaced) meshes[slot] = mesh; else slot = meshes.Length - 1;
@@ -161,7 +186,7 @@ public sealed class NavWorld
         var found = new List<((int, int), int)>();
         foreach (var (dx, dz) in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) })
         {
-            if (_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int other)) found.Add(((dx, dz), other));
+            if (TryGetSlot(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int other)) found.Add(((dx, dz), other));
         }
 
         return found;
@@ -215,7 +240,7 @@ public sealed class NavWorld
         }
 
         var world = new NavWorld(meshes, slots, links, stamps);
-        world.StampNeighboursOf(zones.Where(_slots.ContainsKey));
+        world.StampNeighboursOf(zones.Where(Contains));
         return world;
     }
 
@@ -240,7 +265,7 @@ public sealed class NavWorld
     {
         var remap = new int[_meshes.Length];
         foreach (var zone in zones)
-            if (_slots.TryGetValue(zone, out int removed)) remap[removed] = -1;
+            if (TryGetSlot(zone, out int removed)) remap[removed] = -1;
 
         kept = 0;
         for (int old = 0; old < remap.Length; old++)
@@ -366,7 +391,7 @@ public sealed class NavWorld
     {
         height = float.MinValue;
         var zone = WorldLayout.ZoneOf(x, z);
-        if (!_slots.TryGetValue(zone, out int slot)) return false;
+        if (!TryGetSlot(zone, out int slot)) return false;
 
         return _meshes[slot].TryHighestAt(x, z, out height);
     }
@@ -384,7 +409,7 @@ public sealed class NavWorld
     {
         height = y;
         beside = false;
-        if (!_slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot) || _meshes[slot].Surfaces is not { } s)
+        if (!TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot) || _meshes[slot].Surfaces is not { } s)
             return false;
 
         return s.TryNear(x, z, y, range, out height, out beside);
@@ -395,7 +420,7 @@ public sealed class NavWorld
     /// (<see cref="NavSurfaces.Covers"/>).
     /// </summary>
     internal bool HasSurfaceUnder(float x, float z, float y, float range) =>
-        _slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot) && _meshes[slot].Surfaces is { } s && s.Covers(x, z, y, range);
+        TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot) && _meshes[slot].Surfaces is { } s && s.Covers(x, z, y, range);
 
     /// <summary>
     /// Whether the polygon nearest (x, z) within <paramref name="reach"/>, at most <paramref name="heightSlack"/> from <paramref name="y"/>, is an
@@ -403,7 +428,7 @@ public sealed class NavWorld
     /// </summary>
     internal bool IsInteriorNear(float x, float z, float y, float reach, float heightSlack)
     {
-        if (!_slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot)) return false;
+        if (!TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot)) return false;
 
         var m = _meshes[slot];
         return m.Nearest(x, y, z, reach, out _, null, heightSlack) is var p and >= 0 && p >= m.InteriorStart;
@@ -416,7 +441,7 @@ public sealed class NavWorld
     /// </summary>
     internal bool InGap(float x, float z, float y, float reach, float heightSlack)
     {
-        if (!_slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot)) return false;
+        if (!TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot)) return false;
 
         var m = _meshes[slot];
         int p = m.Nearest(x, y, z, reach, out _, null, heightSlack);
@@ -436,7 +461,7 @@ public sealed class NavWorld
     public bool TryTerrain(float x, float z, out float height)
     {
         height = 0;
-        if (!_slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot) || _meshes[slot].Terrain is not { } t)
+        if (!TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot) || _meshes[slot].Terrain is not { } t)
             return false;
 
         return t.TryHeightAt(x, z, out height);
@@ -451,7 +476,7 @@ public sealed class NavWorld
     /// </param>
     public void HeightsAt(float x, float z, List<float> heights, float nearY = 0, float edge = 0)
     {
-        if (!_slots.TryGetValue(WorldLayout.ZoneOf(x, z), out int slot)) return;
+        if (!TryGetSlot(WorldLayout.ZoneOf(x, z), out int slot)) return;
 
         var m = _meshes[slot];
         m.HeightsAt(x, z, heights);
@@ -497,7 +522,7 @@ public sealed class NavWorld
     bool TryEdgePoint(ZoneCoordinate zone, float x, float z, float nearY, float edge, out Vector3 point)
     {
         point = default;
-        if (!_slots.TryGetValue(zone, out int slot)) return false;
+        if (!TryGetSlot(zone, out int slot)) return false;
 
         var m = _meshes[slot];
         if (m.Nearest(x, nearY, z, edge, out _) is not (var p and >= 0)) return false;
@@ -524,7 +549,7 @@ public sealed class NavWorld
         {
             for (int dx = -1; dx <= 1; dx++)
             {
-                if (!_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int slot)) continue;
+                if (!TryGetSlot(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int slot)) continue;
 
                 var m = _meshes[slot];
                 int poly = m.Nearest(p.X, p.Y, p.Z, maxDistance, out float d, null, heightSlack, slot, skip);

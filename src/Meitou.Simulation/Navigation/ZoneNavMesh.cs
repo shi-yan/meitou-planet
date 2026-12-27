@@ -420,6 +420,11 @@ public sealed class ZoneNavMesh
         public readonly Vector2[] Min, Max;
 
         /// <summary>
+        /// Actual polygon bounds including any interior pieces extending beyond this zone's nominal box.
+        /// </summary>
+        public readonly Vector2 Lower = new(float.MaxValue), Upper = new(float.MinValue);
+
+        /// <summary>
         /// Indexes the polygons of <paramref name="m"/>: their boxes, then each cell's polygons in two passes (count, then fill) into a flat CSR buffer.
         /// </summary>
         public PointIndex(ZoneNavMesh m)
@@ -438,6 +443,8 @@ public sealed class ZoneNavMesh
                     lo = Vector2.Min(lo, new(v.X, v.Z));
                     hi = Vector2.Max(hi, new(v.X, v.Z));
                 }
+                Lower = Vector2.Min(Lower, lo);
+                Upper = Vector2.Max(Upper, hi);
                 Min[p] = lo;
                 Max[p] = hi;
             }
@@ -571,6 +578,11 @@ public sealed class ZoneNavMesh
         int best = -1;
         float bestScore = float.MaxValue;
         distance = float.MaxValue;
+
+        if (skip is null && skipWorld is null
+            && (x < ix.Lower.X - maxDistance || x > ix.Upper.X + maxDistance || z < ix.Lower.Y - maxDistance || z > ix.Upper.Y + maxDistance))
+            return -1;
+
         int x0 = ix.Col(x - maxDistance - BoundsMin.X), x1 = ix.Col(x + maxDistance - BoundsMin.X);
         int z0 = ix.Row(z - maxDistance - BoundsMin.Y), z1 = ix.Row(z + maxDistance - BoundsMin.Y);
         for (int cz = z0; cz <= z1; cz++)
