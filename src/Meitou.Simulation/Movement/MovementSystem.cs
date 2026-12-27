@@ -2747,10 +2747,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     }
 
     /// <summary>
-    /// A home jail can stack cells over the same X/Z. Keep the native corridor's stairs and floor changes for the entire delivery.
-    /// Called instead of a surface step, only for the guard's local cage walk.
+    /// Keep stairs and floor changes along a home interaction's native corridor. A blocked talk target can still be approached on the surface.
     /// </summary>
-    internal bool WalkToCell(World world, int slot, CharacterCold cold)
+    internal bool WalkOnFloor(World world, int slot, CharacterCold cold, bool allowSurface)
     {
         if (Navigation.NavmeshWalkability.Of(world.Walkability) is not { } mesh) return false;
 
@@ -2759,12 +2758,14 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         if ((actor.Flags & (ushort)MoveFlags.NeedPath) != 0)
         {
             var goal = new Vector3(actor.Goal.X, GoalHeight(mesh, actor.Goal, cold.GoalHeight, true), actor.Goal.Y);
-            if (mesh.AwaitsMesh(goal.X, goal.Z) || mesh.AwaitsMesh(actor.Position.X, actor.Position.Z)) return true;
+            if (mesh.AwaitsMesh(goal.X, goal.Z) || mesh.AwaitsMesh(actor.Position.X, actor.Position.Z)) return !allowSurface;
 
             var path = mesh.FindPath(actor.Position, goal);
 
             if (!path.Found || path.IsProvisional)
             {
+                if (allowSurface) return false;
+
                 FailWalk(world, slot);
                 return true;
             }

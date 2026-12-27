@@ -226,10 +226,7 @@ public sealed class PlanetSpace
     /// </summary>
     void Walk(World world, int i, CharacterCold cold, ref CharacterHot actor)
     {
-        if (actor.Task == (byte)CharacterTask.GoTo && !cold.OrderMove && cold.GoalHeightAt == actor.Goal && float.IsFinite(cold.GoalHeight)
-            && KenshiNavigation.Covers(actor.Surface) && CageDestination(world, cold) is { Kind: Locks.FixtureKind.Cage } cage
-            && world.Buildings.OnWorkerFace(world, i, cage.Building) && world.SystemOf<MovementSystem>() is { } movement
-            && movement.WalkToCell(world, i, cold)) return;
+        if (WalkOnHomeFloor(world, i, cold, actor)) return;
 
         // The bash planner owns the stand point and stops the walk as soon as the leaf is in reach.
         if (cold.Bashing is not null && (actor.Flags & (ushort)MoveFlags.AnyPath) == 0)
@@ -290,7 +287,8 @@ public sealed class PlanetSpace
             if (townWalk) ReselectTownGoal(world, cold);
         }
 
-        cold.SurfaceGoal = null;
+        // FinishWalk can install the next queued chart, even when the next point has the same X/Z.
+        if (result != WalkEnd.Finished || (actor.Flags & (ushort)MoveFlags.NeedPath) == 0) cold.SurfaceGoal = null;
         cold.WalkEnd = result;
     }
 
@@ -644,7 +642,44 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// Only a local delivery or release uses a jail's native stairs. Ordinary movement stays on the surface route.
+    /// Keep stairs and floor changes for home interactions and nearby solo orders. An existing surface detour stays on its own path.
+    /// </summary>
+    static bool WalkOnHomeFloor(World world, int slot, CharacterCold cold, in CharacterHot actor)
+    {
+        if (actor.Task is not ((byte)CharacterTask.GoTo or (byte)CharacterTask.Talk)
+            || cold.GoalHeightAt != actor.Goal || !float.IsFinite(cold.GoalHeight) || !KenshiNavigation.Covers(actor.Surface))
+            return false;
+
+        bool interaction = actor.Task == (byte)CharacterTask.Talk || cold.OrderMove;
+        if (interaction)
+        {
+            if (!LocalOrder(world, cold, actor)) return false;
+        }
+        else if (CageDestination(world, cold) is not { Kind: Locks.FixtureKind.Cage } cage
+            || !world.Buildings.OnWorkerFace(world, slot, cage.Building)) return false;
+
+        return world.SystemOf<MovementSystem>() is { } movement && movement.WalkOnFloor(world, slot, cold, interaction);
+    }
+
+    /// <summary>
+    /// A destination on a different chart may have identical X/Z. Keep long trips and server move batches on the surface planner.
+    /// </summary>
+    static bool LocalOrder(World world, CharacterCold cold, in CharacterHot actor)
+    {
+        if (!cold.IsPlayer || (actor.Flags & (ushort)MoveFlags.AnyPath) == 0 || cold.OrderQueue.Front is not { } order) return false;
+        if (cold.SurfaceGoal is not null && (actor.Flags & (ushort)MoveFlags.NeedPath) == 0) return false;
+
+        if (actor.Task == (byte)CharacterTask.Talk)
+            return world.Characters.TryResolveNext(order.Target, out int target) && KenshiNavigation.Covers(world.Characters.Next[target].Surface);
+
+        if (world.IsMultiplayer || !order.IsMove || order.Face is not { } face) return false;
+
+        var goal = new SurfacePosition(face, actor.Goal.X, actor.Goal.Y);
+        return KenshiNavigation.Covers(goal) && PlanetSurface.Distance(actor.Surface, goal) <= WorldLayout.ZoneSize;
+    }
+
+    /// <summary>
+    /// Identify the cage for a local delivery or release.
     /// </summary>
     static Locks.Fixture? CageDestination(World world, CharacterCold cold)
     {

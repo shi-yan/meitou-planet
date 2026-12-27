@@ -226,6 +226,11 @@ public static class OrderSave
         cold.SavedOrders = null;
         if (saved is null) return false;
 
+        // Native floor paths have no saved surface waypoint. Restore an explicit planetary itinerary as a queue so
+        // a later click cannot win the chooser's first look or send the walker back to a completed leg.
+        bool itinerary = world.Planet is not null && cold.SurfaceGoal is null && cold.OrderQueue.Count == 0
+            && saved.All(o => o.Row == TaskType.MoveCusOrdered && o.Face is not null);
+
         bool added = false;
         foreach (var o in saved)
         {
@@ -233,7 +238,9 @@ public static class OrderSave
             if (step == Restored.Waits) entry = Waiting(world, o);
             if (entry is null) continue;
 
-            cold.SecondList.Add(entry);
+            if (itinerary && step == Restored.Added) cold.OrderQueue.Add(entry);
+            else cold.SecondList.Add(entry);
+
             added |= step == Restored.Added;
         }
 
