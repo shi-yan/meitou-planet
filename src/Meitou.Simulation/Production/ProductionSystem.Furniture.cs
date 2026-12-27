@@ -232,7 +232,7 @@ public sealed partial class ProductionSystem
         bool fromJob = cold.Running is { Source: TaskSource.Job };
         if (fromJob && (world.Tick - cold.CoworkersSince.Value) * world.TickSeconds >= spot.Use.WaitSeconds)
         {
-            cold.NoteUnreachable(site.Id, world.Tick + (long)MathF.Ceiling(ConstructionSystem.UnreachableSeconds / world.TickSeconds));
+            cold.NoteUnreachable(world, site.Id);
             End(world, slot);
         }
 

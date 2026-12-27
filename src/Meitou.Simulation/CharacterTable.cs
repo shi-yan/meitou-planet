@@ -1301,6 +1301,12 @@ public sealed class CharacterCold
     public void NoteUnreachable(string key, long until) => Ignore(new IgnoreKey(key, default), until);
 
     /// <summary>
+    /// Apply the standard unreachable interval to a failed walk target.
+    /// </summary>
+    internal void NoteUnreachable(World world, string key) =>
+        NoteUnreachable(key, world.Tick + (long)MathF.Ceiling(Construction.ConstructionSystem.UnreachableSeconds / world.TickSeconds));
+
+    /// <summary>
     /// Whether <paramref name="key"/> is still ignored at <paramref name="tick"/>.
     /// </summary>
     public bool IsUnreachable(string key, long tick) => IsIgnored(new IgnoreKey(key, default), tick);

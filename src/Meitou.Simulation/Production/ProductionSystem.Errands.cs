@@ -674,7 +674,7 @@ public sealed partial class ProductionSystem
     {
         if (e.Machine is not { } machine || AtDisposal(world, n, machine)) return;
 
-        cold.NoteUnreachable(machine.Id, world.Tick + (long)MathF.Ceiling(ConstructionSystem.UnreachableSeconds / world.TickSeconds));
+        cold.NoteUnreachable(world, machine.Id);
     }
 
     /// <summary>

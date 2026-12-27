@@ -2201,18 +2201,12 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             : Onward(world, cold, site) ? cold.FetchSite
             : null;
         if (key is null) return false;
-        IgnoreTarget(world, cold, key);
+        cold.NoteUnreachable(world, key);
 
         if (fetch) FetchFailed(world, slot, cold, site);
         else End(world, slot);
         return true;
     }
-
-    /// <summary>
-    /// Records a construction target whose walk ended short, shared by sites, fetched loose materials and door repairs.
-    /// </summary>
-    static void IgnoreTarget(World world, CharacterCold cold, string key) =>
-        cold.NoteUnreachable(key, world.Tick + (long)MathF.Ceiling(UnreachableSeconds / world.TickSeconds));
 
     /// <summary>
     /// Whether the worker still ignores the target <paramref name="key"/>.
@@ -2550,7 +2544,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         if ((n.Flags & path) != 0) return true;
         if (n.TaskTime > 0)
         {
-            IgnoreTarget(world, cold, door.Id);
+            cold.NoteUnreachable(world, door.Id);
             End(world, slot);
             return false;
         }

@@ -1911,7 +1911,7 @@ public sealed partial class ProductionSystem
         if ((n.Flags & path) != 0) return;
         if (n.TaskTime > 0)
         {
-            cold.NoteUnreachable(LooseSource.Key(item), world.Tick + (long)MathF.Ceiling(ConstructionSystem.UnreachableSeconds / world.TickSeconds));
+            cold.NoteUnreachable(world, LooseSource.Key(item));
             End(world, slot);
             return;
         }
