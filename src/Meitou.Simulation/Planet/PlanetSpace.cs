@@ -570,16 +570,21 @@ public sealed class PlanetSpace
     }
 
     /// <summary>
-    /// Give inland attacks and treatment their own server budget, retaining priority for player characters.
+    /// Queue inland combat in every mode. Dedicated servers also slice treatment and player movement.
     /// </summary>
     static PlanetRoutes.Schedule Schedule(World world, in CharacterHot actor, CharacterCold cold)
     {
-        if (actor.Task == (byte)CharacterTask.GoTo && !cold.IsPlayer) return PlanetRoutes.Schedule.Npc;
-        if (world.Settings.Server is null) return PlanetRoutes.Schedule.Immediate;
-        if (actor.Task == (byte)CharacterTask.GoTo) return PlanetRoutes.Schedule.Player;
-        if (actor.Task != (byte)CharacterTask.Treat && actor.Task != (byte)CharacterTask.Attack) return PlanetRoutes.Schedule.Immediate;
+        if (actor.Task == (byte)CharacterTask.GoTo)
+        {
+            if (!cold.IsPlayer) return PlanetRoutes.Schedule.Npc;
 
-        return cold.IsPlayer ? PlanetRoutes.Schedule.Player : PlanetRoutes.Schedule.Combat;
+            return world.Settings.Server is null ? PlanetRoutes.Schedule.Immediate : PlanetRoutes.Schedule.Player;
+        }
+
+        if (actor.Task == (byte)CharacterTask.Attack || actor.Task == (byte)CharacterTask.Treat && world.Settings.Server is not null)
+            return cold.IsPlayer ? PlanetRoutes.Schedule.Player : PlanetRoutes.Schedule.Combat;
+
+        return PlanetRoutes.Schedule.Immediate;
     }
 
     /// <summary>

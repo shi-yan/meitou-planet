@@ -506,7 +506,8 @@ pair. Other guards can claim it, and a guard already standing on a free post kee
 at striking distance use the attack clearance query to step sideways away from nearby allies.
 Coincident fighters break ties by slot. The step uses footwork speed and sweeps the terrain.
 
-**Observed** in PlanetRoutes. On dedicated servers, treatment and attacks also use the walk queue. A blocked fighter keeps
+**Observed** in PlanetRoutes and PlanetSpace. Inland attacks use the walk queue in every mode.
+Dedicated servers also queue treatment and player GoTo orders. A blocked fighter keeps
 a pending search aimed at one position of the same opponent while still trying live strides.
 A change of chart or movement beyond the 12-unit pursuit tolerance invalidates the answer.
 A blocked first stride on a new combat route uses the usual half-second retry interval.
@@ -514,7 +515,7 @@ NPCs have separate slots for three new combat or treatment searches at 16 pops e
 continuations at 48 each. For each patient the nearest new medic and oldest continuing request
 compete with fighters in submission order. Additional medics fill spare slots in submission order.
 Each medic keeps its own route and the [patient selection rules](game/ai-tasks.md#medic-jobs) still apply.
-Player searches for those tasks and GoTo try eight pops immediately,
+Queued player searches try eight pops immediately,
 then use three new slots at 48 pops each and three continuations at 72 each. Shared requests use
 the highest priority still waiting that tick. All retain the same total search limit. Followers
 and hauling bypass the queue. Tick profiles separate streaming, strides, detours and followers
