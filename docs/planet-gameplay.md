@@ -51,14 +51,14 @@ Characters are counted at first damage. All three assaults won after reload.
 
 | Seed | Characters | Mean / p99 tick (ms) | Corridor searches | Failed / finished walks |
 | --- | ---: | ---: | ---: | ---: |
-| 55 | 255 | 5.21 / 30.36 | 48,605 | 332 / 572 |
-| 5 | 257 | 3.10 / 8.26 | 55,312 | 387 / 640 |
-| 42 | 262 | 3.89 / 12.34 | 47,596 | 393 / 421 |
+| 55 | 255 | 4.91 / 30.48 | 48,276 | 275 / 588 |
+| 5 | 257 | 3.08 / 8.89 | 54,962 | 332 / 685 |
+| 42 | 262 | 4.27 / 27.31 | 47,063 | 297 / 420 |
 
-Across 34,890 ticks, 89 exceeded 33.33 ms. No corridor search exceeded `NavQuery.MaxIterations`.
+Across 34,790 ticks, 160 exceeded 33.33 ms. No corridor search exceeded `NavQuery.MaxIterations`.
 Planetary `FailWalk` and `FinishWalk` count all ordinary walks. Direct pursuit and formation
-following use `PlanetSpace.Step` separately. Of 1,112 failures, 675 were shopping and 170 town
-patrols. There were 287 repeat failures for the same character slot and destination within a
+following use `PlanetSpace.Step` separately. Of 904 failures, 548 were shopping and 105 town
+patrols. There were 252 repeat failures for the same character slot and destination within a
 run (X and Z rounded to 0.1 units). See [planet movement](planet.md#movement-cost).
 
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand

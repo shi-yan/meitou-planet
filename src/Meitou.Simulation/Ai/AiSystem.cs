@@ -1862,7 +1862,30 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     static TownBuilding? ShopFor(World world, CharacterId self, TownPlaces places, AiMind mind, ulong roll, bool randomAllowed)
     {
         var shopper = world.Planet is null ? null : world.Characters.Cold(self.Slot);
-        bool Available(TownBuilding shop) => shopper?.IsUnreachable(shop.Key, world.Tick) != true;
+        var choices = ShopChoices(places, mind, randomAllowed, shopper, world.Tick);
+        if (choices.Count == 0) return null;
+
+        int first = Rng.Int(roll, choices.Count);
+        if (shopper is null || choices.Count == 1) return choices[first];
+
+        // Prefer a clear first step. A counter's use spot can differ from the building origin.
+        // Bound the extra work on the think thread to the original pick and three alternatives.
+        int count = Math.Min(choices.Count, 4);
+        for (int i = 0; i < count; i++)
+        {
+            var shop = choices[(first + i) % choices.Count];
+            if (CountersIn(world, places, shop).Count > 0 || CanStartTownWalk(world, self.Slot, shop.Position)) return shop;
+        }
+
+        return choices[first];
+    }
+
+    /// <summary>
+    /// Only compare approaches among shops of equal priority. The thread's scratch list is valid until the next selection.
+    /// </summary>
+    static IReadOnlyList<TownBuilding> ShopChoices(TownPlaces places, AiMind mind, bool randomAllowed, CharacterCold? shopper, long tick)
+    {
+        bool Available(TownBuilding shop) => shopper?.IsUnreachable(shop.Key, tick) != true;
 
         var shops = places.Shops;
         var selling = s_sellingScratch ??= [];
@@ -1877,17 +1900,17 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
                     selling.Add(shop);
             }
 
-            if (selling.Count > 0) return selling[Rng.Int(roll, selling.Count)];
+            if (selling.Count > 0) return selling;
         }
 
-        if (!randomAllowed || places.Public.Count == 0) return null;
-        if (shopper?.Ignored is null) return places.Public[Rng.Int(roll, places.Public.Count)];
+        if (!randomAllowed || places.Public.Count == 0) return [];
+        if (shopper?.Ignored is null) return places.Public;
 
         selling.Clear();
         foreach (var shop in places.Public)
             if (Available(shop)) selling.Add(shop);
 
-        return selling.Count == 0 ? null : selling[Rng.Int(roll, selling.Count)];
+        return selling;
     }
 
     /// <summary>
@@ -2017,6 +2040,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     {
         var self = world.Characters.IdOf(slot);
         ulong roll = TargetRoll(world, self, AiBehaviour.PatrolTown);
+        Vector3? fallback = null;
         for (int i = 0; i < 10; i++)
         {
             roll = Rng.Mix(roll);
@@ -2038,10 +2062,36 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
             if (world.Walkability.InteriorNear(face, PatrolFaceReach) is { } building && !MayPatrolInto(world, slot, building, face))
                 continue;
 
-            return new Vector3(x, float.NaN, z);
+            var candidate = new Vector3(x, float.NaN, z);
+            if (CanStartTownWalk(world, slot, candidate)) return candidate;
+
+            fallback ??= candidate;
         }
 
-        return null;
+        return fallback;
+    }
+
+    /// <summary>
+    /// A walker against a wall prefers a destination it can step toward. The first legal draw remains a fallback when every
+    /// option needs a detour. Limit this read to the loaded home mesh. Missing tiles are inconclusive.
+    /// </summary>
+    static bool CanStartTownWalk(World world, int slot, Vector3 candidate)
+    {
+        if (world.Planet is not { } planet) return true;
+
+        var start = world.Characters.Previous[slot].Surface;
+        var cold = world.Characters.Cold(slot)!;
+        if (cold.IsPlayer || !Planet.KenshiNavigation.Covers(start) || planet.Navigation.Mesh(start) is not { } mesh) return true;
+
+        var target = PlanetSurface.Resolve(start.Face, candidate.X, candidate.Z);
+        if (!mesh.Contains(target)) return true;
+
+        float radius = MovementSystem.Footprint(cold);
+        double distance = Math.Min(PlanetSurface.Distance(start, target), radius);
+        var step = Planet.SurfaceMotion.Towards(start, target).Advance(distance);
+        if (!mesh.Contains(step.Position)) return true;
+
+        return planet.Navigation.Sweep(start, step.Position, radius) != Planet.PlanetNavigation.Passage.Blocked;
     }
 
     /// <summary>

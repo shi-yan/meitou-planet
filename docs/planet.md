@@ -489,8 +489,12 @@ Local searches survive unrelated mesh publication when the surrounding nine zone
 
 **Observed** in [AiSystem](../src/Meitou.Simulation/Ai/AiSystem.cs) and PlanetSpace.
 Shopping, town patrol, sleep and relaxation share a five-second delay after a failed NPC walk.
-Patrols redraw a destination. Shoppers skip the failed shop for 20 seconds. If the first
-stride clips a corner, these walkers can take a diagonal step within their movement budget
+Patrols redraw a destination. Shoppers skip the failed shop for 20 seconds. On the inland
+Kenshi mesh, patrols prefer a clear first step among ten draws. Shoppers check up to four
+equally eligible buildings, accepting counter shops without probing the building origin.
+Both keep the first legal choice if every approach needs a detour. The check sweeps one
+footprint radius and treats missing mesh data as inconclusive.
+If the first stride clips a corner, these walkers can take a diagonal step within their movement budget
 when both legs clear the footprint and the step gets closer to the waypoint.
 
 **Observed** in [CombatSystem](../src/Meitou.Simulation/Combat/CombatSystem.cs). Melee fighters
