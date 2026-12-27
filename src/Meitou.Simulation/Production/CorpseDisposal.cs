@@ -135,7 +135,7 @@ public static class CorpseDisposal
         foreach (var m in machines)
         {
             if (cache is null && !area.Contains(m.Position)) continue;
-            if (skip(m) || !Usable(world, carrier, m)) continue;
+            if (!OnChart(world, slot, m) || skip(m) || !Usable(world, carrier, m)) continue;
 
             float w = Weight(world, carrier, at, m, home, ref police);
             if (w > bestWeight) (best, bestWeight) = (m, w);
@@ -143,6 +143,12 @@ public static class CorpseDisposal
 
         return best;
     }
+
+    /// <summary>
+    /// A placed disposal belongs to its level. Recheck cached player machines against the live building before delivery.
+    /// </summary>
+    internal static bool OnChart(World world, int slot, CorpseMachine machine) =>
+        world.Buildings.OnWorkerFace(world, slot, machine.Id) && world.Buildings.Find(machine.Id) is not { Stowed: true };
 
     /// <summary>
     /// Whether the carrier may use the machine: its faction's, else <c>canIUseThisBuilding</c> (<see cref="FixtureRegistry.CanUse(World,
@@ -209,6 +215,7 @@ public static class CorpseDisposal
         {
             if (f.Owner != cold.Faction || !table.TryResolveNext(f.Occupant, out int s)) continue;
             if (table.Cold(s) is not { Medical.Dead: true, Race.IsRobot: false } body || taken(f.Occupant) || !cageInReach(f)) continue;
+            if (!table.SameFace(slot, s) || !world.Buildings.OnWorkerFace(world, slot, f.Building)) continue;
             if (!CarrySystem.CanBeLifted(world, body, cold)) continue;
 
             float d = Vector3.DistanceSquared(at, f.Position);
@@ -231,7 +238,7 @@ public static class CorpseDisposal
         float bestD = float.MaxValue;
         foreach (int s in view.Bodies)
         {
-            if (s == slot) continue;
+            if (s == slot || !table.SameFace(slot, s)) continue;
 
             var there = table.Next[s].Position;
             if (Vector2.DistanceSquared(new(at.X, at.Z), new(there.X, there.Z)) > sight * sight) continue;

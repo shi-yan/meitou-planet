@@ -226,7 +226,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// </summary>
     TownGoals? _goals;
     /// <summary>
-    /// Planetary duties use local stores and cages. Other town searches assume a single level map.
+    /// Outside the original level only local food retrieval and prisoner or patient delivery use the town chooser.
     /// </summary>
     internal bool Planetary { get; init; }
 
@@ -363,7 +363,6 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         // "Spread sweeps").
         int every = world.Every(Settings.LookEveryTicks);
         Goals.Look(world, every);
-        if (Planetary) return;
         if (ai is not null && !ai.TakeDitchOrFetchRequests()) return;
 
         var requests = _requests.Find(world, ColdColumn.Mind, static (t, s) =>
@@ -447,6 +446,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         {
             if (!table.Next[s].Alive || table.Cold(s) is not { Ai: { DitchRequest: true } mind } c) continue;
             mind.DitchRequest = false;
+            if (Planetary && table.Next[s].Surface.Face != default) continue;
+
             var id = table.IdOf(s);
             if (c.InCombat || !AiSystem.Holds(table.Next[s], c) || !AiSystem.RunsDitchStep(c) || mind.Duty is not null || Busy(id))
                 continue;
@@ -496,6 +497,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
             if (!table.Next[s].Alive || table.Cold(s) is not { Ai: { FetchRequest: true } mind } c) continue;
 
             mind.FetchRequest = false;
+            if (Planetary && table.Next[s].Surface.Face != default) continue;
+
             if (c.InCombat || !AiSystem.Holds(table.Next[s], c) || mind.Duty is not null || Busy(table.IdOf(s))) continue;
             if (AiSystem.FetchStepOf(c) is not { Record: { } record } source) continue;
 
@@ -511,7 +514,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     bool StartPickUp(World world, int slot, CharacterCold cold, int item, string record)
     {
         var table = world.Characters;
-        if (world.GroundItems.Find(item) is not { } loose || carry.Claimed(world).Contains(item)) return false;
+        if (world.GroundItems.Find(item) is not { } loose || loose.Face != table.Next[slot].Surface.Face
+            || carry.Claimed(world).Contains(item)) return false;
 
         var task = Items.PickUps.InReach(table.Next[slot].Position, loose.Position) ? CharacterTask.Idle : CharacterTask.GoTo;
         var request = new TaskRequest(task, TaskType.Pickup, TaskSource.Goal) { Point = loose.Position, Detail = item };
@@ -529,6 +533,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     bool StartTake(World world, int slot, CharacterCold cold, PlanTarget source, string record)
     {
         if (source.Fixture is not { } storeId || StoreInventory(world, storeId) is null) return false;
+        if (Planetary && !LocalStore(world, slot, storeId, TownDutyKind.Fetch)) return false;
 
         var spot = Flat(source.Position);
         _duties.Add(new TownDuty { Member = world.Characters.IdOf(slot), Faction = cold.Faction, Town = TownOf(world, slot),
@@ -711,6 +716,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
 
         var world = search.World;
         var table = world.Characters;
+        if (!table.SameFace(search.Slot, v)) return;
+
         var p = table.Next[v].Position;
         float distance = Vector2.DistanceSquared(search.At, Flat(p));
         if (distance > search.Distance || distance == search.Distance && v < search.Best) return;
@@ -950,7 +957,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     {
         var table = world.Characters;
         if (PlanTargetOf(plan) is not { Character: { } body } target || !table.TryResolveNext(body, out int b)) return false;
-        if (table.Cold(b) is not { CarriedBy.IsNone: true } || LiftStarted(table, body)) return false;
+        if (!table.SameFace(ask.Slot, b) || table.Cold(b) is not { CarriedBy.IsNone: true } || LiftStarted(table, body)) return false;
 
         var cold = table.Cold(ask.Slot)!;
         if (!CarrySystem.CanCarry(world, cold, TaskType.PickupIntruders)) return false;
@@ -1111,7 +1118,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     internal bool StartStoreRun(World world, in DutyAsk ask, IReadOnlyList<PlanStep> plan, TownDutyKind kind, (string Id, Vector3 At)? picked)
     {
         if (PlanTargetOf(plan) is not { } target || picked is not var (store, at) || Flat(at) != Flat(target.Position)) return false;
-        if (Planetary && !LocalStore(world, ask.Slot, store)) return false;
+        if (Planetary && !LocalStore(world, ask.Slot, store, kind)) return false;
 
         var cold = world.Characters.Cold(ask.Slot)!;
         var spot = Flat(at);
@@ -1226,10 +1233,17 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// <c>amInsideTownWalls</c> &gt; 0 at a point, whatever town it is in (the context menu's Throw out of town): the gate code where known, else the
     /// built-up area of the town the point is in (<see cref="InsideWalls"/>); outside every town without codes, no. The host asks between ticks.
     /// </summary>
-    public bool AmInsideTownWalls(World world, Vector3 p)
+    public bool AmInsideTownWalls(World world, Vector3 p) => AmInsideTownWalls(world, p, default);
+
+    /// <summary>
+    /// Gate region codes describe the original level only. Elsewhere use the buildings of the local town.
+    /// </summary>
+    internal bool AmInsideTownWalls(World world, Vector3 p, Data.World.PlanetFace face)
     {
-        var town = AiSystem.TownAt(data, world, p);
-        return Locks(world)?.Regions?.CodeAt(p) is { } code and >= 0 ? code > 0 : !town.IsNone && BuiltUp(world, town, Flat(p));
+        if (face == default && Locks(world)?.Regions?.CodeAt(p) is { } code and >= 0) return code > 0;
+
+        var town = AiSystem.TownAt(data, world, p, face);
+        return !town.IsNone && BuiltUp(world, town, Flat(p));
     }
 
     /// <summary>
@@ -1301,6 +1315,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     (string Id, Vector2 Spot)? Store(World world, Vector3 at, CampaignTown town, int looter = -1, int owner = -1, bool animal = false,
             RaceData? race = null, CharacterCold? asker = null)
     {
+        var face = asker is null ? default : world.Characters.WorkerFace(asker);
         var here = Flat(at);
         (string, Vector2)? best = null;
         float bestD = float.MaxValue;
@@ -1315,13 +1330,14 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
                 if (world.Buildings.Find(m.Site) is not { Complete: true } site) continue;
                 if (owner >= 0 && site.Owner != owner || animal && site.Parent is not null) continue;
                 if (!InScope(world, town, at, site.Position, Construction.TownLookup.MemberKey(world.Buildings, site))) continue;
-            if (Planetary && (site.Stowed || site.Face != world.Buildings.FindTown(town.PlayerTown)?.Face)) continue;
+                if (site.Stowed || site.Face != face) continue;
 
                 Consider(m.Site, site.Position);
             }
         }
 
-        if (Planetary) return best;
+        if (face != default) return best;
+
         var state = new FoodContainerScan(world, town, at, here, looter, owner, animal, race, asker, best, bestD, bestRank,
             best is not null ? -1 : int.MaxValue);
         if (town.IsNone) world.Fixtures.ForEachContainerNearZone(at.X, at.Z, ref state, VisitFoodContainer);
@@ -1421,6 +1437,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// </summary>
     static void VisitFoodContainer(Fixture f, int order, ref FoodContainerScan s)
     {
+        if (s.World.Buildings.SiteFace(f.Building) != default) return;
         if (s.Looter >= 0 && f.Owner == s.Looter || s.Owner >= 0 && f.Owner != s.Owner) return;
         if (!InScope(s.World, s.Town, s.At, f) || f.Lock is { EffectivelyLocked: true } || !HasFood(f.Contents!, s.Animal, s.Race)) return;
         if (s.Asker?.IsUnreachable(f.Id, s.World.Tick) == true) return;
@@ -1628,7 +1645,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         {
             foreach (var m in world.Machines.Stores)
             {
-                if (world.Buildings.Find(m.Site) is not { Complete: true } site
+                if (world.Buildings.Find(m.Site) is not { Complete: true, Stowed: false } site
+                        || site.Face != world.Characters.WorkerFace(cold)
                         || Construction.TownLookup.MemberKey(world.Buildings, site) != search.PlayerTown || !Usable(site.Owner))
                     continue;
 
@@ -1729,6 +1747,7 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
     /// </summary>
     static void VisitStashContainer(Fixture f, int order, ref StashContainerScan s)
     {
+        if (s.World.Buildings.SiteFace(f.Building) != s.World.Characters.WorkerFace(s.Cold)) return;
         if (!s.Listed && f.Owner != s.Cold.Faction && s.TownOwner >= 0 && f.Owner != s.TownOwner) return;
 
         float d = Vector3.DistanceSquared(s.At, f.Position);
@@ -1822,6 +1841,8 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         var table = world.Characters;
         if (!table.TryResolveNext(d.Member, out int g) || table.Cold(g) is not { Medical.Incapacitated: false } gc)
             return End(world, d);
+
+        if (Planetary && !OnDutyChart(world, d, g)) return End(world, d);
 
         if (d.Chosen != TaskType.None)
         {
@@ -2374,13 +2395,32 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         StoreInventory(world, storeId) is { } store && c.Inventory is { } inv && FoodToTake(store, c) is { } item && inv.HasRoomFor(item);
 
     /// <summary>
+    /// Recheck the targets of a town action while it runs. Town patrols and level interactions end at the edge of Kenshi.
+    /// </summary>
+    static bool OnDutyChart(World world, TownDuty duty, int slot)
+    {
+        var table = world.Characters;
+        if (table.Next[slot].Surface.Face != default && duty.Kind is not (TownDutyKind.Food or TownDutyKind.Cage or TownDutyKind.Bed))
+            return false;
+
+        if (table.TryResolveNext(duty.Body, out int body) && !table.SameFace(slot, body)) return false;
+
+        return duty.Kind is not (TownDutyKind.Food or TownDutyKind.LootFood or TownDutyKind.Stash or TownDutyKind.Ditch or TownDutyKind.Fetch)
+            || duty.Target is null || LocalStore(world, slot, duty.Target, duty.Kind);
+    }
+
+    /// <summary>
     /// Recheck a cached pick after a crossing or ownership change, including on arrival.
     /// </summary>
-    static bool LocalStore(World world, int slot, string id)
+    static bool LocalStore(World world, int slot, string id, TownDutyKind kind)
     {
-        ref readonly var actor = ref world.Characters.Next[slot];
-        return world.Buildings.Find(id) is { Complete: true, Stowed: false } site
-            && site.Face == actor.Surface.Face && site.Owner == world.Characters.Cold(slot)!.Faction;
+        var cold = world.Characters.Cold(slot)!;
+        bool ownFood = kind == TownDutyKind.Food && world.Players.Includes(cold);
+        if (world.Buildings.Find(id) is { } site)
+            return site.Complete && !site.Stowed && world.Buildings.OnWorkerFace(world, slot, id) && (!ownFood || site.Owner == cold.Faction);
+
+        return world.Fixtures.Find(id) is { } box && world.Buildings.OnWorkerFace(world, slot, box.Building)
+            && (!ownFood || box.Owner == cold.Faction);
     }
 
     /// <summary>
@@ -2392,8 +2432,6 @@ public sealed class TownDutySystem(PopulationData data, PopulationSystem populat
         ref var gn = ref table.Next[g];
         if (d.Target is not { } id || StoreInventory(world, id) is not { } store || gc.Inventory is not { } into)
             return End(world, d);
-
-        if (Planetary && !LocalStore(world, g, id)) return End(world, d);
 
         if (AtStore(world, gn, id))
         {

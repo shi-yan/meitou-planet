@@ -267,7 +267,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         CollectDue(world, every);
         if (_dueSlots.Count > 0)
         {
-            if (!owner.Planetary) owner.BeginLook(world);
+            owner.BeginLook(world);
             try
             {
                 bool round = _round.Applies(world);
@@ -288,7 +288,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
             }
             finally
             {
-                if (!owner.Planetary) owner.EndLook();
+                owner.EndLook();
             }
         }
 
@@ -436,7 +436,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
             return;
         }
 
-        if (owner.Planetary)
+        if (owner.Planetary && me.World.Characters.Next[me.Slot].Surface.Face != default)
         {
             if (!me.Cold.IsPlayer && !me.Cold.Carrying.IsNone) FindLoad(me, ref look);
             if (me.Cold.IsPlayer && me.Town.PlayerTown > 0) FindFood(me, me.Town, ref look);
@@ -528,9 +528,9 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
 
         bool cages = me.Weighs(BitFindCageAndPutIn | BitFindCageAndPutDeadguyIn);
         float cage = cages ? owner.CageDesire(world, slot, b) : 0;
-        bool outs = !owner.Planetary && me.Weighs(BitTakeIntruderOutside | BitTakeIntruderOutsideTown);
+        bool outs = table.Next[slot].Surface.Face == default && me.Weighs(BitTakeIntruderOutside | BitTakeIntruderOutsideTown);
         float throwOut = outs ? owner.ThrowOutDesire(world, slot, b) : 0;
-        var beds = !owner.Planetary && me.Weighs(BitFindBedAndPutIn) ? owner.Beds(world) : null;
+        var beds = me.Weighs(BitFindBedAndPutIn) ? owner.Beds(world) : null;
         float bed = beds?.PutInDesire(world, slot) ?? 0;
 
         var cageAt = cage > 0 ? owner.Cage(world, slot, cold, me.At) : null;
@@ -957,13 +957,6 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// </summary>
     internal void Register(DutyGoals goals)
     {
-        if (owner.Planetary)
-        {
-            RegisterCages(goals);
-            RegisterFood(goals);
-            return;
-        }
-
         goals.Register(TaskType.PickupIntrudersTown, new Lifting(this, _intruders, TownDutyKind.Lift), TaskType.LiftPerson);
         goals.Register(TaskType.PickupIntruders, new Lifting(this, _guests, TownDutyKind.HomeLift), TaskType.LiftPerson);
         goals.Register(TaskType.FindADeadGuy, new Lifting(this, _corpses, TownDutyKind.CorpseLift), TaskType.LiftPerson);

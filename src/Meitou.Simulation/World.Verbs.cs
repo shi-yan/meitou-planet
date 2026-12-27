@@ -93,7 +93,10 @@ public sealed partial class World
             || Characters.Cold(t) is not { } tc)
             return null;
 
-        var town = Ai.AiSystem.HeldStatusTown(data, this, t);
+        ref readonly var actor = ref Characters.Next[t];
+        var town = actor.Surface.Face == default
+            ? Ai.AiSystem.HeldStatusTown(data, this, t)
+            : Ai.AiSystem.StatusTownNow(data, this, t, tc);
         int owner = town.Owner(this, data);
         bool leadsTown = owner >= 0 && owner == Players.OfOrFirst(Characters.Cold(l)).Index;
         var ownership = town.IsNone ? TownOwnership.None : leadsTown ? TownOwnership.Player : TownOwnership.Other;
@@ -105,7 +108,7 @@ public sealed partial class World
             && data.Db.Find(squad.TemplateId)?.GetBool("is trader") == true;
         bool notReal = (uint)tc.Faction < (uint)data.Factions.Count && data.FactionRecord(tc.Faction).NotReal;
         bool inside = ownership != TownOwnership.None
-            && (SystemOf<Kidnap.TownDutySystem>()?.AmInsideTownWalls(this, Characters.Next[t].Position) ?? false);
+            && (SystemOf<Kidnap.TownDutySystem>()?.AmInsideTownWalls(this, actor.Position, actor.Surface.Face) ?? false);
         return new(
             CharacterFacts.RegardsFriendly(dialogue, this, t, l),
             CharacterFacts.RegardsFriendly(dialogue, this, l, t),

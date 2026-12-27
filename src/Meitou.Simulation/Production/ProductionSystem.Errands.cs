@@ -104,6 +104,12 @@ public sealed partial class ProductionSystem
         /// The goal of the walk.
         /// </summary>
         public Vector2 Goal;
+
+        /// <summary>
+        /// Chart of the local job. A change of chart invalidates its delivery point.
+        /// </summary>
+        public PlanetFace Face;
+
         /// <summary>
         /// The body carried.
         /// </summary>
@@ -320,14 +326,20 @@ public sealed partial class ProductionSystem
             var id = table.IdOf(slot);
             if (!cold.Carrying.IsNone)
             {
-                var delivery = new Errand { Kind = kind, Goal = _found.Goal, Body = cold.Carrying, Delivering = true, Job = type };
+                var delivery = new Errand
+                {
+                    Kind = kind, Face = table.Next[slot].Surface.Face, Goal = _found.Goal, Body = cold.Carrying, Delivering = true, Job = type
+                };
                 owner._errands[id] = delivery;
                 owner.StepErrand(world, slot, cold, delivery, starting: true);
                 return;
             }
 
             if (!owner.Carry!.BeginPickUp(world, slot, _found.Body, source: TaskSource.Job, job: k, row: type)) return;
-            owner._errands[id] = new Errand { Kind = kind, Goal = _found.Goal, Body = _found.Body, Job = type };
+            owner._errands[id] = new Errand
+            {
+                Kind = kind, Face = table.Next[slot].Surface.Face, Goal = _found.Goal, Body = _found.Body, Job = type
+            };
         }
 
         /// <summary>
@@ -385,7 +397,8 @@ public sealed partial class ProductionSystem
     {
         if (world.Players.OfCharacter(cold) is null || world.SystemOf<LockSystem>() is not { } locks) return false;
 
-        return !locks.NotBlocked(world, world.Characters.Next[slot].Position, to);
+        ref readonly var actor = ref world.Characters.Next[slot];
+        return actor.Surface.Face == PlanetFace.PositiveY && !locks.NotBlocked(world, actor.Position, to);
     }
 
     /// <summary>
@@ -395,7 +408,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     static bool CarryOutShut(World world, int slot, CharacterCold cold, ErrandKind kind, Vector2 goal)
     {
-        if (kind != ErrandKind.OutOfTown) return false;
+        if (kind != ErrandKind.OutOfTown || world.Characters.Next[slot].Surface.Face != PlanetFace.PositiveY) return false;
 
         var to = new Vector3(goal.X, world.Walkability.GroundHeight(goal.X, goal.Y), goal.Y);
         return GateShut(world, slot, cold, to);
@@ -459,7 +472,7 @@ public sealed partial class ProductionSystem
         ref var n = ref table.Next[i];
         var task = (CharacterTask)n.Task;
         if (task is CharacterTask.PickUp or CharacterTask.PutDown) return;
-        if (cold.Carrying.IsNone)
+        if (cold.Carrying.IsNone || n.Surface.Face != e.Face)
         {
             // Not lifted (the lift broke off) or put down: over.
             _errands.Remove(id);
@@ -572,7 +585,7 @@ public sealed partial class ProductionSystem
         }
 
         machine = e.Ordered ? OrderedMachine(world, e.Site) : NearestIncinerator(world, world.Characters.Next[i].Position, id, cold.SquadId);
-        if (machine is null)
+        if (machine is null || !CorpseDisposal.OnChart(world, i, machine))
         {
             // The carrier keeps the body: a job's errand waits for a machine, the order's is over with its machine.
             if (e.Ordered) _errands.Remove(id);
@@ -841,7 +854,8 @@ public sealed partial class ProductionSystem
         public OrderCheck CanRun(World world, int slot, OrderEntry order)
         {
             var cold = world.Characters.Cold(slot)!;
-            if (owner.OrderedMachine(world, order.Site) is null || cold.Carrying.IsNone) return OrderCheck.Gone;
+            if (owner.OrderedMachine(world, order.Site) is not { } machine || cold.Carrying.IsNone) return OrderCheck.Gone;
+            if (!CorpseDisposal.OnChart(world, slot, machine)) return OrderCheck.Gone;
 
             return CarriesCorpse(world, cold) && cold.CarriedBy.IsNone ? OrderCheck.Run : OrderCheck.Blocked();
         }
@@ -867,7 +881,10 @@ public sealed partial class ProductionSystem
             TaskStart.Stand(table, slot);
             if (cold.Carrying.IsNone) return;
 
-            var errand = new Errand { Kind = ErrandKind.Corpse, Body = cold.Carrying, Ordered = true, Delivering = true, Site = request.Site };
+            var errand = new Errand
+            {
+                Kind = ErrandKind.Corpse, Face = table.Next[slot].Surface.Face, Body = cold.Carrying, Ordered = true, Delivering = true, Site = request.Site
+            };
             owner._errands[table.IdOf(slot)] = errand;
             owner.StepErrand(world, slot, cold, errand);
         }
@@ -921,7 +938,8 @@ public sealed partial class ProductionSystem
         float bestD = float.MaxValue;
         for (int s = 0; s < table.HighWater; s++)
         {
-            if (s == slot || !table.Next[s].Alive || table.Cold(s) is not { Medical.Incapacitated: true } body) continue;
+            if (s == slot || !table.Next[s].Alive || !table.SameFace(slot, s)) continue;
+            if (table.Cold(s) is not { Medical.Incapacitated: true } body) continue;
             var id = table.IdOf(s);
             if (lifted.Contains(id) || body.IsImprisoned || !body.CarriedBy.IsNone) continue;
             if (kind == ErrandKind.OutOfBuilding && body.InSomething != HeldState.None) continue;
@@ -951,11 +969,12 @@ public sealed partial class ProductionSystem
         float bestD = float.MaxValue;
         for (int s = 0; s < table.HighWater; s++)
         {
-            if (s == slot || !table.Next[s].Alive || table.Cold(s) is not { Medical: { Unconscious: true, Dead: false } } body) continue;
+            if (s == slot || !table.Next[s].Alive || !table.SameFace(slot, s)) continue;
+            if (table.Cold(s) is not { Medical: { Unconscious: true, Dead: false } } body) continue;
             var id = table.IdOf(s);
             if (lifted.Contains(id) || body.IsImprisoned || !body.CarriedBy.IsNone || !CarrySystem.CanBeLifted(body)) continue;
             if (Carry!.Friendly(cold, body) || CarrySystem.NeedsConsent(world, slot, s) || CurrentPlayerTown(world, s, body, cold) != town) continue;
-            if (walls is not null && !walls.AmInsideTownWalls(world, table.Next[s].Position)) continue;
+            if (walls is not null && !walls.AmInsideTownWalls(world, table.Next[s].Position, town.Face)) continue;
             float d = Gap(at, table.Next[s].Position);
             if (d <= ErrandSight && d < bestD) (best, bestD) = (id, d);
         }
@@ -1005,6 +1024,8 @@ public sealed partial class ProductionSystem
         float bestD = float.MaxValue;
         foreach (var town in world.Buildings.Towns)
         {
+            if (town.Face != world.Characters.WorkerFace(side)) continue;
+
             float d = Gap(town.Position, at);
             if (world.Players.SideOwns(side, town.Owner) && d <= town.Radius && d < bestD) (best, bestD) = (town, d);
         }
@@ -1042,12 +1063,13 @@ public sealed partial class ProductionSystem
     {
         BuildSite? best = null;
         float bestGap = float.MaxValue;
+        var face = by is null ? PlanetFace.PositiveY : world.Characters.WorkerFace(by);
         var sites = world.Buildings.All;
         for (int i = 0; i < sites.Count; i++)   // indexed: asked per character in the publish, a boxed enumerator each time
         {
             var site = sites[i];
             float radius = Settings.Footprint?.Invoke(site.Record) ?? 0;
-            if (!site.Complete || !Ours(world, by, site.Owner, viewer) || radius <= 0) continue;
+            if (site.Face != face || site.Stowed || !site.Complete || !Ours(world, by, site.Owner, viewer) || radius <= 0) continue;
             float gap = Gap(site.Position, at);
             if (gap > radius || gap >= bestGap || !HasDoor(world, site)) continue;
             (best, bestGap) = (site, gap);
@@ -1164,7 +1186,8 @@ public sealed partial class ProductionSystem
 
         var centre = new Vector2(leaf.Centre.X, leaf.Centre.Z);
         var exit = AiSystem.DoorExit(centre, new Vector2(leaf.Normal.X, leaf.Normal.Z), new Vector2(site.Position.X, site.Position.Z));
-        return world.Walkability.IsWalkable(exit.X, exit.Y) ? exit : Outward(world, centre, exit - centre, Vector2.Distance(exit, centre));
+        var walk = world.Floors(site.Face, site.Position);
+        return walk.IsWalkable(exit.X, exit.Y) ? exit : Outward(walk, centre, exit - centre, Vector2.Distance(exit, centre));
     }
 
     /// <summary>
@@ -1173,19 +1196,19 @@ public sealed partial class ProductionSystem
     /// with an interior), else the town's centre.
     /// </summary>
     Vector2 OutsideTownGoal(World world, PlayerTown town) =>
-        TownExit.Of(world, _db, world.SystemOf<LockSystem>()?.Regions, town, _gateFunctions);
+        TownExit.Of(world, _db, town.Face == PlanetFace.PositiveY ? world.SystemOf<LockSystem>()?.Regions : null, town, _gateFunctions);
 
     /// <summary>
     /// The point <paramref name="distance"/> from <paramref name="origin"/> along <paramref name="dir"/>, pulled in towards the origin until the
     /// ground is walkable.
     /// </summary>
-    static Vector2 Outward(World world, Vector2 origin, Vector2 dir, float distance)
+    static Vector2 Outward(IWalkability walk, Vector2 origin, Vector2 dir, float distance)
     {
         dir = dir.LengthSquared() > 1e-4f ? Vector2.Normalize(dir) : Vector2.UnitX;
         for (int tries = 0; tries < 4; tries++, distance *= 0.75f)
         {
             var p = origin + dir * distance;
-            if (world.Walkability.IsWalkable(p.X, p.Y)) return p;
+            if (walk.IsWalkable(p.X, p.Y)) return p;
         }
 
         return origin + dir * distance;

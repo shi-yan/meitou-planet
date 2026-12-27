@@ -153,6 +153,8 @@ internal sealed class TownWatchFinders(PopulationData data)
         var rooms = new List<(string, Vector3, string?)>();
         foreach (var (key, at) in houses)
         {
+            if (!world.Buildings.OnWorkerFace(world, slot, key)) continue;
+
             var gate = locks?.GateEntry(world, slot, from, at) ?? (DoorPlan.Entry.Walk, null);
             if (gate.Entry == DoorPlan.Entry.Blocked) continue;
             if (gate.Door is not null) rooms.Add((key, at, gate.Door));   // the gate is bashed first (rows 123 / 290)
