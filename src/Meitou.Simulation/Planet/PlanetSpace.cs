@@ -373,7 +373,7 @@ public sealed class PlanetSpace
                 ? cold.SurfaceRoute : null;
             if (passage == PlanetNavigation.Passage.Blocked || continuation is not null)
             {
-                if (searched) return BlockedAgain(world, actor, cold, start, target);
+                if (searched) return BlockedAgain(world, actor, cold, start);
 
                 PlanetRoutes.Follower? follower = actor.Surface == start && actor.Task == (byte)CharacterTask.Follow && !cold.IsPlayer
                     ? new(cold.Id.Slot, speed, seconds)
@@ -408,12 +408,12 @@ public sealed class PlanetSpace
     /// A corridor sampled at terrain spacing can fail at the walker's shorter first stride. A failed approach lets
     /// the job chooser try another destination. A distant follower still tests direct movement while waiting to retry.
     /// </summary>
-    static WalkEnd BlockedAgain(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition start, SurfacePosition target)
+    static WalkEnd BlockedAgain(World world, in CharacterHot actor, CharacterCold cold, SurfacePosition start)
     {
         if (actor.Surface != start) return WalkEnd.None;
 
-        // A fighter would otherwise retry the same cached corridor on every tick, even when its first stride cannot fit.
-        if (actor.Task == (byte)CharacterTask.Attack || DistantFollower(world, actor, cold, target))
+        // A moving leader changes the route key every tick. Retry a blocked first stride at the same cadence as a failed search.
+        if (actor.Task is (byte)CharacterTask.Attack or (byte)CharacterTask.Follow)
         {
             cold.SurfaceRoute = null;
             RetryLater(world, cold);
@@ -435,7 +435,9 @@ public sealed class PlanetSpace
 
         var request = new PlanetRoutes.Request(actor.Surface, target, radius)
         {
-            Guide = !cold.IsPlayer && (actor.Task == (byte)CharacterTask.GoTo || cold.Bashing is not null)
+            // A blocked chase can need a distant turn back through a breached gate. Try the local pursuit first.
+            Guide = opponent is not null && cold.SurfaceSearchTick != 0
+                || !cold.IsPlayer && (actor.Task == (byte)CharacterTask.GoTo || cold.Bashing is not null)
         };
         var order = actor.Task == (byte)CharacterTask.GoTo && cold.OrderMove ? cold.OrderQueue.Front : null;
         if (order?.SurfaceGroup is { HasRoute: true } group)
