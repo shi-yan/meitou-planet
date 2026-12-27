@@ -283,6 +283,8 @@ public sealed class PlanetSpace
         else
         {
             bool townWalk = TownWalk(actor, cold);
+            if (GoalWalk(actor, cold) && cold.Running!.Row == TaskType.StandAtGuardNodeHometownOutside)
+                Ai.TownPlaceClaims.FailedTownPost(world, cold);
 
             MovementSystem.FailWalk(world, i);
             if (townWalk) ReselectTownGoal(world, cold);
@@ -295,9 +297,14 @@ public sealed class PlanetSpace
     /// <summary>
     /// Only the AI's own walk may change the town goal. A player order or a mod's walk keeps its own failure handling.
     /// </summary>
+    static bool GoalWalk(in CharacterHot actor, CharacterCold cold) =>
+        actor.Task == (byte)CharacterTask.GoTo && !cold.IsPlayer && !cold.OrderMove && cold.Running is { Source: Ai.TaskSource.Goal };
+
+    /// <summary>
+    /// Town errands that share corner recovery and retry timing.
+    /// </summary>
     static bool TownWalk(in CharacterHot actor, CharacterCold cold) =>
-        actor.Task == (byte)CharacterTask.GoTo && !cold.IsPlayer && !cold.OrderMove && cold.Running is { Source: Ai.TaskSource.Goal }
-        && cold.Ai is { } mind && Ai.AiMind.TownWalk(mind.Behaviour);
+        GoalWalk(actor, cold) && cold.Ai is { } mind && Ai.AiMind.TownWalk(mind.Behaviour);
 
     /// <summary>
     /// A patrol has many valid destinations. Redraw after the normal blocked-walk delay. A shopper also skips the failed
@@ -311,8 +318,7 @@ public sealed class PlanetSpace
 
         if (mind.Behaviour == Ai.AiBehaviour.Shop && mind.ShopAt is { } shop)
         {
-            long delay = (long)MathF.Ceiling(Construction.ConstructionSystem.UnreachableSeconds / world.TickSeconds);
-            cold.NoteUnreachable(shop.Key, world.Tick + delay);
+            cold.NoteUnreachable(world, shop.Key);
             mind.ShopAt = null;
             mind.ShopCounter = null;
         }

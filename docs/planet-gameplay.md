@@ -46,19 +46,19 @@ keep Heng, Heft and Stoat active. The setup loads all 304 sites, town buildings,
 biomes, a 3×3 navigation area around the defenders and the three town-centre zones.
 
 **Observed** in headless Release runs of that scenario with two simulation threads on an
-i7-7700K. Tick times cover the march through first gate damage, excluding setup and disk I/O.
-Characters are counted at first damage. All three assaults won after reload.
+i7-7700K. Tick times include walk tracing during the march through first gate damage, excluding setup and save I/O.
+All three assaults won after reload.
 
-| Seed | Characters | Mean / p99 tick (ms) | Corridor searches | Failed / finished walks |
+| Seed | March ticks | Mean / p99 tick (ms) | Failed / finished walks | Outside guard failures / repeats |
 | --- | ---: | ---: | ---: | ---: |
-| 55 | 255 | 4.91 / 30.48 | 48,276 | 275 / 588 |
-| 5 | 257 | 3.08 / 8.89 | 54,962 | 332 / 685 |
-| 42 | 262 | 4.27 / 27.31 | 47,063 | 297 / 420 |
+| 55 | 10,900 | 4.89 / 30.45 | 273 / 586 | 15 / 10 |
+| 5 | 12,970 | 3.07 / 7.95 | 246 / 691 | 6 / 4 |
+| 42 | 10,920 | 4.22 / 27.58 | 291 / 421 | 9 / 6 |
 
-Across 34,790 ticks, 160 exceeded 33.33 ms. No corridor search exceeded `NavQuery.MaxIterations`.
+Across 34,790 ticks, 160 exceeded 33.33 ms.
 Planetary `FailWalk` and `FinishWalk` count all ordinary walks. Direct pursuit and formation
-following use `PlanetSpace.Step` separately. Of 904 failures, 548 were shopping and 105 town
-patrols. There were 252 repeat failures for the same character slot and destination within a
+following use `PlanetSpace.Step` separately. Of 810 failures, 541 were shopping and 105 town
+patrols. There were 161 repeat failures for the same character slot and destination within a
 run (X and Z rounded to 0.1 units). See [planet movement](planet.md#movement-cost).
 
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand

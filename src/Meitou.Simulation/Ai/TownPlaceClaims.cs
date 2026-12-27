@@ -1033,21 +1033,44 @@ sealed class TownPlaceClaims(PopulationData data)
     }
 
     /// <summary>
+    /// Movement reports the last failed attempt before WalkOver counts it. Release the claim before the next reservation pass
+    /// so a renewed guard goal can draw a different post without marking the entire home unreachable.
+    /// </summary>
+    internal static void FailedTownPost(World world, CharacterCold cold)
+    {
+        if (cold.Ai is not { Walking: true, TownPost: { } post } mind || mind.FailedWalks + 1 < AiSystem.MaxFailedWalks) return;
+
+        cold.NoteUnreachable(world, PostKey(post));
+        mind.TownPost = null;
+        mind.Walking = false;
+        mind.FailedWalks = 0;
+        mind.CommitUntil = 0;
+    }
+
+    /// <summary>
+    /// Door posts on the same building fail independently of each other and of shopping there.
+    /// </summary>
+    static string PostKey(SeatClaim post) => FormattableString.Invariant($"guard:{post.Building.Key}:{post.Index}");
+
+    /// <summary>
     /// One of <paramref name="posts"/> no one holds: the nearest free one the character already stands on (<see cref="StandingPostRadiusSq"/>),
-    /// else drawn uniformly by the character's roll of this tick; null when all are held.
+    /// else drawn uniformly from free posts outside this guard's failure cooldown. Null if none qualify.
     /// </summary>
     SeatClaim? DrawPost(World world, int slot, CharacterId self, IReadOnlyList<SeatClaim> posts)
     {
         if (StandingTownPost(world.Characters.Next[slot].Position, posts) is { } standing) return standing;
 
+        var guard = world.Planet is null ? null : world.Characters.Cold(slot);
+        bool Available(SeatClaim p) => !PostHeld(p) && (guard?.Ignored is null || !guard.IsUnreachable(PostKey(p), world.Tick));
+
         int free = 0;
-        foreach (var p in posts) if (!PostHeld(p)) free++;
+        foreach (var p in posts) if (Available(p)) free++;
         if (free == 0) return null;
         ulong salt = SeedSalts.AiTarget ^ (ulong)world.Tick << 8 ^ (ulong)TaskType.StandAtGuardNodeHometownOutside;
         ulong roll = Rng.Hash(world.Seed, Rng.Key(self), RngPurpose.Think, salt);
         int pick = Rng.Int(roll, free);
         foreach (var p in posts)
-            if (!PostHeld(p) && pick-- == 0) return p;
+            if (Available(p) && pick-- == 0) return p;
         return null;
     }
 

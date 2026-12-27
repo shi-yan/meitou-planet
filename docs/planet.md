@@ -497,6 +497,11 @@ footprint radius and treats missing mesh data as inconclusive.
 If the first stride clips a corner, these walkers can take a diagonal step within their movement budget
 when both legs clear the footprint and the step gets closer to the waypoint.
 
+**Observed** in [TownPlaceClaims](../src/Meitou.Simulation/Ai/TownPlaceClaims.cs) and PlanetSpace.
+When an outside town guard reaches the three-attempt limit on a failed planetary walk,
+it releases the post. For 20 seconds its random draws skip that building and post index
+pair. Other guards can claim it, and a guard already standing on a free post keeps priority.
+
 **Observed** in [CombatSystem](../src/Meitou.Simulation/Combat/CombatSystem.cs). Melee fighters
 at striking distance use the attack clearance query to step sideways away from nearby allies.
 Coincident fighters break ties by slot. The step uses footwork speed and sweeps the terrain.
