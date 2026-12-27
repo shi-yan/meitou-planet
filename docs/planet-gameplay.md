@@ -58,6 +58,27 @@ seed 55 had 42 characters, 2,175 searches and 83 failed walks. Across the three 
 179 of 34,890 ticks exceeded 33.33 ms. In an extended seed 42 replay, one defender was down
 and the campaign reported `FoughtPlayer` and `AssaultTimedOut` at tick 11,858 after reload.
 
+**Observed** by tracing the active AI row at each planetary `FailWalk` in those three replays.
+All 2,871 march failures were NPC walks. Shopping accounted for 2,149, town patrols 511,
+guard posts 114, travel to a package target 55, relaxing 24 and returning to bed 18. Of the shopping
+failures, 1,116 had a route but could not take the first step. The 2,149 attempts covered
+545 distinct combinations of seed, character slot and destination rounded to 0.1 units.
+Of all march failures, 1,804 started within 3,000 units of Heng, 617 near Stoat and 341 near Heft.
+After reload, shopping and patrols accounted for 1,435 of 1,523 failures across all three runs.
+
+**Observed** in seed 42 after the breach. [Combat pursuit](../src/Meitou.Simulation/Combat/CombatSystem.cs)
+calls `PlanetSpace.Step` directly, outside the failed-walk count. At tick 3,122 the defender
+and four attackers targeted opponents across the wall. None found a local pursuit route.
+Probing the same positions with `PlanetDetour.Prepare` and corridor guidance returned a first
+leg for the defender and three attackers. The 61 failed `TravelToTargetPackage` walks after
+reload were one other NPC retrying the same first step over 7,000 units from the gate.
+
+**Observed** in the same seed. Two other raiders had a clear attack path but stood 0.013 units apart.
+[CombatSystem.NearestFriend](../src/Meitou.Simulation/Combat/CombatSystem.Act.cs) measured
+less than the 6.5 units each needed to swing. In a controlled replay at tick 6,002, moving
+one sideways on clear ground at the same horizontal distance from the defender let both
+swing by tick 6,122. The campaign reported `WonWithOpenDefences` at tick 6,296.
+
 **Verified** in the same tests. On a Black Dog visit, paying 4,000 cats starts protection without combat. Refusing the demand
 leaves the balance unchanged and the leader walks back towards headquarters.
 
