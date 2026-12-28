@@ -18,6 +18,7 @@ export KENSHI_PATH="/path/to/Kenshi"
 
 The first run downloads and verifies about 874 MiB of [Planet assets](https://github.com/shi-yan/meitou-planet/releases/tag/planet-assets-v1),
 builds the Release client and starts the game. Later launches reuse the downloaded assets.
+Fresh starts come with **1,000,000 cats** for gear. Loading a save keeps your balance.
 
 On the globe, drag to rotate, **right-drag horizontally to roll**, scroll to zoom and right-click to move.
 

@@ -19,8 +19,8 @@ then a single root `Mars-*.tif`, then the published terrain. Only custom maps ne
 `--zeppelin` uses the prebuilt mod pack in an isolated install. Supply `KENSHI_PATH` or a root `meitou.local.json`
 with `kenshiPath` (the latter needs Python 3). Set `MEITOU_PLANET_BUILD_MODS=1` to rebuild mods from local art and code.
 
-Fresh Wanderer and `--outpost` starts run `maxstats` before other launch commands, setting the
-starting character’s base stats to 100. `--load` keeps saved stats.
+Fresh Wanderer and `--outpost` starts set base stats to 100 and the squad balance to 1,000,000 cats
+before other launch commands. `--load` keeps saved stats and money.
 
 **Observed** with the installed game on Vulkan. This local playtest starts Wanderer with an initially empty mod list.
 The client runs population, player orders, AI packages, production, bodies, animation, surface movement,
@@ -199,9 +199,16 @@ Border Zone bar in zone 21.31. Right-click opened the door. Two guards reopened 
 the player outside, then followed the player back up the stairs to floor 1.
 
 **Observed** in [WardenGoals](../src/Meitou.Simulation/Locks/WardenGoals.cs). Home-chart shopkeepers
-use their [scheduled duties](game/locks.md#wardens-goals) to lock up and reopen doors.
+use their [scheduled duties](game/locks.md#wardens-goals) to lock up and reopen doors. A closed, unlocked door
+at the trader’s public shop also needs opening when the town loads during business hours.
+**Verified** via the control socket in Stack. All seven shops and three bars opened after a midday arrival.
+On a late arrival the seven shops locked up after 23:00 while the three bars stayed open.
 **Verified** via the control socket at Slave Markets. All three used clothing shops were locked at
 05:33 and open by 06:06.
+
+**Verified** via the control socket in the Hub bar on +Y. [Loose item pickups](../src/Meitou.Simulation/Items/PickUps.cs)
+use the indoor route to the floor near the item. A Wanderer took a wooden bowl, water jug and cup with Alt pickup
+orders. All three appeared in inventory and the bartender witnessed the theft.
 
 **Observed** in [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.Doors.cs). Picking, cutting and breaking
 container locks use the container’s interaction point and require its room and floor. **Verified** via the control

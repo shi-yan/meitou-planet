@@ -118,13 +118,14 @@ fi
 display=(--windowed)
 args=()
 # The client accepts a single setup string. Boost fresh Wanderers before any caller commands.
-setup=maxstats
+# Money takes a delta. Clear the starting purse first, even if a mod changed it.
+setup="maxstats; money -9223372036854775807; money 1000000"
 while (( $# )); do
     case "$1" in
         --headless|--no-gpu) display=() ;;
         --exec|--setup)
             if [[ "${start[0]}" == --new-game && $# -ge 2 ]]; then
-                setup="maxstats; $2"
+                setup+="; $2"
                 shift 2
                 continue
             fi

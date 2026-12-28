@@ -751,7 +751,17 @@ internal sealed class WardenGoals(LockSystem locks) : IRoundLook<WardenGoals.War
         /// <summary>
         /// The states of the target door (<see cref="WardenGoals.State"/>).
         /// </summary>
-        public bool? State(World world, in DutyAsk ask, StateType state) => goals.State(world, ask, state);
+        public bool? State(World world, in DutyAsk ask, StateType state)
+        {
+            // A public shop streamed during business hours can start shut without a previous lock-up round.
+            // Keep the scheduled opening goal pending for its own door without changing the house flag or the lock.
+            if (state == StateType.AllDoorsLocked && world.Planet is not null && ask.Squad.Shop?.Building is { } shop
+                && world.Fixtures.IsPublic(shop) && Find(world, ask, out var target) > 0 && target.Fixture is { } id
+                && world.Fixtures.Find(id) is { Motion: DoorMotion.Closed, Lock.EffectivelyLocked: false } door && door.Building == shop)
+                return true;
+
+            return goals.State(world, ask, state);
+        }
 
         /// <summary>
         /// Walks to the door's nearer side, unlocks it when locked and opens it.

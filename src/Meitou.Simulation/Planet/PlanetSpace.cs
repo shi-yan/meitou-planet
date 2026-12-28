@@ -702,6 +702,7 @@ public sealed class PlanetSpace
     /// </summary>
     static bool FloorDuty(World world, int slot, CharacterCold cold)
     {
+        if (cold.PickingUpItem is not null) return true;
         if (cold.PickingLock is not null || cold.ForcingLock is not null || Items.ContainerAccess.Walks(world, slot)) return true;
         if (cold.Shackles is not null || cold.Running?.Row is TaskType.UnlockDoor or TaskType.LockDoor) return true;
         if (cold.ArriveWithin > 0 && cold.Ai?.Behaviour is Ai.AiBehaviour.Sit or Ai.AiBehaviour.Relax) return true;

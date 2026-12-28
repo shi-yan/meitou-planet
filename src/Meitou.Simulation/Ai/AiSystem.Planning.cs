@@ -897,7 +897,7 @@ public sealed partial class AiSystem
             // without the public test.
             StateType.StrangersInHouseP => _system.StrangersInHouseP(_world, _mind.Squad, _slot),
             StateType.StrangersInHouse => _system.StrangersInHouse(_world, _mind.Squad, _slot),
-            StateType.AllDoorsLocked => Locks.WardenGoals.AllDoorsLocked(_world, _slot, cold, _board),
+            StateType.AllDoorsLocked => DutyState(state, target) ?? Locks.WardenGoals.AllDoorsLocked(_world, _slot, cold, _board),
             StateType.AtPackageTarget => AtPackageTarget(),
             // 76 (FUN_140792190): its announcement was delivered in the town it stands in and it says nothing now (129's list A).
             StateType.IsMessageDelivered => _system.MessageDelivered(_world, _slot),
