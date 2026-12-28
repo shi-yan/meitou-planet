@@ -301,7 +301,7 @@ public static class ContainerAccess
     /// Where a walk to the container <paramref name="site"/> ends (<see cref="Locks.FixtureRegistry.WalkSpot"/>); null for a ground bag or without
     /// data.
     /// </summary>
-    static Vector3? WalkSpot(World world, string? site, Vector3 from) =>
+    internal static Vector3? WalkSpot(World world, string? site, Vector3 from) =>
         site is not null && world.SystemOf<Population.PopulationSystem>()?.Data is { } data
             ? Locks.FixtureRegistry.WalkSpot(world, data.Db, site, from)
             : null;

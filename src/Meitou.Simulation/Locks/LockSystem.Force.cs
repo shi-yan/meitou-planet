@@ -56,7 +56,8 @@ public sealed partial class LockSystem
         foreach (var id in world.Ordered(order, order.Characters))
         {
             if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false } c
-                    || c.IsImprisoned && !PrisonerReaches(world, c, fixture, table.Next[s].Position) || !c.CarriedBy.IsNone
+                    || !world.Buildings.OnWorkerFace(world, s, fixture.Building) || !c.CarriedBy.IsNone
+                    || c.IsImprisoned && !PrisonerReaches(world, c, fixture, table.Next[s].Position)
                     || !TaskStart.Eligible(world, c, RowOf(order.Force)))
                 continue;
 
@@ -104,7 +105,8 @@ public sealed partial class LockSystem
         foreach (int s in table.Slots(ColdColumn.ForcingLock))
         {
             if (!next[s].Alive || table.Cold(s) is not { ForcingLock: { } id } c) continue;
-            if (world.Fixtures.Find(id) is not { } f || f.Lock is not { EffectivelyLocked: true } || f.Kind == FixtureKind.Door && f.DoorBroken
+            if (world.Fixtures.Find(id) is not { } f || !world.Buildings.OnWorkerFace(world, s, f.Building)
+                    || f.Lock is not { EffectivelyLocked: true } || f.Kind == FixtureKind.Door && f.DoorBroken
                     || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone
                     || c.IsImprisoned && !PrisonerReaches(world, c, f, next[s].Position))
             {

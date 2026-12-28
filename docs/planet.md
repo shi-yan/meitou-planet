@@ -203,6 +203,11 @@ use their [scheduled duties](game/locks.md#wardens-goals) to lock up and reopen 
 **Verified** via the control socket at Slave Markets. All three used clothing shops were locked at
 05:33 and open by 06:06.
 
+**Observed** in [LockSystem](../src/Meitou.Simulation/Locks/LockSystem.Doors.cs). Picking, cutting and breaking
+container locks use the container’s interaction point and require its room and floor. **Verified** via the control
+socket in the Hub. A high-skill Wanderer picked three locked containers in two buildings on +Y. In a separate run,
+strength broke a lock of hardness 15 and a hacksaw cut through one of hardness 90.
+
 **Observed**. [Shackle work](../src/Meitou.Simulation/Locks/LockSystem.Shackles.cs) requires a worker on the wearer’s chart.
 [Residents](../src/Meitou.Simulation/Ai/AiSystem.cs) follow indoor routes to seats and training equipment.
 A completed walk below a dummy does not satisfy its use range.

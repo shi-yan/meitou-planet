@@ -191,11 +191,14 @@ public sealed partial class LockSystem
     }
 
     /// <summary>
-    /// Where a character works a fixture from, and how near counts: a door's side nearer <paramref name="from"/>, out from the leaf; anything else
-    /// its own place. Public for code mods that send characters to work a lock (docs/modding.md "Chooser goals and jobs").
+    /// Where a character works a fixture from, and how near counts: a door's side nearer <paramref name="from"/>, out from the leaf, a container's use node,
+    /// otherwise its own place. Public for code mods that send characters to work a lock (docs/modding.md "Chooser goals and jobs").
     /// </summary>
     public static (Vector2 At, float Reach) WorkSpot(World world, Fixture f, Vector2 from)
     {
+        if (f.Kind == FixtureKind.Container && Items.ContainerAccess.WalkSpot(world, f.Id, new(from.X, f.Position.Y, from.Y)) is { } node)
+            return (Flat(node), f.UseRange + Reach);
+
         if (f.Kind != FixtureKind.Door || world.Fixtures.DoorSpotOf(f) is not { } spot)
             return (Flat(f.Position), f.UseRange + Reach);
 
@@ -223,7 +226,7 @@ public sealed partial class LockSystem
         {
             FixtureKind.Cage => world.Fixtures.OnCageFloor(f, position, world.Walkability),
             FixtureKind.Door => world.Fixtures.DoorSpotOf(f) is not { } spot || MathF.Abs(position.Y - spot.Foot) <= DoorPlan.DoorHeight,
-            FixtureKind.Container => Items.ContainerAccess.SameFloor(position, f.Position),
+            FixtureKind.Container => Items.ContainerAccess.SameFloor(position, f.Position) && FixtureRegistry.InStoreRoom(world, f, position),
             _ => true,
         };
 

@@ -205,7 +205,8 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
                 var container = world.Fixtures.Find(request.Site!)!;
                 c.Shackles = null;
                 c.PickingLock = container.Id;
-                MovementSystem.GoToFloor(world, slot, container.Position, MoveStart.Start(c));
+                var goal = request.Source == TaskSource.Order && request.Point != default ? request.Point : container.Position;
+                MovementSystem.GoToFloor(world, slot, goal, MoveStart.Start(c));
                 break;
             case TaskType.PickLockOnShackles or TaskType.CutShackles or TaskType.BruteForceShackles or TaskType.None:
                 c.PickingLock = null;

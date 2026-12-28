@@ -65,7 +65,8 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
         {
             // PlanetDoors owns the panels. Door and prison orders and the home mesh's gate regions belong to this system.
             if (world.Planet is not null && command is not (DoorOrder or PickLockOrder or GetOutOrder or CageClickOrder or SetFreeOrder
-                or GetInCageOrder or ShackleOrder or TakeOffShacklesOrder or GateRegionsCommand)) continue;
+                or ForceLockOrder { Force: LockForce.Tools or LockForce.Strength } or GetInCageOrder
+                or ShackleOrder or TakeOffShacklesOrder or GateRegionsCommand)) continue;
 
             switch (command)
             {
@@ -263,11 +264,8 @@ public sealed partial class LockSystem(GameConstants constants, BodyOptions opti
         Rounds(world);
         ShackleWorkers(world);
         if (world.Planet is null || Regions is not null) Bashers(world);
-        if (world.Planet is null)
-        {
-            ForcedLocks(world);
-            DoorLockJobs(world);
-        }
+        ForcedLocks(world);
+        if (world.Planet is null) DoorLockJobs(world);
 
         CageWorkers(world);
         Escapes.Step(world);
